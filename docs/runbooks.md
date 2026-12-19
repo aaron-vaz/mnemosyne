@@ -133,7 +133,7 @@ What runs when:
 What a run does to each repo:
 
 - The clone: `git fetch`, then a fast-forward only (a diverged clone is never merged). It is never committed to or pushed.
-- The private store (when it is its own git repo): `git fetch`, then a fast-forward when it is only behind. Then it commits changed KB entry files with `chore(kb): sync entries` (paths come from `git status`, committed with literal pathspecs; nothing else is staged), and pushes when it is ahead. When both sides have commits (diverged), it runs `git merge --no-ff` of the upstream with the message `chore(kb): merge entries from another machine`, but only when the tree is clean after the commit step, every file changed on either side since the merge base is an entry file, and the merge has no conflict. Any conflict or failure runs `git merge --abort` and leaves the repo as it was, with code `diverged`. After a clean merge it pushes. It never forces, rebases, stashes or resets, and it uses your git config as is (hooks included).
+- The private store (when it is its own git repo): `git fetch`, then a fast-forward when it is only behind. The fast-forward, the commit step and the merge run while the sync holds the reviewer's lock. Then it commits changed KB entry files with `chore(kb): sync entries` (paths come from `git status`, committed with literal pathspecs; nothing else is staged), and pushes when it is ahead. When both sides have commits (diverged), it runs `git merge --no-ff` of the upstream with the message `chore(kb): merge entries from another machine`, but only when the tree is clean after the commit step, every file changed on either side since the merge base is an entry file, and the merge has no conflict. Any conflict or failure runs `git merge --abort` and leaves the repo as it was, with code `diverged`. After a clean merge it pushes. It never forces, rebases, stashes or resets, and it uses your git config as is (hooks included).
 - After a pull that changed entries it rebuilds the keyword index, and starts a detached semantic rebuild when the semantic install exists.
 - It never runs an installer. A pull that changed install files writes the `install-needed` marker instead.
 
@@ -152,7 +152,7 @@ State, in `${XDG_STATE_HOME:-$HOME/.local/state}/mnemosyne/sync/` (mode 700):
 |------|------|
 | `sync.lock` | Held for a whole run, and by a second run only to find out it is busy |
 | `last-run` | Its mtime starts the 30 minute interval |
-| `last-result.json` | The last run: `status` (`ok`, `skipped`, `error`), `codes`, `consecutive_failures`, and per repo (`repo`, `private`) the counts `pulled`, `committed`, `pushed`, `ahead`, `behind` and a `code`. Codes and counts only: no paths, branch names or commit text |
+| `last-result.json` | The last run: `status` (`ok`, `skipped`, `error`), `codes`, `consecutive_failures`, `last_ok` (the finish time of the last `ok` run, or null), `first_run` (the start time of the first run recorded), and per repo (`repo`, `private`) the counts `pulled`, `committed`, `pushed`, `ahead`, `behind` and a `code`. Codes and counts only: no paths, branch names or commit text |
 | `install-needed` | Marker: a pull changed install files. Only a successful `install.sh` removes it |
 | `semantic.lock` | Held by the detached semantic rebuild |
 
@@ -167,20 +167,22 @@ Codes (a repo `code`, or an entry of the top-level `codes`). Status is `error` w
 | skip | `no-upstream` | The branch tracks nothing. `git branch --set-upstream-to origin/<branch>` |
 | skip | `no-default-branch` | `refs/remotes/origin/HEAD` is unset. Run `git remote set-head origin --auto` in that repo |
 | skip | `not-default-branch` | A branch other than the default is checked out. Switch back when its work is done |
-| skip | `dirty` | Local changes block the fast-forward. Commit or stash them by hand |
+| skip | `dirty` | Uncommitted local changes overlap a path the pull would change, so the fast-forward is refused. Commit or stash them by hand. Changes that do not overlap do not block the pull |
+| skip | `in-progress` | A merge, rebase, cherry-pick, revert or bisect is in progress in the repo, or a path is unmerged (for example after a `git stash pop` conflict). The sync touches nothing. Finish or abort it by hand (`git merge --abort`, or resolve and commit); the next sync goes on |
 | skip | `diverged` | Local and remote both have commits and the sync could not merge them: the clone (never merged), a change to a non-entry file on either side, a dirty tree, or a merge conflict (already aborted). Fix by hand (merge or rebase, then push). Never reset blindly: that loses entries |
 | skip | `install-needed` | A pull changed install files. Run `up`, or `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/install.sh`. A successful `install.sh` clears the marker |
-| skip | `review-busy` | The reviewer holds its lock, and there were entry changes to commit. The commit waits for the next sync |
+| skip | `review-busy` | The reviewer holds its lock, and the private store had entry changes to commit or commits to pull. Nothing is pulled or committed that run (a push of existing local commits still happens). It waits for the next sync |
 | fail | `fetch-failed`, `push-failed` | Network, SSH or remote problem. Run the git command by hand in that repo to see the error |
 | fail | `push-rejected` | The remote moved. The next sync retries, and after its pull or merge the push goes through |
 | fail | `merge-failed`, `commit-failed`, `index-failed` | Run the git or `kb/search-kb.sh --rebuild-index` step by hand to see why |
 | fail | `timeout`, `git-missing` | A git call hung, or `git` is not on `PATH` |
+| fail | `state-failed` | The state directory or `last-result.json` is not writable. Make the directory writable |
 
 Turn it off on one machine: set `MNEMOSYNE_SYNC=off` in the environment Claude Code starts with (a shell profile). The hook then exits at once, and `kb/mnemosyne sync` prints `sync: off` and writes nothing. The health Backups card shows `sync-never` (neutral).
 
 The events row: event `sync`, kind `run`, actor `monitor`, status `ok`, `skipped` or `error`, `n` the commits pulled (both repos), `detail` the codes joined by commas (`-` for none). See [Read or reset the events log](#read-or-reset-the-events-log). Throttled, busy, off and `--dry-run` runs write no row.
 
-SSH: the sync uses your git and ssh config as is (keys, agent, `core.sshCommand`, `GIT_SSH_COMMAND`). When no ssh command is configured, it adds `ConnectTimeout` and keepalive options so a dead host cannot hang a run. It never prompts: `GIT_TERMINAL_PROMPT=0`, so a remote that needs a password fails with `fetch-failed`.
+SSH: the sync uses your git and ssh config as is (keys, agent, `core.sshCommand`, `GIT_SSH_COMMAND`). When no ssh command is configured, it sets `GIT_SSH_COMMAND="ssh -o ConnectTimeout=15 -o ServerAliveInterval=10 -o ServerAliveCountMax=3"` so a dead host cannot hang a run. Command-line `-o` options override the same keys in the ssh config file, so a per-host `ConnectTimeout` there does not apply to the sync. To use your own settings, set `core.sshCommand` in the repo, or `GIT_SSH_COMMAND` or `GIT_SSH` in the environment: any of them replaces the defaults. The sync passes no `BatchMode`. It never prompts: `GIT_TERMINAL_PROMPT=0`, so a remote that needs a password fails with `fetch-failed`.
 
 Verify:
 
@@ -194,8 +196,8 @@ ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/mnemosyne status    # the Bac
 Pitfalls:
 
 - A pull that changed install files is not applied by the sync. Until you run `up`, the health line says "run up to apply the update".
-- Only entry files (`*.md` in the store layout of [kb/AGENTS.md](../kb/AGENTS.md)) are committed. Other changes in `kb/private` stay local and make the repo `dirty`.
-- The sync never touches the git state of a clone that has local commits or a dirty tree: it reports a code and stops. It merges only the private store, and only a clean entry-only merge.
+- Only entry files (`*.md` in the store layout of [kb/AGENTS.md](../kb/AGENTS.md)) are committed. Other changes in `kb/private` stay local. They give `dirty` only when they overlap a path the pull would change. Otherwise the pull goes ahead.
+- A dirty tree whose changes do not overlap the incoming paths is fast-forwarded, and the local changes stay in place. The clone is never committed to, merged or pushed: with local commits it reports `diverged` and stops. The private store with local commits is merged (only a clean entry-only merge) and pushed.
 - Health figures `sync_age_s`, `repo_behind`, `repo_ahead`, `private_behind`, `private_ahead` and `sync_failures` come from `last-result.json`: see [Check Mnemosyne health](#check-mnemosyne-health).
 
 ## Move a machine from the dotfiles layout
@@ -719,7 +721,7 @@ What to do for each card (the pane and the report show the same fix as a Fix lin
 | Reviewer run | `kb/kb-learn status`, then [Run the reviewer unattended](#run-the-reviewer-unattended). |
 | Reviewer token | Expiring or expired: [Rotate the reviewer token](#rotate-the-reviewer-token). |
 | Reviewer schedule | `kb/kb-learn schedule status`, then [Schedule the reviewer](#schedule-the-reviewer). It also shows `marks_watcher` (the job that applies pane marks). |
-| Backups | Entry changes or commits older than 2 days in `kb/private` or the clone: commit and push them. The check never fetches. Sync reasons come first: `sync-install-needed` (warn: run `up`), `sync-diverged` (warn: fix by hand), `sync-failing` (warn, 3 failed runs in a row: `kb/mnemosyne sync --force`), `sync-never` (neutral: sync off or never ran). Figures: `sync_age_s`, `repo_behind`, `repo_ahead`, `private_behind`, `private_ahead`, `sync_failures`. See [Keep the KB in sync across machines](#keep-the-kb-in-sync-across-machines). |
+| Backups | Entry changes or commits older than 2 days in `kb/private` or the clone: commit and push them. The check never fetches. Sync reasons come first: `sync-install-needed` (warn: run `up`), `sync-diverged` (warn: fix by hand), `sync-failing` (warn, 3 failed runs in a row: `kb/mnemosyne sync --force`), `in-progress` (warn: finish or abort the merge, rebase or cherry-pick in a store by hand), `sync-stuck` (warn, no clean run for 3 days or more: `kb/mnemosyne sync --dry-run` shows why; not raised when sync is off or the last result is `ok`), `sync-never` (neutral: sync off or never ran). Figures: `sync_age_s`, `repo_behind`, `repo_ahead`, `private_behind`, `private_ahead`, `sync_failures`. See [Keep the KB in sync across machines](#keep-the-kb-in-sync-across-machines). |
 
 ## Read or reset the events log
 

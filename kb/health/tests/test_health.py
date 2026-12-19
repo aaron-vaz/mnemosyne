@@ -669,6 +669,71 @@ class BackupsCard(Base):
         self.assertEqual(("neutral", ["backup-not-tracked"]), two[:2])
         self.assertEqual(("warn", ["sync-failing", "backup-not-tracked"]), three[:2])
 
+    def test_stuck_warns_after_three_days_since_last_ok(self):
+        # Given
+        self.result(status="skipped", codes=["dirty"], last_ok=iso(-4 * 86400), first_run=iso(-30 * 86400))
+        # When
+        level, reasons, _ = self.card("card_backups")
+        # Then
+        self.assertEqual(("warn", ["sync-stuck", "backup-not-tracked"]), (level, reasons))
+
+    def test_not_stuck_at_two_days(self):
+        # Given
+        self.result(status="skipped", codes=["dirty"], last_ok=iso(-2 * 86400), first_run=iso(-30 * 86400))
+        # When
+        reasons = self.card("card_backups")[1]
+        # Then
+        self.assertEqual(["backup-not-tracked"], reasons)
+
+    def test_stuck_falls_back_to_first_run_when_never_ok(self):
+        # Given
+        self.result(status="skipped", codes=["dirty"], last_ok=None, first_run=iso(-5 * 86400))
+        # When
+        reasons = self.card("card_backups")[1]
+        # Then
+        self.assertEqual(["sync-stuck", "backup-not-tracked"], reasons)
+
+    def test_not_stuck_when_the_last_run_was_ok(self):
+        # Given
+        self.result(status="ok", last_ok=iso(-100), first_run=iso(-30 * 86400))
+        # When
+        reasons = self.card("card_backups")[1]
+        # Then
+        self.assertEqual(["backup-not-tracked"], reasons)
+
+    def test_not_stuck_when_sync_is_off(self):
+        # Given
+        self.env["MNEMOSYNE_SYNC"] = "off"
+        self.result(status="skipped", codes=["dirty"], last_ok=iso(-4 * 86400))
+        # When
+        reasons = self.card("card_backups")[1]
+        # Then
+        self.assertEqual(["sync-never", "backup-not-tracked"], reasons)
+
+    def test_not_stuck_on_an_old_result_without_the_fields(self):
+        # Given
+        self.result(status="skipped", codes=["dirty"])
+        # When
+        reasons = self.card("card_backups")[1]
+        # Then
+        self.assertEqual(["backup-not-tracked"], reasons)
+
+    def test_stuck_ignores_wrong_typed_fields(self):
+        # Given
+        self.result(status="skipped", codes=["dirty"], last_ok=5, first_run=["x"])
+        # When
+        reasons = self.card("card_backups")[1]
+        # Then
+        self.assertEqual(["backup-not-tracked"], reasons)
+
+    def test_in_progress_warns(self):
+        # Given
+        self.result(status="skipped", codes=["in-progress"])
+        # When
+        level, reasons, _ = self.card("card_backups")
+        # Then
+        self.assertEqual(("warn", ["in-progress", "backup-not-tracked"]), (level, reasons))
+
     def test_sync_reasons_come_before_backup_reasons(self):
         # Given
         self.marker()

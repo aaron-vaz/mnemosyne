@@ -9,8 +9,8 @@ import argparse
 import json
 import os
 import re
-import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -44,8 +44,8 @@ MERGE_MESSAGE = "chore(kb): merge entries from another machine"
 RESULT_VERSION = 1
 
 OK_CODES = ("ok", "absent")
-SKIP_CODES = ("worktree", "detached", "no-upstream", "no-default-branch", "not-default-branch", "dirty", "diverged", "install-needed", "review-busy")
-FAIL_CODES = ("fetch-failed", "merge-failed", "commit-failed", "push-rejected", "push-failed", "timeout", "git-missing", "index-failed")
+SKIP_CODES = ("worktree", "detached", "no-upstream", "no-default-branch", "not-default-branch", "dirty", "diverged", "install-needed", "review-busy", "in-progress")
+FAIL_CODES = ("fetch-failed", "merge-failed", "commit-failed", "push-rejected", "push-failed", "timeout", "git-missing", "index-failed", "state-failed")
 STATUSES = ("ok", "skipped", "error")
 
 ENTRY_NAMES_EXCLUDED = ("AGENTS.md", "README.md")
@@ -57,6 +57,7 @@ _INSTALL_FILES = (
 _DROP_GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY")
 _SSH_DEFAULT = "ssh -o ConnectTimeout=15 -o ServerAliveInterval=10 -o ServerAliveCountMax=3"
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
+_IN_PROGRESS_PATHS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG")
 
 
 class SyncError(Exception):
@@ -137,8 +138,6 @@ def _exec(argv, cwd, env, timeout):
         try:
             proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                                     start_new_session=True)
-        except FileNotFoundError:
-            raise SyncError("git-missing")
         except OSError:
             raise SyncError("git-missing")
         try:
@@ -185,12 +184,6 @@ class Git:
 
     def run(self, args, network=False):
         if self._env is None:
-            base = {k: v for k, v in _env(self.environ).items() if k not in _DROP_GIT_ENV}
-            base["GIT_TERMINAL_PROMPT"] = "0"
-            base["GIT_OPTIONAL_LOCKS"] = "0"
-            base["LC_ALL"] = "C"
-            if shutil.which("git", path=base.get("PATH") or os.defpath) is None:
-                raise SyncError("git-missing")
             self._env = self._build_env()
         timeout = self.net_timeout if network else LOCAL_TIMEOUT_S
         return _exec(["git"] + list(args), self.repo, self._env, timeout)
@@ -238,6 +231,18 @@ def _counts(git):
     return int(parts[0]), int(parts[1])
 
 
+def _in_progress(git, repo):
+    """True when a merge, cherry-pick, revert, rebase, bisect or an unmerged path is pending: the user's to finish."""
+    for name in _IN_PROGRESS_PATHS:
+        rc, out, _ = git.run(["rev-parse", "--git-path", name])
+        if rc == 0 and out.strip() and os.path.lexists(os.path.join(repo, out.strip())):
+            return True
+    rc, out, _ = git.run(["status", "--porcelain", "-z", "--untracked-files=no"])
+    if rc != 0:
+        return False
+    return any("U" in xy or xy in ("AA", "DD") for xy, _ in _status_entries(out))
+
+
 def _check_eligible(git, repo):
     """The skip code for this repo, or None when it may sync."""
     rc, out, _ = git.run(["rev-parse", "--git-dir", "--git-common-dir"])
@@ -247,6 +252,8 @@ def _check_eligible(git, repo):
     git_dir, common = (os.path.realpath(os.path.join(repo, line)) for line in lines[:2])
     if git_dir != common:
         return "worktree"
+    if _in_progress(git, repo):
+        return "in-progress"
     rc, branch, _ = git.run(["symbolic-ref", "-q", "--short", "HEAD"])
     branch = branch.strip()
     if rc != 0 or not branch:
@@ -319,17 +326,37 @@ def _release(fds):
 # ---------------------------------------------------------------- one repo
 
 class Run:
-    def __init__(self, environ, dry):
+    def __init__(self, environ, dry, state=None):
         self.environ = environ
         self.dry = dry
+        self.state = state
         self.install_needed = False
         self.review_busy = False
         self.changed = False
 
 
+def _write_marker(run):
+    """Record at once that the clone pulled install files: a kill before the end of the run must not lose it."""
+    if run.state is None:
+        return
+    try:
+        _write_private(os.path.join(run.state, "install-needed"), "1\n")
+    except OSError:
+        pass
+
+
 def _is_entry(path):
     name = path.rsplit("/", 1)[-1]
     return bool(_ENTRY_PATH.fullmatch(path)) and not name.startswith(".") and name not in ENTRY_NAMES_EXCLUDED
+
+
+def _stageable(full):
+    """False for a path that is now a directory or a special file; a missing path is a deletion and stays."""
+    try:
+        mode = os.lstat(full).st_mode
+    except OSError:
+        return True
+    return stat.S_ISREG(mode) or stat.S_ISLNK(mode)
 
 
 def _entry_changes(git):
@@ -339,7 +366,7 @@ def _entry_changes(git):
         return []
     found = {}
     for xy, path in _status_entries(out):
-        if _is_entry(path):
+        if _is_entry(path) and _stageable(os.path.join(git.repo, path)):
             found[path] = found.get(path, False) or xy[1] != " "
     return sorted(found.items())
 
@@ -355,27 +382,16 @@ def _commit_entries(run, git, rec):
         return False
     if not changes:
         return False
-    fds, busy = _take_review_locks(run.environ)
-    if busy:
-        run.review_busy = True
+    specs = [":(literal)" + path for path, _ in changes]
+    to_add = [":(literal)" + path for path, needs_add in changes if needs_add]
+    if to_add and git.run(["add", "-A", "--"] + to_add)[0] != 0:
+        rec["code"] = "commit-failed"
         return False
-    try:
-        # Re-read under the lock: an accept that ran before the lock was taken may have changed more files.
-        changes = _entry_changes(git)
-        if not changes:
-            return False
-        specs = [":(literal)" + path for path, _ in changes]
-        to_add = [":(literal)" + path for path, needs_add in changes if needs_add]
-        if to_add and git.run(["add", "-A", "--"] + to_add)[0] != 0:
-            rec["code"] = "commit-failed"
-            return False
-        if git.run(["commit", "--only", "-m", COMMIT_MESSAGE, "--"] + specs)[0] != 0:
-            rec["code"] = "commit-failed"
-            return False
-        rec["committed"] = len(changes)
-        return True
-    finally:
-        _release(fds)
+    if git.run(["commit", "--only", "-m", COMMIT_MESSAGE, "--"] + specs)[0] != 0:
+        rec["code"] = "commit-failed"
+        return False
+    rec["committed"] = len(changes)
+    return True
 
 
 def _sync_repo(run, repo, private):
@@ -408,32 +424,59 @@ def _sync_repo_steps(run, repo, private, rec):
     ahead, behind = counts
     rec["ahead"], rec["behind"] = ahead, behind
     if not private:
-        _sync_clone(run, git, repo, rec)
+        _sync_clone(run, git, rec)
         return
+    _sync_private(run, git, rec)
+
+
+def _sync_private(run, git, rec):
+    """Fast-forward, commit and merge under the review lock, then push without it."""
+    fds = []
+    if rec["behind"] > 0 or _entry_changes(git):
+        fds, busy = _take_review_locks(run.environ)
+        if busy:
+            run.review_busy = True
+            _push_ahead(git, rec)
+            return
+    try:
+        if not _update_private(run, git, rec):
+            return
+    finally:
+        _release(fds)
+    _push_ahead(git, rec)
+
+
+def _push_ahead(git, rec):
+    if rec["ahead"] > 0 and rec["behind"] == 0:
+        _push(git, rec)
+        _finish_counts(git, rec)
+
+
+def _update_private(run, git, rec):
+    """True when the push step may follow."""
+    ahead, behind = rec["ahead"], rec["behind"]
     blocked = False
     if behind > 0 and ahead == 0:
-        if not _fast_forward(run, git, repo, private, rec, behind):
+        if not _fast_forward(run, git, True, rec, behind):
             if rec["code"] != "dirty":
                 _finish_counts(git, rec)
-                return
+                return False
             blocked = True
             rec["code"] = "ok"
     if _commit_entries(run, git, rec):
         run.changed = True
     if rec["code"] != "ok":
-        return
+        return False
     _finish_counts(git, rec)
     if rec["ahead"] > 0 and rec["behind"] > 0:
         _merge_diverged(run, git, rec)
         _finish_counts(git, rec)
         if rec["code"] != "ok":
-            return
+            return False
     elif blocked and rec["behind"] > 0:
         rec["code"] = "dirty"
-        return
-    if rec["ahead"] > 0 and rec["behind"] == 0:
-        _push(git, rec)
-        _finish_counts(git, rec)
+        return False
+    return True
 
 
 def _dry_steps(run, git, private, rec):
@@ -448,11 +491,11 @@ def _dry_steps(run, git, private, rec):
     rec["would_push"] = private and not diverged and (rec["ahead"] > 0 or rec.get("would_commit", 0) > 0)
 
 
-def _sync_clone(run, git, repo, rec):
+def _sync_clone(run, git, rec):
     if rec["ahead"] > 0 and rec["behind"] > 0:
         rec["code"] = "diverged"
         return
-    if rec["behind"] > 0 and not _fast_forward(run, git, repo, False, rec, rec["behind"]):
+    if rec["behind"] > 0 and not _fast_forward(run, git, False, rec, rec["behind"]):
         _finish_counts(git, rec)
         return
     _finish_counts(git, rec)
@@ -515,10 +558,8 @@ def _merge_diverged(run, git, rec):
     run.changed = True
 
 
-def _fast_forward(run, git, repo, private, rec, behind):
-    rc, old, _ = git.run(["rev-parse", "HEAD"])
-    old = old.strip()
-    rc, out, _ = git.run(["diff", "--name-only", "-z", "HEAD", "@{u}"])
+def _fast_forward(run, git, private, rec, behind):
+    rc, out, _ = git.run(["diff", "--name-only", "--no-renames", "-z", "HEAD", "@{u}"])
     if rc != 0:
         rec["code"] = "merge-failed"
         return False
@@ -538,6 +579,7 @@ def _fast_forward(run, git, repo, private, rec, behind):
     run.changed = True
     if not private and _install_relevant(incoming):
         run.install_needed = True
+        _write_marker(run)
     return True
 
 
@@ -619,10 +661,12 @@ def _rebuild(run, root):
         return "rebuilt", "busy"
     os.close(fd)
     try:
-        subprocess.Popen([sys.executable, "-I", "-B", os.path.realpath(__file__), "--semantic-child"],
-                         env=dict(_env(run.environ)), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True, cwd=root)
-    except OSError:
+        launcher = subprocess.Popen(
+            ["/bin/sh", "-c", '"$@" &', "sh", sys.executable, "-I", "-B", os.path.realpath(__file__), "--semantic-child"],
+            env=dict(_env(run.environ)), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, start_new_session=True, cwd=root)
+        launcher.wait(timeout=LOCAL_TIMEOUT_S)
+    except (OSError, subprocess.TimeoutExpired):
         return "rebuilt", "not-installed"
     return "rebuilt", "started"
 
@@ -710,11 +754,15 @@ def _format(result):
     return "\n".join(lines)
 
 
+def _codes_suffix(result):
+    return " (codes: %s)" % ",".join(result["codes"]) if result.get("codes") else ""
+
+
 def _emit(args, result):
     if args.json:
         print(json.dumps(result, sort_keys=True))
     else:
-        print(_format(result) if "repos" in result else "sync: " + result["status"])
+        print(_format(result) if "repos" in result else "sync: " + result["status"] + _codes_suffix(result))
 
 
 # ---------------------------------------------------------------- main
@@ -760,6 +808,8 @@ def main(argv=None, environ=None):
     try:
         kb_events._make_dirs(sdir)
         lock_fd = _try_lock(os.path.join(sdir, "sync.lock"))
+    except OSError:
+        return _state_failed(args)
     finally:
         os.umask(old_umask)
     if lock_fd < 0:
@@ -775,10 +825,18 @@ def main(argv=None, environ=None):
             if age is not None and 0 <= age < SYNC_INTERVAL_S:
                 _emit(args, {"status": "throttled"})
                 return 0
-        _touch_private(stamp)
+        try:
+            _touch_private(stamp)
+        except OSError:
+            return _state_failed(args)
         return _real_run(args, env, root, private_dir, sdir)
     finally:
         os.close(lock_fd)
+
+
+def _state_failed(args):
+    _emit(args, {"status": "error", "codes": ["state-failed"]})
+    return 1
 
 
 def _dry_run(args, env, root, private_dir):
@@ -795,23 +853,38 @@ def _real_run(args, env, root, private_dir, sdir):
     started_at = _now()
     began = time.time()
     previous = load_result(env)
-    run = Run(env, False)
+    run = Run(env, False, sdir)
     repos = {"repo": _sync_repo(run, root, False)}
     repos["private"] = _private_record(run, private_dir) or dict(_new_record(), code="absent")
     index, semantic = "not-needed", "not-needed"
     if run.changed:
         index, semantic = _rebuild(run, root)
+    state_ok = True
     if run.install_needed:
-        _write_private(os.path.join(sdir, "install-needed"), "1\n")
+        try:
+            _write_private(os.path.join(sdir, "install-needed"), "1\n")
+        except OSError:
+            state_ok = False
     status, codes = _summarise(repos, run, index, semantic)
     failures = 0
     if status == "error":
         failures = (previous.get("consecutive_failures", 0) if previous else 0)
         failures = (failures if isinstance(failures, int) and not isinstance(failures, bool) and failures >= 0 else 0) + 1
+    finished = _now()
+    last_ok = finished if status == "ok" else (previous or {}).get("last_ok")
+    first_run = (previous or {}).get("first_run")
     result = {
-        "version": RESULT_VERSION, "started": started_at, "finished": _now(), "status": status, "codes": codes,
-        "consecutive_failures": failures, "repos": repos, "index": index, "semantic": semantic}
-    _write_private(os.path.join(sdir, "last-result.json"), json.dumps(result, sort_keys=True) + "\n")
+        "version": RESULT_VERSION, "started": started_at, "finished": finished, "status": status, "codes": codes,
+        "consecutive_failures": failures, "repos": repos, "index": index, "semantic": semantic,
+        "last_ok": last_ok if isinstance(last_ok, str) else None,
+        "first_run": first_run if isinstance(first_run, str) else started_at}
+    try:
+        _write_private(os.path.join(sdir, "last-result.json"), json.dumps(result, sort_keys=True) + "\n")
+    except OSError:
+        state_ok = False
+    if not state_ok:
+        result["status"] = status = "error"
+        result["codes"] = codes = sorted(set(codes) | {"state-failed"})
     kb_events.record("sync", "run", status, ms=int((time.time() - began) * 1000),
                      n=repos["repo"]["pulled"] + repos["private"]["pulled"], detail=",".join(codes) or "-", actor="monitor",
                      environ=env)

@@ -347,7 +347,7 @@ class PrivateCommitTests(Base):
         self.assertEqual("A  other.txt", self.git(self.private, "status", "--porcelain"))
         self.assertEqual("ok", result["status"])
 
-    def test_review_lock_held_skips_the_commit_but_still_pulls(self):
+    def test_review_lock_held_skips_the_commit_and_the_pull(self):
         # Given
         os.makedirs(self.env["KB_LEARN_STATE"])
         fd = os.open(os.path.join(self.env["KB_LEARN_STATE"], sync.REVIEW_LOCK_NAME), os.O_RDWR | os.O_CREAT, 0o600)
@@ -363,8 +363,8 @@ class PrivateCommitTests(Base):
         self.assertEqual(["review-busy"], result["codes"])
         self.assertEqual("skipped", result["status"])
         self.assertEqual(0, result["repos"]["private"]["committed"])
-        self.assertEqual(1, result["repos"]["private"]["pulled"])
-        self.assertNotEqual(before, self.head(self.private))
+        self.assertEqual(0, result["repos"]["private"]["pulled"])
+        self.assertEqual(before, self.head(self.private))
         self.assertEqual("?? rules/new.md", self.git(self.private, "status", "--porcelain"))
 
     def test_the_learn_state_dir_is_never_created(self):
@@ -576,6 +576,188 @@ class PrivateCommitTests(Base):
         self.assertEqual("ok", result["status"])
 
 
+class InProgressTests(Base):
+    def conflict(self):
+        self.upstream(self.priv_other, "rules/seed.md", "upstream\n")
+        write(os.path.join(self.private, "rules", "seed.md"), "local\n")
+        self.git(self.private, "commit", "-q", "-am", "local edit")
+        self.git(self.private, "fetch", "-q", "origin")
+
+    def assert_untouched(self, result, before):
+        self.assertEqual("in-progress", result["repos"]["private"]["code"])
+        self.assertEqual(["in-progress"], result["codes"])
+        self.assertEqual("skipped", result["status"])
+        self.assertEqual(before, self.head(self.private))
+
+    def test_stash_pop_conflict_is_not_committed(self):
+        # Given
+        write(os.path.join(self.private, "rules", "seed.md"), "local\n")
+        self.git(self.private, "stash", "-q")
+        self.upstream(self.priv_other, "rules/seed.md", "upstream\n")
+        self.git(self.private, "pull", "-q", "--ff-only")
+        self.git(self.private, "stash", "pop", check=False)
+        before = self.head(self.private)
+        remote_before = self.git(self.priv_remote, "rev-parse", "main")
+        unmerged = self.git(self.private, "ls-files", "-u")
+        # When
+        code, result = self.sync()
+        # Then
+        self.assertEqual("UU rules/seed.md", self.git(self.private, "status", "--porcelain", "--untracked-files=no"))
+        self.assertNotEqual("", unmerged)
+        self.assert_untouched(result, before)
+        self.assertEqual(unmerged, self.git(self.private, "ls-files", "-u"))
+        self.assertEqual(remote_before, self.git(self.priv_remote, "rev-parse", "main"))
+        self.assertEqual(0, code)
+
+    def test_conflicted_merge_keeps_its_unmerged_stages(self):
+        # Given
+        self.conflict()
+        self.git(self.private, "merge", "origin/main", check=False)
+        before = self.head(self.private)
+        unmerged = self.git(self.private, "ls-files", "-u")
+        write(os.path.join(self.private, "rules", "extra.md"), "extra\n")
+        # When
+        code, result = self.sync()
+        # Then
+        self.assertNotEqual("", unmerged)
+        self.assert_untouched(result, before)
+        self.assertEqual(unmerged, self.git(self.private, "ls-files", "-u"))
+        self.assertEqual("", self.git(self.private, "diff", "--cached", "--name-only", "--diff-filter=A"))
+
+    def test_each_pending_operation_skips_the_repo(self):
+        # Given
+        write(os.path.join(self.private, "rules", "new.md"), "new\n")
+        for name in ("CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG"):
+            with self.subTest(name=name):
+                path = os.path.join(self.private, ".git", name)
+                write(os.path.join(path, "x") if name.startswith("rebase") else path, "x\n")
+                # When
+                code, result = self.sync()
+                # Then
+                self.assertEqual("in-progress", result["repos"]["private"]["code"])
+                self.assertEqual(0, result["repos"]["private"]["committed"])
+                self.assertEqual("?? rules/new.md", self.git(self.private, "status", "--porcelain"))
+                shutil.rmtree(path, True)
+                if os.path.exists(path):
+                    os.unlink(path)
+
+    def test_a_public_clone_in_a_merge_is_skipped(self):
+        # Given
+        write(os.path.join(self.root, ".git", "MERGE_HEAD"), self.head(self.root) + "\n")
+        # When
+        code, result = self.sync()
+        # Then
+        self.assertEqual("in-progress", result["repos"]["repo"]["code"])
+        self.assertEqual(["in-progress"], result["codes"])
+
+
+class GuardTests(Base):
+    def test_an_upstream_rename_with_a_local_edit_is_dirty_not_a_merge_failure(self):
+        # Given
+        self.git(self.priv_other, "mv", "rules/seed.md", "rules/renamed.md")
+        self.git(self.priv_other, "commit", "-q", "-m", "rename")
+        self.git(self.priv_other, "push", "-q", "origin", "HEAD:main")
+        write(os.path.join(self.private, "rules", "seed.md"), "local edit\n")
+        # When
+        code, result = self.sync()
+        # Then
+        self.assertNotEqual("merge-failed", result["repos"]["private"]["code"])
+        self.assertNotIn("merge-failed", result["codes"])
+        self.assertEqual(0, code)
+
+    def test_an_entry_replaced_by_a_directory_is_not_staged(self):
+        # Given
+        os.unlink(os.path.join(self.private, "rules", "seed.md"))
+        write(os.path.join(self.private, "rules", "seed.md", "secret.txt"), "secret\n")
+        # When
+        code, result = self.sync()
+        # Then
+        self.assertEqual("", self.git(self.private, "diff", "--cached", "--name-only"))
+        self.assertEqual(0, result["repos"]["private"]["committed"])
+
+    def test_the_install_marker_survives_a_failed_index_rebuild(self):
+        # Given
+        self.upstream(self.pub_other, "adapters/claude/mods/mod.js", "x\n")
+        # When
+        with mock.patch.object(sync, "_rebuild", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.sync()
+        # Then
+        self.assertTrue(sync.install_needed(self.env))
+
+    def test_review_lock_held_blocks_the_fast_forward(self):
+        # Given
+        os.makedirs(self.env["KB_LEARN_STATE"])
+        fd = os.open(os.path.join(self.env["KB_LEARN_STATE"], sync.REVIEW_LOCK_NAME), os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.upstream(self.priv_other, "rules/other.md", "other\n")
+        before = self.head(self.private)
+        # When
+        code, result = self.sync()
+        # Then
+        self.assertEqual(["review-busy"], result["codes"])
+        self.assertEqual(0, result["repos"]["private"]["pulled"])
+        self.assertEqual(before, self.head(self.private))
+        self.assertFalse(os.path.exists(os.path.join(self.private, "rules", "other.md")))
+
+    def test_an_unwritable_state_dir_gives_a_code(self):
+        # Given
+        if os.geteuid() == 0:
+            self.skipTest("root ignores directory modes")
+        parent = os.path.dirname(os.path.dirname(self.state))
+        os.makedirs(parent)
+        os.chmod(parent, 0o500)
+        self.addCleanup(os.chmod, parent, 0o700)
+        # When
+        code, text = self.run_sync("--force", "--json")
+        # Then
+        self.assertEqual(1, code)
+        self.assertEqual({"status": "error", "codes": ["state-failed"]}, json.loads(text))
+
+    def test_an_unwritable_result_file_gives_a_code(self):
+        # Given
+        real_write = sync._write_private
+
+        def deny(path, text):
+            if path.endswith("last-result.json"):
+                raise PermissionError(path)
+            return real_write(path, text)
+
+        # When
+        with mock.patch.object(sync, "_write_private", side_effect=deny):
+            code, result = self.sync()
+        # Then
+        self.assertEqual(1, code)
+        self.assertEqual(["state-failed"], result["codes"])
+        self.assertEqual("error", result["status"])
+
+    def test_last_ok_and_first_run_are_kept_across_runs(self):
+        # Given
+        self.sync()
+        first = self.result_file()
+        # When
+        self.upstream(self.pub_other, "adapters/claude/mods/mod.js", "x\n")
+        code, skipped = self.sync()
+        # Then
+        self.assertEqual("ok", first["status"])
+        self.assertEqual(first["finished"], first["last_ok"])
+        self.assertEqual(first["started"], first["first_run"])
+        self.assertEqual("skipped", skipped["status"])
+        self.assertEqual(first["finished"], skipped["last_ok"])
+        self.assertEqual(first["first_run"], skipped["first_run"])
+
+    def test_a_first_run_that_is_not_ok_has_no_last_ok(self):
+        # Given
+        self.upstream(self.pub_other, "adapters/claude/mods/mod.js", "x\n")
+        # When
+        code, result = self.sync()
+        # Then
+        self.assertEqual("skipped", result["status"])
+        self.assertIsNone(result["last_ok"])
+        self.assertEqual(result["started"], result["first_run"])
+
+
 class SkipTests(Base):
     def test_not_default_branch(self):
         # Given
@@ -721,7 +903,8 @@ class StateTests(Base):
             self.assertNotIn(banned, text)
         data = json.loads(text)
         self.assertEqual(1, data["version"])
-        self.assertEqual(sorted(["version", "started", "finished", "status", "codes", "consecutive_failures", "repos", "index", "semantic"]),
+        self.assertEqual(sorted(["version", "started", "finished", "status", "codes", "consecutive_failures", "repos", "index", "semantic",
+                                "last_ok", "first_run"]),
                          sorted(data))
         self.assertEqual(sorted(["pulled", "committed", "pushed", "ahead", "behind", "code"]), sorted(data["repos"]["repo"]))
         self.assertEqual(data, sync.load_result(self.env))

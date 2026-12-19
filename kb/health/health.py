@@ -35,6 +35,7 @@ EVENT_WINDOW_DAYS = 7
 RECORDING_STALE_DAYS = 7
 BACKUP_WARN_DAYS = 2
 SYNC_FAIL_WARN = 3
+SYNC_STUCK_S = 3 * 86400
 SNAPSHOT_MAX_AGE_S = 3600
 AUDIT_TIMEOUT_S = 60
 TOOL_TIMEOUT_S = 10
@@ -57,6 +58,8 @@ REASON_TEXT = {
     "sync-install-needed": "an update changed install files: run up to apply the update",
     "sync-diverged": "a store has diverged from its remote: fix it by hand",
     "sync-failing": "the KB sync failed 3 or more times in a row",
+    "sync-stuck": "the KB sync has not finished cleanly for 3 days or more: run kb/mnemosyne sync --dry-run",
+    "in-progress": "a merge, rebase or cherry-pick is in progress in a store: finish or abort it by hand",
     "sync-never": "the KB sync is off or has not run",
     "card-error": "this check failed to run",
     "no-events": "no events recorded yet",
@@ -660,6 +663,14 @@ def _sync_items(ctx, acc):
             acc.add("sync-diverged", "warn")
         if failures >= SYNC_FAIL_WARN:
             acc.add("sync-failing", "warn")
+        if "in-progress" in result["codes"]:
+            acc.add("in-progress", "warn")
+        if result.get("status") != "ok" and sync.enabled(ctx.environ):
+            since = _parse_time(result.get("last_ok"))
+            if since is None:
+                since = _parse_time(result.get("first_run"))
+            if since is not None and ctx.now - since > SYNC_STUCK_S:
+                acc.add("sync-stuck", "warn")
     if result is None or not sync.enabled(ctx.environ):
         acc.add("sync-never", "neutral")
 

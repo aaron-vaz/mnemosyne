@@ -568,6 +568,8 @@ SYNCDIR="$HM/.local/state/mnemosyne/sync"
 mkdir -p "$SYNCDIR"
 touch "$SYNCDIR/install-needed"
 echo '{}' > "$SYNCDIR/last-result.json"
+# Given
+# setup above: a home with a sync marker and a sibling result file
 # When
 env -u XDG_STATE_HOME HOME="$HM" "$HM/Code/shell/mnemosyne/install.sh" > "$TMP/syncmarker.out" 2>&1 || fail 'install.sh failed with a sync marker'
 # Then
@@ -578,6 +580,8 @@ check 'sync marker: the health snapshot was refreshed' test -f "$HM/.local/state
 echo '== install without a sync marker skips the snapshot'
 HN="$TMP/nosyncmarker"
 new_home "$HN"
+# Given
+# setup above: a fresh home with no sync marker
 # When
 env -u XDG_STATE_HOME HOME="$HN" "$HN/Code/shell/mnemosyne/install.sh" > "$TMP/nosyncmarker.out" 2>&1 || fail 'install.sh failed without a sync marker'
 # Then
