@@ -85,9 +85,9 @@ def _sha_of(path):
 
 
 def upkeep_target_shas(kb_root, record):
-    """The current sha256 of each target file in record order; a missing or unreadable file is 64 zeros."""
+    """The current sha256 of each target file (a prune's salvage targets too) in record order; a missing or unreadable file is 64 zeros."""
     shas = []
-    for target in record["targets"]:
+    for target in decide.all_targets(record):
         try:
             shas.append(_sha_of(decide.target_path(kb_root, target)))
         except Exception:

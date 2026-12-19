@@ -253,12 +253,14 @@ class ApplyUpkeepTest(MarksMixin, UpkeepCase):
         self.write_marks([item, dict(item, decision="reject")])
 
         # When
+        result = self.apply()
+
         # Then
-        with self.assertRaises(marks.MarksError):
-            self.apply()
         self.assertEqual(self.read(path), before)
         self.assertIsNotNone(curate.find_curated(self.state, cid))
-        self.assertEqual(len(self.file_marks()), 2)
+        self.assertIsNotNone(result["quarantined"])
+        with open(result["quarantined"], encoding="utf-8") as fh:
+            self.assertEqual(len(json.load(fh)["marks"]), 2)
 
     def test_malformed_file_applies_nothing(self):
         # Given
@@ -268,10 +270,13 @@ class ApplyUpkeepTest(MarksMixin, UpkeepCase):
         self.write_marks([dict(self.mark(cid), extra="x")])
 
         # When
+        result = self.apply()
+
         # Then
-        with self.assertRaises(marks.MarksError):
-            self.apply()
         self.assertEqual(self.read(path), before)
+        self.assertIsNotNone(curate.find_curated(self.state, cid))
+        self.assertIsNotNone(result["quarantined"])
+        self.assertFalse(os.path.lexists(self.marks_file))
 
     def test_mark_for_a_gone_proposal_is_dropped(self):
         # Given
@@ -431,6 +436,182 @@ class ApplyUpkeepTest(MarksMixin, UpkeepCase):
         # Then
         self.assertEqual(os.stat(self.marks_file).st_mode & 0o777, 0o600)
 
+    def test_changed_salvage_target_makes_the_mark_stale_not_refused(self):
+        # Given
+        self.add("private", "old-rule")
+        home = self.add("private", "home-rule")
+        salvage = dict(self.target("private", "home-rule"), addition="A fact worth keeping.")
+        cid = self.stage("prune", [self.target("private", "old-rule")], {"salvage": [salvage]}, reason="never_surfaced")
+        self.write_marks([self.mark(cid)])
+        with open(home, "ab") as fh:
+            fh.write(b"An edit made after the mark.\n")
+        edited = self.read(home)
+
+        # When
+        result = self.apply()
+
+        # Then
+        self.assertEqual((result["accepted"], result["stale"], result["refused"]), (0, 1, 0))
+        self.assertEqual(result["stale_ids"], [cid])
+        self.assertEqual(self.read(home), edited)
+        self.assertTrue(os.path.exists(self.path("private", "old-rule")))
+
+    def test_upkeep_hash_covers_the_salvage_targets(self):
+        # Given
+        self.add("private", "old-rule")
+        home = self.add("private", "home-rule")
+        salvage = dict(self.target("private", "home-rule"), addition="A fact worth keeping.")
+        cid = self.stage("prune", [self.target("private", "old-rule")], {"salvage": [salvage]}, reason="never_surfaced")
+        record = curate.find_curated(self.state, cid).record
+
+        # When
+        shas = review_queue.upkeep_target_shas(self.kb, record)
+        os.remove(home)
+        missing = review_queue.upkeep_target_shas(self.kb, record)
+
+        # Then
+        self.assertEqual(shas, [record["targets"][0]["sha256"], salvage["sha256"]])
+        self.assertEqual(missing, [record["targets"][0]["sha256"], ZERO])
+
+    def quarantined_files(self):
+        return sorted(name for name in os.listdir(self.tmp.name) if name.startswith("review-marks.json.bad-"))
+
+    def test_bad_marks_file_is_moved_aside_and_logged(self):
+        # Given
+        bad = "{not json"
+        self.write_marks(None, bad)
+        os.chmod(self.marks_file, 0o644)
+        logged = []
+
+        # When
+        result = self.apply(log=lambda event, **f: logged.append((event, f)))
+
+        # Then
+        names = self.quarantined_files()
+        self.assertEqual(len(names), 1)
+        self.assertRegex(names[0], r"^review-marks\.json\.bad-\d{8}T\d{6}Z$")
+        moved = os.path.join(self.tmp.name, names[0])
+        self.assertEqual(self.read(moved), bad.encode())
+        self.assertEqual(os.stat(moved).st_mode & 0o777, 0o600)
+        self.assertFalse(os.path.lexists(self.marks_file))
+        self.assertEqual(result["quarantined"], moved)
+        self.assertEqual((result["accepted"], result["refused"]), (0, 0))
+        self.assertEqual(logged, [("marks-quarantined", {"file": names[0]})])
+        self.assertEqual(marks.load_marks(self.marks_file), [])
+
+    def test_duplicate_id_and_oversize_files_are_moved_aside(self):
+        # Given
+        good = {"id": "abcd1234-1", "decision": "accept", "hash": "a" * 64, "marked_at": STAMP}
+        cases = {"duplicate": json.dumps({"version": 1, "marks": [good, dict(good, decision="reject")]}),
+                 "oversize": json.dumps({"version": 1, "marks": [], "pad": "x" * marks.MAX_BYTES})}
+
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.write_marks(None, text)
+
+                # When
+                result = self.apply()
+
+                # Then
+                self.assertIsNotNone(result["quarantined"])
+                self.assertFalse(os.path.lexists(self.marks_file))
+                os.remove(result["quarantined"])
+
+    def test_symlinked_marks_file_is_refused_and_left_alone(self):
+        # Given
+        real = os.path.join(self.tmp.name, "real.json")
+        with open(real, "w", encoding="utf-8") as fh:
+            fh.write("{not json")
+        os.symlink(real, self.marks_file)
+
+        # When
+        # Then
+        with self.assertRaises(marks.MarksError):
+            self.apply()
+        self.assertTrue(os.path.islink(self.marks_file))
+        self.assertEqual(self.quarantined_files(), [])
+        self.assertEqual(self.read(real), b"{not json")
+
+    def test_bad_marks_file_stays_for_a_dry_run_and_a_non_default_state(self):
+        # Given
+        self.write_marks(None, "{not json")
+
+        # When
+        # Then
+        with self.assertRaises(marks.MarksError):
+            self.apply(dry_run=True)
+        with self.assertRaises(marks.MarksError):
+            self.apply(rewrite_file=False)
+        self.assertEqual(self.read(self.marks_file), b"{not json")
+        self.assertEqual(self.quarantined_files(), [])
+
+    def test_mark_written_between_the_load_and_the_replace_is_merged_and_kept(self):
+        # Given
+        self.add("private", "one")
+        first = self.stage("shorten", [self.target("private", "one")], {"description": "Short."})
+        newer = {"id": "mffffff1-1", "decision": "accept", "hash": "d" * 64, "marked_at": STAMP}
+        original = self.mark(first)
+        self.write_marks([original])
+        calls = []
+
+        def pane_write():
+            calls.append(1)
+            if len(calls) == 1:
+                self.write_marks([original, newer])
+
+        # When
+        with mock.patch.object(marks, "before_replace", pane_write):
+            self.apply()
+
+        # Then
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.file_marks(), [newer])
+
+    def test_file_that_keeps_changing_is_left_and_marks_busy_is_logged(self):
+        # Given
+        self.add("private", "one")
+        first = self.stage("shorten", [self.target("private", "one")], {"description": "Short."})
+        original = self.mark(first)
+        self.write_marks([original])
+        logged = []
+        extra = []
+
+        def pane_write():
+            extra.append({"id": "mffffff%d-1" % len(extra), "decision": "accept", "hash": "d" * 64, "marked_at": STAMP})
+            self.write_marks([original] + extra)
+
+        # When
+        with mock.patch.object(marks, "before_replace", pane_write):
+            self.apply(log=lambda event, **f: logged.append(event))
+
+        # Then
+        self.assertEqual(self.file_marks(), [original] + extra)
+        self.assertIn("marks-busy", logged)
+        self.assertEqual([name for name in os.listdir(self.tmp.name) if name.startswith(".marks-")], [])
+
+    def test_edit_error_in_one_mark_does_not_stop_the_others(self):
+        # Given
+        self.add("private", "one")
+        self.add("private", "two")
+        first = self.stage("shorten", [self.target("private", "one")], {"description": "Short."})
+        second = self.stage("shorten", [self.target("private", "two")], {"description": "Short."}, batch="m3f9a01c")
+        self.write_marks([self.mark(first), self.mark(second)])
+        real = decide.accept
+
+        def flaky(state, kb_root, cid, *args, **kwargs):
+            if cid == first:
+                raise decide.EditError("cannot read the entry")
+            return real(state, kb_root, cid, *args, **kwargs)
+
+        # When
+        with mock.patch.object(decide, "accept", flaky):
+            result = self.apply()
+
+        # Then
+        self.assertEqual((result["accepted"], result["refused"]), (1, 1))
+        self.assertIn(b"description: Short.", self.read(self.path("private", "two")))
+        self.assertEqual(self.file_marks(), [])
+
     def test_upkeep_target_shas_follow_the_record_targets(self):
         # Given
         self.add("private", "one")
@@ -523,6 +704,21 @@ class ApplySessionTest(MarksMixin, DecideCase):
         # Then
         self.assertEqual(self.read(path), edited)
         self.assertEqual((result["stale"], result["stale_ids"]), (1, [cid]))
+
+    def test_new_session_proposal_for_the_public_store_is_refused(self):
+        # Given
+        self.stage(proposal(suggested_store="public"))
+        cid = decide.scan_staged(self.state)[0].id
+        self.write_marks([self.mark(cid)])
+
+        # When
+        result = self.apply()
+
+        # Then
+        self.assertEqual((result["accepted"], result["refused"]), (0, 1))
+        self.assertFalse(os.path.exists(self.entry_path("private")))
+        self.assertFalse(os.path.exists(self.entry_path("public")))
+        self.assertEqual(len(decide.scan_staged(self.state)), 1)
 
     def test_leak_flagged_session_proposal_is_refused(self):
         # Given

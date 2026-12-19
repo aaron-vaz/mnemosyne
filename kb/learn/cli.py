@@ -910,6 +910,9 @@ def cmd_review_apply_marks(args, state):
     except marks.MarksError as exc:
         err("kb-learn: " + one_line(exc))
         return 2
+    if result.get("quarantined"):
+        print("marks file not trusted: moved to " + one_line(result["quarantined"]))
+        return 0
     print("marks: accepted %d, rejected %d, stale %d, refused %d%s" % (
         result["accepted"], result["rejected"], result["stale"], result["refused"],
         " (dry run)" if args.dry_run else ""))

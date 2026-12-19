@@ -41,6 +41,9 @@ class UsageError(Exception):
     """Unknown or ambiguous id. Exit 1. The message is safe to print."""
 
 
+EditError = edits.EditError  # for marks.py, which must not import edits
+
+
 class Refusal(review.ReviewError):
     """A refusal or a write problem. Exit 2. The message is safe to print."""
 
@@ -1082,6 +1085,14 @@ def remove_curated(curated):
         pass
 
 
+def _read_step(path):
+    """edits._read_regular with an EditError (a target removed or swapped since the plan) turned into a Refusal."""
+    try:
+        return edits._read_regular(path)
+    except edits.EditError as exc:
+        raise Refusal(tidy(exc))
+
+
 def step_diff(step):
     """(header, diff lines) of one planned step, for the confirmation prompt."""
     header = "step: %s %s (%s, %s)" % (step["action"], step["slug"], step["store"], step["rel"])
@@ -1089,7 +1100,7 @@ def step_diff(step):
         return header, ["rename %s -> %s/%s" % (step["rel"], edits.ARCHIVE_DIR, step["rel"])]
     if step["new_bytes"] is None:
         return header, ["already applied"]
-    before = edits._read_regular(step["path"]).decode("utf-8", "replace")
+    before = _read_step(step["path"]).decode("utf-8", "replace")
     return header, edits.unified_diff(before, step["new_bytes"].decode("utf-8", "replace"), step["rel"])
 
 
@@ -1160,7 +1171,7 @@ def confirm_public_upkeep(record, steps, shown):
     for step in steps:
         if step["store"] != "public" or step["new_bytes"] is None:
             continue
-        old = edits._read_regular(step["path"]).decode("utf-8", "replace")
+        old = _read_step(step["path"]).decode("utf-8", "replace")
         new = step["new_bytes"].decode("utf-8", "replace")
         added += [line[1:] for line in edits.unified_diff(old, new, step["rel"])
                   if line.startswith("+") and not line.startswith("+++")]

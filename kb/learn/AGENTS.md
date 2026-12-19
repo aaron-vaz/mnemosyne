@@ -19,7 +19,7 @@ Per-machine search over past agent session transcripts, and a model reviewer tha
 | `kb/learn/curate.py` | The upkeep pass: prompts, input builder, strict answer parser, grounding check, staging under `<state>/curation/`, `validate_curation`, rejected memory, `curate-state.json`, `curate_pass` |
 | `kb/learn/edits.py` | The upkeep write engine: exact new bytes for each target, plan, backups and journal, apply, archive move |
 | `kb/learn/review_queue.py` | `review-queue.json` export for the health pane and report (and the item hash the marks check) |
-| `kb/learn/marks.py` | Reads and applies the pane's `review-marks.json` (untrusted), `marks-stale.json` |
+| `kb/learn/marks.py` | Reads and applies the pane's `review-marks.json` (untrusted; a bad file is moved aside to `.bad-<stamp>`), `marks-stale.json` |
 | `kb/learn/semantic.py` | Stdlib client for `kb/kb_semantic.py similar` (a subprocess to the semantic venv); any failure gives `None` and the word-overlap fallback |
 | `kb/learn/judge.py` | Judge pass: prompt, input builder, strict output parser, `judgments.json` store, `judge_proposal` and `judge_and_record`; the command is `kb-learn judge` in `cli.py` |
 | `kb/learn/index.py` | SQLite FTS5 schema, incremental indexing |

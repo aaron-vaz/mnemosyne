@@ -95,8 +95,27 @@ def load_marks(path):
     return marks
 
 
-def _write_private(path, text):
-    """Atomic write, mode 600, temp file in the same directory."""
+class _Changed(Exception):
+    """The file changed between the read and the replace."""
+
+
+_ANY = object()
+
+
+def _stat_key(path):
+    """(mtime_ns, size, inode) of the file, None when it does not exist."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    return (info.st_mtime_ns, info.st_size, info.st_ino)
+
+
+def _write_private(path, text, expect=_ANY):
+    """Atomic write, mode 600, temp file in the same directory.
+
+    With expect (a _stat_key value) the file is stat-ed again right before the replace: _Changed when it differs.
+    """
     folder = os.path.dirname(path)
     fd, tmp = tempfile.mkstemp(prefix=".marks-", dir=folder)
     try:
@@ -105,11 +124,49 @@ def _write_private(path, text):
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
+        if expect is not _ANY:
+            before_replace()
+            if _stat_key(path) != expect:
+                raise _Changed()
         os.replace(tmp, path)
     except BaseException:
         if os.path.lexists(tmp):
             os.remove(tmp)
         raise
+
+
+def quarantine(path):
+    """Move a marks file that cannot be trusted to <path>.bad-<UTC stamp>, mode 600, so the pane can write again.
+
+    Returns the new path. None when the path is a symlink or not a regular file: it is left alone (never followed).
+    """
+    try:
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+            return None
+        os.fchmod(fd, 0o600)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    for number in range(100):
+        dest = "%s.bad-%s%s" % (path, stamp, "" if number == 0 else "-%d" % number)
+        if os.path.lexists(dest):
+            continue
+        try:
+            os.rename(path, dest)
+        except OSError:
+            return None
+        return dest
+    return None
 
 
 def _marks_text(marks):
@@ -165,6 +222,10 @@ def before_rewrite():
     """Called after the marks were processed and before the file is read again: a test seam."""
 
 
+def before_replace():
+    """Called after the new file is written and before it is checked and moved in place: a test seam."""
+
+
 def _sleep():
     time.sleep(LOCK_POLL_SECONDS)
 
@@ -179,6 +240,14 @@ def _retry_busy(call, wait):
             if not wait or time.monotonic() >= deadline:
                 raise
             _sleep()
+
+
+def _needs_terminal(source, record):
+    """The queue's needs_terminal rule: an upkeep proposal with a public target, a session one for the public store."""
+    if source == "upkeep":
+        return decide.needs_terminal(record)
+    store = record["existing_store"] if record["kind"] == "update" else record["suggested_store"]
+    return store == "public"
 
 
 def _apply_one(state, kb_root, mark, dry_run, wait):
@@ -202,7 +271,7 @@ def _apply_one(state, kb_root, mark, dry_run, wait):
             return "rejected"
         _retry_busy(lambda: decide.reject(state, mark["id"], REJECT_REASON), wait)
         return "rejected"
-    if record["leak_flag"] or (source == "upkeep" and decide.needs_terminal(record)):
+    if record["leak_flag"] or _needs_terminal(source, record):
         return "refused"
     if dry_run:
         return "accepted"
@@ -211,14 +280,25 @@ def _apply_one(state, kb_root, mark, dry_run, wait):
 
 
 def apply_marks(state, kb_root, path, dry_run=False, log=None, holds_lock=False, rewrite_file=True):
-    """Apply every mark in the file. Returns {accepted, rejected, stale, refused, stale_ids}.
+    """Apply every mark in the file. Returns {accepted, rejected, stale, refused, stale_ids, quarantined}.
 
     A failure of one mark counts it as refused and the others go on. A busy review lock is retried for a short
     time unless holds_lock, then review.ReviewBusy goes up after the marks done so far were removed from the file.
-    The file is rewritten only when rewrite_file (the caller passes it true for the default learn state).
+    The file is rewritten only when rewrite_file (the caller passes it true for the default learn state). In that case
+    a file that is not trusted is moved aside (quarantine; its new path is result["quarantined"]) and nothing is applied.
+    A symlink or other non-regular file is left alone and MarksError goes up.
     """
-    marks = load_marks(path)
-    result = {"accepted": 0, "rejected": 0, "stale": 0, "refused": 0, "stale_ids": []}
+    result = {"accepted": 0, "rejected": 0, "stale": 0, "refused": 0, "stale_ids": [], "quarantined": None}
+    try:
+        marks = load_marks(path)
+    except MarksError:
+        moved = None if dry_run or not rewrite_file else quarantine(path)
+        if moved is None:
+            raise
+        result["quarantined"] = moved
+        if log is not None:
+            log("marks-quarantined", file=os.path.basename(moved))
+        return result
     stale_ids = set(load_stale_ids(state))
     if not marks and not stale_ids:
         return result
@@ -231,7 +311,7 @@ def apply_marks(state, kb_root, path, dry_run=False, log=None, holds_lock=False,
             except review.ReviewBusy as exc:
                 busy = exc
                 break
-            except (decide.UsageError, review.ReviewError, OSError, ValueError):
+            except (decide.UsageError, review.ReviewError, decide.EditError, OSError, ValueError):
                 outcome = "refused"
             done.append(mark)
             if outcome == "stale":
@@ -246,7 +326,7 @@ def apply_marks(state, kb_root, path, dry_run=False, log=None, holds_lock=False,
                 result[outcome] += 1
     finally:
         if not dry_run:
-            _finish(state, path, done, stale_ids, rewrite_file)
+            _finish(state, path, done, stale_ids, rewrite_file, log)
     if log is not None and not dry_run and done:
         log("marks-applied", accepted=result["accepted"], rejected=result["rejected"], stale=result["stale"],
             refused=result["refused"])
@@ -255,8 +335,12 @@ def apply_marks(state, kb_root, path, dry_run=False, log=None, holds_lock=False,
     return result
 
 
-def _finish(state, path, done, stale_ids, rewrite_file):
-    """Remove the processed marks from the file and prune marks-stale.json to the ids that still exist."""
+def _finish(state, path, done, stale_ids, rewrite_file, log=None):
+    """Remove the processed marks from the file and prune marks-stale.json to the ids that still exist.
+
+    The file is stat-ed again right before the replace. If the pane wrote in between, the file is read and merged again
+    once; if it changes a second time it is left as it is and marks-busy is logged (the done marks go next time).
+    """
     try:
         live = _live_ids(state)
         kept = sorted(stale_ids & live)
@@ -267,15 +351,22 @@ def _finish(state, path, done, stale_ids, rewrite_file):
     if not rewrite_file or not done:
         return
     before_rewrite()
-    try:
-        current = load_marks(path)
-    except MarksError:
-        return
     removed = set((mark["id"], mark["hash"]) for mark in done)
-    remaining = [mark for mark in current if (mark["id"], mark["hash"]) not in removed]
-    if len(remaining) == len(current):
-        return
-    try:
-        _write_private(path, _marks_text(remaining))
-    except OSError:
-        pass
+    for _attempt in range(2):
+        key = _stat_key(path)
+        try:
+            current = load_marks(path)
+        except (MarksError, OSError):
+            return
+        remaining = [mark for mark in current if (mark["id"], mark["hash"]) not in removed]
+        if len(remaining) == len(current):
+            return
+        try:
+            _write_private(path, _marks_text(remaining), expect=key)
+            return
+        except _Changed:
+            continue
+        except OSError:
+            return
+    if log is not None:
+        log("marks-busy")

@@ -287,6 +287,51 @@ class RefusalTest(UpkeepCase):
         self.assertFalse(os.path.exists(os.path.join(self.state, "decisions.json")))
         self.assertFalse(os.path.exists(os.path.join(self.state, "curation-backups")))
 
+    def plan_then_remove(self, path):
+        real = edits.plan
+
+        def plan(*args, **kwargs):
+            steps = real(*args, **kwargs)
+            os.remove(path)
+            return steps
+
+        return mock.patch.object(edits, "plan", plan)
+
+    def test_a_target_removed_after_the_plan_is_a_refusal_not_an_edit_error(self):
+        # Given
+        path = self.add("private", "one")
+        cid = self.stage("shorten", [self.target("private", "one")], {"description": "Short."})
+
+        # When
+        with self.plan_then_remove(path):
+            with self.assertRaises(decide.Refusal) as caught:
+                self.accept(cid)
+
+        # Then
+        self.assertEqual(str(caught.exception), "cannot read the entry")
+        self.assertIsNotNone(self.curated(cid))
+        self.assertFalse(os.path.exists(os.path.join(self.state, "decisions.json")))
+
+    def test_a_public_target_removed_after_the_plan_is_a_refusal_not_an_edit_error(self):
+        # Given
+        path = self.add("public", "one")
+        cid = self.stage("shorten", [self.target("public", "one")], {"description": "Short."})
+        steps_seen = []
+
+        def lenient(step):
+            steps_seen.append(step)
+            return "header", ["line"]
+
+        # When
+        with self.plan_then_remove(path), mock.patch.object(decide, "step_diff", lenient):
+            with self.assertRaises(decide.Refusal) as caught:
+                self.accept(cid, tty=True)
+
+        # Then
+        self.assertEqual(len(steps_seen), 1)
+        self.assertEqual(str(caught.exception), "cannot read the entry")
+        self.assertIsNotNone(self.curated(cid))
+
     def test_a_private_rewrite_without_a_terminal_or_a_mark_is_refused(self):
         # Given
         path = self.add("private", "one")

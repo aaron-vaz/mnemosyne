@@ -824,6 +824,21 @@ class UpkeepCliTest(TempDirCase):
         self.assertEqual(len(errout.strip().splitlines()), 1)
         self.assertTrue(errout.startswith("kb-learn: "))
 
+    def test_apply_marks_reports_a_quarantined_file_and_exits_0(self):
+        # Given
+        moved = os.path.join(self.tmp, "review-marks.json.bad-20260305T080000Z")
+
+        def fake(state, kb_root, path, **kwargs):
+            return {"accepted": 0, "rejected": 0, "stale": 0, "refused": 0, "stale_ids": [], "quarantined": moved}
+
+        # When
+        with mock.patch.object(marks, "apply_marks", fake):
+            code, out, _ = self.cli("review", "apply-marks")
+
+        # Then
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip(), "marks file not trusted: moved to " + moved)
+
     def test_apply_marks_never_rewrites_the_file_for_a_non_default_state_dir(self):
         # Given
         seen = {}
