@@ -89,6 +89,8 @@ What `--adopt` does with the private store:
 
 The dotfiles repo's `up` command does this through its `mnemosyne/update.sh`. Do it by hand when `up` is not an option.
 
+The session-start sync already fast-forwards the clone and the private store, so the entries stay current without `up`: [Keep the KB in sync across machines](#keep-the-kb-in-sync-across-machines). `up` or `install.sh` is still needed to apply install changes, when the health line says "run up to apply the update".
+
 1. Check the checkout. `update.sh` skips the whole update when `git diff --shortstat` shows unstaged changes to tracked files, and it then skips the private store too. It does not see staged or untracked files.
 
    ```bash
@@ -117,6 +119,84 @@ Pitfalls:
 - The reinstall is what links new files. On Linux it also relinks skills one by one, so a new skill reaches the machine only through it.
 - Action-reminder claims stored before this update use the old flat layout and are not found. Running sessions get each action reminder once more. No action is needed.
 - The KB index (`kb/index.db`) rebuilds by itself on the next search after entries change. Force it with `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --rebuild-index`.
+
+## Keep the KB in sync across machines
+
+A sync pulls the clone and the private KB store, and pushes the private store, so every machine has the newest entries. It needs no setup: `install.sh` wires the hook.
+
+What runs when:
+
+- The SessionStart hook `adapters/claude/hooks/kb-sync-poke.sh` fires on `startup` and `resume` and starts `kb/mnemosyne sync` detached. It prints nothing and never blocks.
+- A run happens at most every 30 minutes per machine. A run inside the interval, or while another run holds the lock, prints `sync: throttled` or `sync: busy` and writes nothing.
+- OpenCode has no session-start hook here. On OpenCode run `kb/mnemosyne sync` by hand or from a shell profile.
+
+What a run does to each repo:
+
+- The clone: `git fetch`, then a fast-forward only (a diverged clone is never merged). It is never committed to or pushed.
+- The private store (when it is its own git repo): `git fetch`, then a fast-forward when it is only behind. Then it commits changed KB entry files with `chore(kb): sync entries` (paths come from `git status`, committed with literal pathspecs; nothing else is staged), and pushes when it is ahead. When both sides have commits (diverged), it runs `git merge --no-ff` of the upstream with the message `chore(kb): merge entries from another machine`, but only when the tree is clean after the commit step, every file changed on either side since the merge base is an entry file, and the merge has no conflict. Any conflict or failure runs `git merge --abort` and leaves the repo as it was, with code `diverged`. After a clean merge it pushes. It never forces, rebases, stashes or resets, and it uses your git config as is (hooks included).
+- After a pull that changed entries it rebuilds the keyword index, and starts a detached semantic rebuild when the semantic install exists.
+- It never runs an installer. A pull that changed install files writes the `install-needed` marker instead.
+
+Commands:
+
+```bash
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/mnemosyne sync            # one run, honours the 30 minute interval
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/mnemosyne sync --force    # ignore the interval
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/mnemosyne sync --dry-run  # show what a run would do from local state; write nothing
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/mnemosyne sync --json     # print the result as JSON
+```
+
+State, in `${XDG_STATE_HOME:-$HOME/.local/state}/mnemosyne/sync/` (mode 700):
+
+| File | Role |
+|------|------|
+| `sync.lock` | Held for a whole run, and by a second run only to find out it is busy |
+| `last-run` | Its mtime starts the 30 minute interval |
+| `last-result.json` | The last run: `status` (`ok`, `skipped`, `error`), `codes`, `consecutive_failures`, and per repo (`repo`, `private`) the counts `pulled`, `committed`, `pushed`, `ahead`, `behind` and a `code`. Codes and counts only: no paths, branch names or commit text |
+| `install-needed` | Marker: a pull changed install files. Only a successful `install.sh` removes it |
+| `semantic.lock` | Held by the detached semantic rebuild |
+
+Codes (a repo `code`, or an entry of the top-level `codes`). Status is `error` when any code is a fail, else `skipped` when any is a skip, else `ok`:
+
+| Class | Code | Meaning and fix |
+|-------|------|-----------------|
+| ok | `ok` | Up to date, or pulled, committed and pushed cleanly |
+| ok | `absent` | No private store, or it is not its own repo. Not a skip |
+| skip | `worktree` | The clone is a linked worktree. The sync only runs from the main clone |
+| skip | `detached` | HEAD is detached. Check out the default branch |
+| skip | `no-upstream` | The branch tracks nothing. `git branch --set-upstream-to origin/<branch>` |
+| skip | `no-default-branch` | `refs/remotes/origin/HEAD` is unset. Run `git remote set-head origin --auto` in that repo |
+| skip | `not-default-branch` | A branch other than the default is checked out. Switch back when its work is done |
+| skip | `dirty` | Local changes block the fast-forward. Commit or stash them by hand |
+| skip | `diverged` | Local and remote both have commits and the sync could not merge them: the clone (never merged), a change to a non-entry file on either side, a dirty tree, or a merge conflict (already aborted). Fix by hand (merge or rebase, then push). Never reset blindly: that loses entries |
+| skip | `install-needed` | A pull changed install files. Run `up`, or `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/install.sh`. A successful `install.sh` clears the marker |
+| skip | `review-busy` | The reviewer holds its lock, and there were entry changes to commit. The commit waits for the next sync |
+| fail | `fetch-failed`, `push-failed` | Network, SSH or remote problem. Run the git command by hand in that repo to see the error |
+| fail | `push-rejected` | The remote moved. The next sync retries, and after its pull or merge the push goes through |
+| fail | `merge-failed`, `commit-failed`, `index-failed` | Run the git or `kb/search-kb.sh --rebuild-index` step by hand to see why |
+| fail | `timeout`, `git-missing` | A git call hung, or `git` is not on `PATH` |
+
+Turn it off on one machine: set `MNEMOSYNE_SYNC=off` in the environment Claude Code starts with (a shell profile). The hook then exits at once, and `kb/mnemosyne sync` prints `sync: off` and writes nothing. The health Backups card shows `sync-never` (neutral).
+
+The events row: event `sync`, kind `run`, actor `monitor`, status `ok`, `skipped` or `error`, `n` the commits pulled (both repos), `detail` the codes joined by commas (`-` for none). See [Read or reset the events log](#read-or-reset-the-events-log). Throttled, busy, off and `--dry-run` runs write no row.
+
+SSH: the sync uses your git and ssh config as is (keys, agent, `core.sshCommand`, `GIT_SSH_COMMAND`). When no ssh command is configured, it adds `ConnectTimeout` and keepalive options so a dead host cannot hang a run. It never prompts: `GIT_TERMINAL_PROMPT=0`, so a remote that needs a password fails with `fetch-failed`.
+
+Verify:
+
+```bash
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/mnemosyne sync --force --json
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/mnemosyne status    # the Backups card shows the sync figures
+```
+
+`status` is `ok` with no `codes`, or lists the skip you can fix from the table above.
+
+Pitfalls:
+
+- A pull that changed install files is not applied by the sync. Until you run `up`, the health line says "run up to apply the update".
+- Only entry files (`*.md` in the store layout of [kb/AGENTS.md](../kb/AGENTS.md)) are committed. Other changes in `kb/private` stay local and make the repo `dirty`.
+- The sync never touches the git state of a clone that has local commits or a dirty tree: it reports a code and stops. It merges only the private store, and only a clean entry-only merge.
+- Health figures `sync_age_s`, `repo_behind`, `repo_ahead`, `private_behind`, `private_ahead` and `sync_failures` come from `last-result.json`: see [Check Mnemosyne health](#check-mnemosyne-health).
 
 ## Move a machine from the dotfiles layout
 
@@ -639,7 +719,7 @@ What to do for each card (the pane and the report show the same fix as a Fix lin
 | Reviewer run | `kb/kb-learn status`, then [Run the reviewer unattended](#run-the-reviewer-unattended). |
 | Reviewer token | Expiring or expired: [Rotate the reviewer token](#rotate-the-reviewer-token). |
 | Reviewer schedule | `kb/kb-learn schedule status`, then [Schedule the reviewer](#schedule-the-reviewer). It also shows `marks_watcher` (the job that applies pane marks). |
-| Backups | Entry changes or commits older than 2 days in `kb/private` or the clone: commit and push them. The check never fetches. |
+| Backups | Entry changes or commits older than 2 days in `kb/private` or the clone: commit and push them. The check never fetches. Sync reasons come first: `sync-install-needed` (warn: run `up`), `sync-diverged` (warn: fix by hand), `sync-failing` (warn, 3 failed runs in a row: `kb/mnemosyne sync --force`), `sync-never` (neutral: sync off or never ran). Figures: `sync_age_s`, `repo_behind`, `repo_ahead`, `private_behind`, `private_ahead`, `sync_failures`. See [Keep the KB in sync across machines](#keep-the-kb-in-sync-across-machines). |
 
 ## Read or reset the events log
 
@@ -668,7 +748,7 @@ bash tests/test-relocatable.sh                      # install from a clone at it
 (cd kb && bash test-search-kb.sh && bash test-audit-kb.sh && bash test-kbentry.sh)
 bash kb/test-learn.sh                                 # kb-learn, once per interpreter
 bash kb/test-events.sh                                # the events log writers, once per interpreter
-bash kb/test-mnemosyne.sh                             # the health monitor (kb/mnemosyne), once per interpreter
+bash kb/test-mnemosyne.sh                             # the health monitor and the sync (kb/mnemosyne), once per interpreter
 bash adapters/claude/tests/mods-mechanical.sh         # the two mods: validate, test, capability pins; skips without claude 2.1.326 or newer
 bash kb/test-learn-eval.sh                            # the reviewer recall eval, the judge eval and the curate eval, offline (the real evals cost money)
 python3 -B -m unittest discover -s kb/evals/tests    # needs a commit: it reads HEAD
@@ -677,6 +757,6 @@ kb/evals/tests/linux-docker.sh                       # the same suite on Linux (
 
 Verify: each shell suite ends with `Failed: 0` (or `N/N passed`) and the Python suites with `OK`. A skipped test is named in the output. Not part of the suites above:
 
-- `adapters/claude/tests/*.sh` (except `mnemosyne-poke-mechanical.sh`, which is fully isolated and runs from any clone against the hooks beside it) run against `~/.claude` and `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}`, so only from an installed home. The commit gate runs them. The memory-system test writes a probe entry to `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/entries` and removes it.
+- `adapters/claude/tests/*.sh` (except `mnemosyne-poke-mechanical.sh` and `kb-sync-poke-mechanical.sh`, which are fully isolated and run from any clone against the hooks beside it) run against `~/.claude` and `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}`, so only from an installed home. The commit gate runs them. The memory-system test writes a probe entry to `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/entries` and removes it.
 - `kb/test-semantic.sh` (fake embedder; it also covers the `similar` subcommand that upkeep uses) and `kb/smoke-semantic.sh` (real model) need the semantic venv from `kb/setup-semantic.sh`; without it the first exits 1.
 - `kb/leakcheck/test-live.sh` makes 3 real judge calls.

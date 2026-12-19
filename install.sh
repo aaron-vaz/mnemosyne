@@ -361,5 +361,15 @@ fi
 print_left_behind
 print_missing_setup
 
+# The sync's install-needed marker is satisfied by a completed install.
+if [[ ${#DRY_RUN_ARGS[@]} -eq 0 ]]; then
+  sync_marker="${XDG_STATE_HOME:-$HOME/.local/state}/mnemosyne/sync/install-needed"
+  if [[ -e "$sync_marker" ]]; then
+    rm -f "$sync_marker"
+    # Refresh the cached health snapshot so the "run up to apply the update" warning clears now.
+    "$ROOT/kb/mnemosyne" snapshot >/dev/null 2>&1 || true
+  fi
+fi
+
 echo ''
 echo 'mnemosyne installed'

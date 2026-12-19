@@ -6,6 +6,7 @@ set -euo pipefail
 # Events log off: no child process may write to the real HOME's monitor state.
 unset KB_EVENT_ACTOR KB_SESSION_ID KB_LEARN_CHILD CLAUDECODE KB_EVENTS_TS KB_EVENTS_LOG
 export KB_EVENTS=off
+export MNEMOSYNE_SYNC=off
 
 export GIT_CONFIG_NOSYSTEM=1
 
@@ -559,6 +560,28 @@ echo "$LIVE" > "$HL/.config/mnemosyne/root"
 run_install "$HL" "$TMP/livealias.out"
 check 'live alias: still warns' grep -qF "already installed from $LIVE" "$TMP/livealias.out"
 check 'live alias: no takeover of the links' test ! -e "$HL/.claude/CLAUDE.md"
+
+echo '== install clears the sync marker'
+HM="$TMP/syncmarker"
+new_home "$HM"
+SYNCDIR="$HM/.local/state/mnemosyne/sync"
+mkdir -p "$SYNCDIR"
+touch "$SYNCDIR/install-needed"
+echo '{}' > "$SYNCDIR/last-result.json"
+# When
+env -u XDG_STATE_HOME HOME="$HM" "$HM/Code/shell/mnemosyne/install.sh" > "$TMP/syncmarker.out" 2>&1 || fail 'install.sh failed with a sync marker'
+# Then
+check 'sync marker: install-needed is removed' test ! -e "$SYNCDIR/install-needed"
+check 'sync marker: a sibling file stays' test -f "$SYNCDIR/last-result.json"
+check 'sync marker: the health snapshot was refreshed' test -f "$HM/.local/state/mnemosyne/monitor/health.json"
+
+echo '== install without a sync marker skips the snapshot'
+HN="$TMP/nosyncmarker"
+new_home "$HN"
+# When
+env -u XDG_STATE_HOME HOME="$HN" "$HN/Code/shell/mnemosyne/install.sh" > "$TMP/nosyncmarker.out" 2>&1 || fail 'install.sh failed without a sync marker'
+# Then
+check 'no sync marker: no health snapshot is written' test ! -e "$HN/.local/state/mnemosyne/monitor/health.json"
 
 echo "Passed: $PASS, Failed: $FAIL"
 [[ "$FAIL" -eq 0 ]]

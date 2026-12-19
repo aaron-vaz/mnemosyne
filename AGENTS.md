@@ -14,6 +14,7 @@ Home of the AI agent setup: harness-neutral instructions (`global/`), a knowledg
 | Move mnemosyne to another path, or switch clones | [docs/runbooks.md#where-mnemosyne-lives-and-how-to-move-it](docs/runbooks.md#where-mnemosyne-lives-and-how-to-move-it) |
 | Migrate a machine that has a clone at `~/.agents` (`install.sh --adopt`) | [docs/runbooks.md#move-an-existing-agents-install-to-the-new-location](docs/runbooks.md#move-an-existing-agents-install-to-the-new-location) | <!-- legacy ~/.agents -->
 | Update a machine | [docs/runbooks.md#update-a-machine](docs/runbooks.md#update-a-machine) |
+| Keep KB entries in sync across machines (session-start sync, `kb/mnemosyne sync`) | [docs/runbooks.md#keep-the-kb-in-sync-across-machines](docs/runbooks.md#keep-the-kb-in-sync-across-machines) |
 | Move a machine from the dotfiles layout | [docs/runbooks.md#move-a-machine-from-the-dotfiles-layout](docs/runbooks.md#move-a-machine-from-the-dotfiles-layout) |
 | Set up the private KB store | [docs/runbooks.md#set-up-the-private-kb-store](docs/runbooks.md#set-up-the-private-kb-store) |
 | Add a skill | [docs/runbooks.md#add-a-skill](docs/runbooks.md#add-a-skill) |

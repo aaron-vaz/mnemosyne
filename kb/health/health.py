@@ -21,6 +21,7 @@ if _KB not in sys.path:
     sys.path.insert(0, _KB)
 import kb_events  # noqa: E402
 import paths  # noqa: E402
+from health import sync  # noqa: E402
 
 REVIEWER_WARN_HOURS = 36
 REVIEWER_BAD_DAYS = 7
@@ -33,6 +34,7 @@ PUSH_LATE_WARN_RATIO = 0.20
 EVENT_WINDOW_DAYS = 7
 RECORDING_STALE_DAYS = 7
 BACKUP_WARN_DAYS = 2
+SYNC_FAIL_WARN = 3
 SNAPSHOT_MAX_AGE_S = 3600
 AUDIT_TIMEOUT_S = 60
 TOOL_TIMEOUT_S = 10
@@ -52,6 +54,10 @@ TITLES = {
     "backups": "Backups",
 }
 REASON_TEXT = {
+    "sync-install-needed": "an update changed install files: run up to apply the update",
+    "sync-diverged": "a store has diverged from its remote: fix it by hand",
+    "sync-failing": "the KB sync failed 3 or more times in a row",
+    "sync-never": "the KB sync is off or has not run",
     "card-error": "this check failed to run",
     "no-events": "no events recorded yet",
     "hooks-json-invalid": "hooks.json does not parse",
@@ -634,8 +640,33 @@ def _backup_store(ctx, directory, entries_only):
     return old_changes, old_commits
 
 
+def _sync_items(ctx, acc):
+    result = sync.load_result(ctx.environ)
+    if sync.install_needed(ctx.environ):
+        acc.add("sync-install-needed", "warn")
+    if result is not None:
+        failures = result.get("consecutive_failures")
+        failures = failures if isinstance(failures, int) and not isinstance(failures, bool) else 0
+        finished = _parse_time(result.get("finished"))
+        if finished is not None:
+            acc.figures["sync_age_s"] = int(ctx.now - finished)
+        acc.figures["sync_failures"] = failures
+        for repo in ("repo", "private"):
+            counts = result["repos"].get(repo)
+            for key in ("behind", "ahead"):
+                if isinstance(counts, dict) and isinstance(counts.get(key), int):
+                    acc.figures["%s_%s" % (repo, key)] = counts[key]
+        if "diverged" in result["codes"]:
+            acc.add("sync-diverged", "warn")
+        if failures >= SYNC_FAIL_WARN:
+            acc.add("sync-failing", "warn")
+    if result is None or not sync.enabled(ctx.environ):
+        acc.add("sync-never", "neutral")
+
+
 def card_backups(ctx):
     acc = _Acc()
+    _sync_items(ctx, acc)
     stores = (("private", ctx.environ.get("KB_PRIVATE_DIR") or os.path.join(ctx.kb, "private"), False), ("repo", ctx.root, True))
     checked = 0
     for name, directory, entries_only in stores:
@@ -651,7 +682,8 @@ def card_backups(ctx):
             acc.add("backup-unpushed", "warn")
     acc.figures["stores_checked"] = checked
     if not checked:
-        return "neutral", ["backup-not-tracked"], acc.figures
+        level, reasons, figures = acc.done("neutral")
+        return level, reasons + ["backup-not-tracked"], figures
     return acc.done()
 
 

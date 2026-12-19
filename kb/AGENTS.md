@@ -28,6 +28,8 @@ The two stores, `entries/` (public: published with this repo) and `private/`, ha
 
 `archive/` is not deleted from and not searched by default (`search-kb.sh --include-archive` adds it). `kb-learn` upkeep moves a pruned entry, or the retired side of a merge, to `<store>/archive/<same rel>` after you accept it; it keeps the file and the slug. Semantic detection for upkeep uses `kb_semantic.py similar` (nearest neighbours of each entry's vector and of a list of queries, as JSON); see [learn/AGENTS.md](learn/AGENTS.md).
 
+Machines stay current through `kb/mnemosyne sync` (session start, at most every 30 minutes): it fast-forwards the clone and the private store, commits changed private entry files as `chore(kb): sync entries` and pushes them. A diverged private store is merged when only entry files changed and the merge is clean; the sync aborts any conflict and never rebases, resets or forces. It never commits or merges the public clone. Only the entry paths above are committed. Runbook: [../docs/runbooks.md#keep-the-kb-in-sync-across-machines](../docs/runbooks.md#keep-the-kb-in-sync-across-machines).
+
 Slugs (file name minus `.md`) are unique across both stores, archive included: `--full` and `[[links]]` resolve by slug, not by path.
 
 ## What is read as an entry
