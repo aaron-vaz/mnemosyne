@@ -1,3 +1,5 @@
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/mnemosyne.svg"><img src="docs/assets/mnemosyne-light.svg" width="96" alt="Mnemosyne"></picture></p>
+
 # mnemosyne
 
 The home for AI coding agent configuration: harness-neutral instructions, a knowledge base (KB), skills and adapters for Claude Code and OpenCode. Clone it next to the dotfiles repo, `~/Code/shell/mnemosyne` by default; any path works (see [Where it lives](#where-it-lives)).

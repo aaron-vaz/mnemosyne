@@ -6,7 +6,7 @@ Claude Code config: `settings.json`, `CLAUDE.md`, hooks, agent definitions, rule
 
 - `settings.json`: permissions, env, model, status line (`statusLine` only; subagent rows come from the agents mod). Linked, so an edit here changes the live config.
 - `plugin/`: the hooks, as the `mnemosyne` plugin (`plugin/hooks/hooks.json`), so they load even where `settings.json` is not linked. It loads in place from the clone.
-- `mods/`: the `mnemosyne-agents` and `mnemosyne-health` mod plugins (subagent rows, health row and `/mnemosyne` pane). Steps: [runbook](../../docs/runbooks.md#change-a-claude-code-mod).
+- `mods/`: the `mnemosyne-agents` and `mnemosyne-health` mod plugins (subagent rows, health row and the five-tab `/mnemosyne` pane with the Proposals tab). Steps: [runbook](../../docs/runbooks.md#change-a-claude-code-mod).
 - `hooks/`: scripts that read the tool payload as JSON on stdin ([`references/hooks.md`](references/hooks.md), "Hook Input Contract").
 - `agents/`, `rules/`, `references/`, `startup/`, `scripts/`, `workflows/`.
 - `CLAUDE.md`: Claude-only text. It imports `global/` with relative paths.

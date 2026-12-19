@@ -4,10 +4,19 @@ import {
   CAPS,
   HEALTH_MAX_BYTES,
   INSIGHTS_MAX_BYTES,
+  MARKS_MAX_BYTES,
+  QUEUE_LIMITS,
+  QUEUE_MAX_BYTES,
+  buildMarks,
+  canMark,
   changed,
+  marksPath,
   monitorDir,
   parseInsights,
+  parseMarks,
+  parseQueue,
   parseSnapshot,
+  withMark,
 } from './data'
 
 const card = (id: string, level: string, reasons: string[] = [], figures: object = {}) => ({
@@ -180,6 +189,23 @@ test('wrongly typed fields become undefined, not a throw', async () => {
   expect(unavailable?.kb).toEqual({ available: false })
 })
 
+test('kb log coverage keeps only non-negative finite numbers', async () => {
+  // Given
+  const kbWith = (value: unknown) => parseSnapshot(JSON.stringify(base({ kb: { available: true, log_coverage_days: value } })))
+
+  // When
+  const valid = kbWith(12)
+  const negative = kbWith(-3)
+  const notNumber = kbWith(null)
+  const text = kbWith('12')
+
+  // Then
+  expect(valid?.kb?.log_coverage_days).toBe(12)
+  expect(negative?.kb?.log_coverage_days).toBeUndefined()
+  expect(notNumber?.kb?.log_coverage_days).toBeUndefined()
+  expect(text?.kb?.log_coverage_days).toBeUndefined()
+})
+
 test('insights parse and tolerate missing lists', async () => {
   // Given
   const text = JSON.stringify({ version: 1, top_queries: [{ query: 'hooks', n: 3 }, { query: 4, n: 1 }], top_reads: [{ slug: 'a', private: true, n: 2 }], never_surfaced_90d: [{ slug: 'b' }] })
@@ -228,4 +254,207 @@ test('changed compares size and mtime', async () => {
 
   // Then
   expect(results).toEqual([true, false, true, true, false, true])
+})
+
+const HASH = 'a'.repeat(64)
+
+const item = (extra: object = {}) => ({
+  id: 'b724e008-1',
+  source: 'session',
+  kind: 'new',
+  store: 'private',
+  hash: HASH,
+  targets: [{ slug: 'prefer-stat-first', private: true }],
+  title: 'Prefer stat-first polling',
+  reason: 'new-rule',
+  reason_text: 'A new standing rule.',
+  numbers: { quotes: 2 },
+  verdict: 'keep',
+  flags: [],
+  note: '',
+  change: { fields: [{ name: 'why', before: '', after: 'line one\nline two' }], diff: ['+ added', '- removed'], diff_truncated: false },
+  evidence: [{ turn: 3, quote: 'stat first' }],
+  ...extra,
+})
+
+const queue = (items: object[] = [item()], extra: object = {}) =>
+  JSON.stringify({ version: 1, generated: '2026-01-02T03:04:05Z', waiting: items.length, filtered: 2, invalid: 0, truncated: false, coverage_days: 12, upkeep_ready_on: '2027-01-18', marks_watcher: true, items, ...extra })
+
+test('a valid queue parses with its top-level fields', async () => {
+  // Given
+  const text = queue([item(), item({ id: 'm3f9a01b-2', source: 'monitor', kind: 'prune', verdict: null, flags: ['needs_terminal'] })])
+
+  // When
+  const parsed = parseQueue(text)
+
+  // Then
+  expect(parsed?.items.map(one => one.id)).toEqual(['b724e008-1', 'm3f9a01b-2'])
+  expect(parsed?.items[0]?.change.fields[0]?.after).toBe('line one\nline two')
+  expect(parsed?.items[1]?.verdict).toBeNull()
+  expect(parsed?.items[1]?.flags).toEqual(['needs_terminal'])
+  expect([parsed?.filtered, parsed?.coverage_days, parsed?.upkeep_ready_on, parsed?.marks_watcher]).toEqual([2, 12, '2027-01-18', true])
+})
+
+test('an oversize queue, bad JSON and a wrong version are rejected', async () => {
+  // Given
+  const big = queue([item({ note: 'x'.repeat(QUEUE_MAX_BYTES) })])
+
+  // When
+  const results = [parseQueue(big), parseQueue('{nope'), parseQueue(queue([], { version: 2 })), parseQueue('[]')]
+
+  // Then
+  expect(results).toEqual([null, null, null, null])
+})
+
+test('an item with a bad enum, id, hash or flag is dropped and the rest stay', async () => {
+  // Given
+  const bad = [
+    item({ id: 'x1', title: 'bad id' }),
+    item({ id: 'm3f9a01b-0' }),
+    item({ id: '../etc-1' }),
+    item({ hash: 'A'.repeat(64) }),
+    item({ hash: 'a'.repeat(63) }),
+    item({ hash: ['a'.repeat(64)] }),
+    item({ source: 'other' }),
+    item({ kind: 'delete' }),
+    item({ store: 'shared' }),
+    item({ verdict: 'maybe' }),
+    item({ flags: ['leak', 'surprise'] }),
+    item({ title: 5 }),
+    'text',
+    null,
+  ]
+
+  // When
+  const parsed = parseQueue(queue([...bad, item({ id: 'ok-7' })]))
+
+  // Then
+  expect(parsed?.items.map(one => one.id)).toEqual(['ok-7'])
+})
+
+test('control characters are cleaned and caps hold', async () => {
+  // Given
+  const loud = item({
+    title: `ti\u0007tle\u202e${'t'.repeat(500)}`,
+    note: 'no\u0000te',
+    change: { fields: [], diff: Array.from({ length: 300 }, (_, index) => `+ line ${index}\u001b`), diff_truncated: false },
+    evidence: Array.from({ length: 9 }, (_, index) => ({ turn: index, quote: 'q'.repeat(400) })),
+    numbers: { ok: 1, bad: 'x', worse: Number.POSITIVE_INFINITY },
+  })
+
+  // When
+  const parsed = parseQueue(queue([loud]))
+  const first = parsed?.items[0]
+
+  // Then
+  expect(first?.title.startsWith('title')).toBe(true)
+  expect(first?.title.length).toBe(QUEUE_LIMITS.title)
+  expect(first?.note).toBe('note')
+  expect(first?.change.diff.length).toBe(QUEUE_LIMITS.diffLines)
+  expect(first?.change.diff[0]).toBe('+ line 0')
+  expect(first?.evidence.length).toBe(QUEUE_LIMITS.quotes)
+  expect(first?.evidence[0]?.quote.length).toBe(QUEUE_LIMITS.quote)
+  expect(first?.numbers).toEqual({ ok: 1 })
+})
+
+test('the item list is capped at 100', async () => {
+  // Given
+  const many = Array.from({ length: 130 }, (_, index) => item({ id: `m-${index + 1}` }))
+
+  // When
+  const parsed = parseQueue(queue(many))
+
+  // Then
+  expect(parsed?.items.length).toBe(100)
+})
+
+test('a bad coverage date or non-boolean watcher reads as unknown', async () => {
+  // Given
+  const text = queue([], { upkeep_ready_on: '2027-1-1', coverage_days: 'x', marks_watcher: 'yes' })
+
+  // When
+  const parsed = parseQueue(text)
+
+  // Then
+  expect([parsed?.upkeep_ready_on, parsed?.coverage_days, parsed?.marks_watcher]).toEqual([null, null, false])
+})
+
+test('canMark is true only for a private item without a leak or needs_terminal flag', async () => {
+  // Given
+  const flagged = (store: string, flags: string[]) => parseQueue(queue([item({ store, flags })]))?.items[0]
+
+  // When
+  const results = [
+    canMark(flagged('private', [])!),
+    canMark(flagged('private', ['needs_terminal'])!),
+    canMark(flagged('public', [])!),
+    canMark(flagged('private', ['leak'])!),
+    canMark(flagged('private', ['judge_leak'])!),
+  ]
+
+  // Then
+  expect(results).toEqual([true, false, false, false, false])
+})
+
+test('marks build and parse as a round trip without entry text', async () => {
+  // Given
+  const marks = [
+    { id: 'b724e008-1', decision: 'accept' as const, hash: HASH, marked_at: '2026-01-02T03:04:05Z' },
+    { id: 'm3f9a01b-2', decision: 'reject' as const, hash: 'b'.repeat(64), marked_at: '2026-01-02T03:05:05Z' },
+  ]
+
+  // When
+  const text = buildMarks(marks)
+
+  // Then
+  expect(JSON.parse(text)).toEqual({ version: 1, marks })
+  expect(parseMarks(text)).toEqual(marks)
+  expect(Object.keys(JSON.parse(text).marks[0])).toEqual(['id', 'decision', 'hash', 'marked_at'])
+})
+
+test('marks parsing is strict', async () => {
+  // Given
+  const good = { id: 'b724e008-1', decision: 'accept', hash: HASH, marked_at: '2026-01-02T03:04:05Z' }
+  const wrap = (marks: unknown[]) => JSON.stringify({ version: 1, marks })
+
+  // When
+  const results = [
+    parseMarks(wrap([{ ...good, decision: 'maybe' }])),
+    parseMarks(wrap([{ ...good, hash: 'z' }])),
+    parseMarks(wrap([{ ...good, id: 'nope' }])),
+    parseMarks(wrap([{ ...good, marked_at: 'yesterday' }])),
+    parseMarks(wrap([good, good])),
+    parseMarks(wrap(Array.from({ length: 101 }, (_, index) => ({ ...good, id: `m-${index + 1}` })))),
+    parseMarks(JSON.stringify({ version: 2, marks: [] })),
+    parseMarks('x'.repeat(MARKS_MAX_BYTES + 1)),
+  ]
+
+  // Then
+  expect(results).toEqual(Array(8).fill(null))
+  expect(parseMarks(wrap([good]))).toEqual([good])
+})
+
+test('withMark replaces an earlier mark and null removes it', async () => {
+  // Given
+  const first = { id: 'a-1', decision: 'accept' as const, hash: HASH, marked_at: '2026-01-02T03:04:05Z' }
+  const second = { ...first, decision: 'reject' as const }
+
+  // When
+  const replaced = withMark([first], 'a-1', second)
+  const removed = withMark(replaced, 'a-1', null)
+
+  // Then
+  expect(replaced).toEqual([second])
+  expect(removed).toEqual([])
+})
+
+test('the marks path is the review-marks.json file in the monitor dir', async () => {
+  // Given
+  const dirs = ['/s/mnemosyne/monitor', '/s/mnemosyne/monitor/']
+
+  // When
+  const paths = dirs.map(marksPath)
+
+  // Then
+  expect(paths).toEqual(['/s/mnemosyne/monitor/review-marks.json', '/s/mnemosyne/monitor/review-marks.json'])
 })

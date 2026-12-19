@@ -16,6 +16,23 @@ except ImportError:  # pragma: no cover
     fcntl = None
 
 OPEN_TIMEOUT_S = 10
+QUEUE_NAME = "review-queue.json"
+QUEUE_MAX_BYTES = 512 * 1024
+
+
+def _load_queue(environ):
+    """Read review-queue.json from the monitor dir, stat first, capped. Any failure gives None."""
+    try:
+        path = os.path.join(health.monitor_dir(environ), QUEUE_NAME)
+        if os.stat(path).st_size > QUEUE_MAX_BYTES:
+            return None
+        with open(path, "rb") as handle:
+            data = handle.read(QUEUE_MAX_BYTES + 1)
+        if len(data) > QUEUE_MAX_BYTES:
+            return None
+        return json.loads(data.decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
 
 
 def _write(snapshot, environ):
@@ -124,7 +141,7 @@ def _write_report(snapshot, environ, insights=None):
     """Render the snapshot and write report.html. Returns (path, None) or (None, the error message)."""
     try:
         from health import html
-        text = html.render(snapshot, insights)
+        text = html.render(snapshot, insights, _load_queue(environ))
     except Exception:
         return None, "mnemosyne: could not render the report"
     try:

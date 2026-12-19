@@ -402,6 +402,50 @@ class SnapshotTests(CliBase):
         self.assertFalse(os.path.exists(os.path.dirname(inside)))
 
 
+
+class QueueLoadTests(CliBase):
+    def put_queue(self, text):
+        os.makedirs(self.monitor, mode=0o700, exist_ok=True)
+        with open(os.path.join(self.monitor, "review-queue.json"), "w") as handle:
+            handle.write(text)
+
+    def test_queue_is_loaded_and_passed_to_render(self):
+        # Given
+        queue = {"version": 1, "items": []}
+        self.put_queue(json.dumps(queue))
+        # When
+        loaded = cli._load_queue(self.env)
+        # Then
+        self.assertEqual(queue, loaded)
+
+    def test_queue_over_the_cap_is_ignored(self):
+        # Given
+        self.put_queue(json.dumps({"version": 1, "items": [], "pad": "x" * cli.QUEUE_MAX_BYTES}))
+        # When
+        loaded = cli._load_queue(self.env)
+        # Then
+        self.assertIsNone(loaded)
+
+    def test_missing_or_corrupt_queue_gives_none(self):
+        # Given
+        self.assertIsNone(cli._load_queue(self.env))
+        self.put_queue("{not json")
+        # When
+        loaded = cli._load_queue(self.env)
+        # Then
+        self.assertIsNone(loaded)
+
+    def test_report_says_not_available_for_an_oversize_queue(self):
+        # Given
+        self.put_queue(json.dumps({"version": 1, "items": [], "pad": "x" * cli.QUEUE_MAX_BYTES}))
+        # When
+        path, error = cli._write_report(snapshot("ok"), self.env)
+        # Then
+        self.assertIsNone(error)
+        with open(path) as handle:
+            self.assertIn("Proposals: not available yet", handle.read())
+
+
 class SelftestTests(CliBase):
     def test_selftest_ok(self):
         code, out, _ = self.run_cli("selftest")
@@ -424,7 +468,7 @@ class ReportTests(CliBase):
         stub = types.ModuleType("health.html")
         self.rendered = []
 
-        def render(snap, insights=None):
+        def render(snap, insights=None, queue=None):
             self.rendered.append(insights)
             return "<!doctype html><p>stub %s</p>" % snap["level"]
 

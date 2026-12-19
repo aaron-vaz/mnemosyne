@@ -3,13 +3,22 @@ import os
 import re
 import stat
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))), "learn"))
 from health import cli, health, html  # noqa: E402
+import review_queue  # noqa: E402
 from health.tests import test_cli, test_health  # noqa: E402
 
 EVIL = '<script>alert(1)</script>"onload=alert(1) javascript:x http://x HTTPS://y //z\x00\x07\x1b[2J'
+
+
+ALLOWED_CLASSES = {"badge", "neutral", "ok", "warn", "bad", "unknown", "muted", "card", "edge", "row", "grow", "grid", "tile", "healthy", "dot",
+                   "k", "v", "gauge", "chips", "chip", "strip", "seg", "bars", "bar", "axis", "stack", "legend", "tag", "hbar", "timeline",
+                   "blk", "diff", "add", "del", "hdr", "proposal", "icon", "title", "t0", "t1", "t2", "t3", "t4", "t5"}
 
 
 def hostile():
@@ -20,14 +29,30 @@ def hostile():
             "pushes": {"days": EVIL, "session": EVIL, "repush": EVIL, EVIL: EVIL}, EVIL: EVIL}
 
 
+ASSET = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))), "docs", "assets", "mnemosyne.svg")
+NAMESPACE = "http://www.w3.org/2000/svg"
+
+
+def without_icon(text):
+    """The text with the one allowed URL-like place removed: the favicon link and the inline icon, each exactly once."""
+    link, inline = html.icon_link(), html.icon_inline()
+    if not link or not inline:
+        return text
+    assert text.count(link) == 1, "favicon link not found exactly once"
+    assert text.count(inline) == 1, "inline icon not found exactly once"
+    return text.replace(link, "").replace(inline, "")
+
+
 class UrlAsserts:
     def assertNoUrl(self, text):
+        text = without_icon(text)
         self.assertNotIn("http://", text.lower())
         self.assertNotIn("https://", text.lower())
         self.assertNotIn("url=", text.lower())
         self.assertNotRegex(text, r"(?i)\b(src|href)\s*=")
 
     def assertRefreshOnce(self, text):
+        text = without_icon(text)
         self.assertEqual(1, text.count("http-equiv"))
         self.assertEqual(['<meta http-equiv="refresh" content="300">'], re.findall(r"<meta[^>]*>", text.replace('<meta charset="utf-8">', "")))
         self.assertEqual(300, html.REFRESH_SECONDS)
@@ -35,12 +60,13 @@ class UrlAsserts:
 
 class RenderTests(UrlAsserts, unittest.TestCase):
     def assertSafe(self, text):
-        self.assertNotIn("<script", text.lower())
         self.assertNoUrl(text)
         self.assertRefreshOnce(text)
+        text = without_icon(text)
+        self.assertNotIn("<script", text.lower())
         self.assertNotIn("http", text.replace('http-equiv="refresh"', "").lower())
         self.assertNotRegex(text, r"(?i)\son[a-z]+\s*=")
-        self.assertNotRegex(text, r"(?i)<(link|img|iframe)")
+        self.assertNotRegex(text, r"(?i)<(link|img|iframe|button|form|input|svg)")
 
     def test_normal_snapshot(self):
         # Given
@@ -55,7 +81,7 @@ class RenderTests(UrlAsserts, unittest.TestCase):
         self.assertIn(health.TITLES["recording"], text)
         self.assertIn(health.REASON_TEXT["log-stale"], text)
         self.assertIn('class="badge warn"', text)
-        self.assertLess(text.index(health.TITLES["hooks"]), text.index(health.TITLES["recording"]))
+        self.assertLess(text.index('<h3 class="grow">%s' % health.TITLES["recording"]), text.index('</span>%s' % health.TITLES["hooks"]))
         self.assertIn("Reinjections after compaction", text)
         self.assertSafe(text)
 
@@ -90,7 +116,7 @@ class RenderTests(UrlAsserts, unittest.TestCase):
         classes = set(re.findall(r'class="([^"]*)"', text))
         for value in classes:
             for name in value.split():
-                self.assertIn(name, {"badge", "neutral", "ok", "warn", "bad", "unknown", "muted"})
+                self.assertIn(name, ALLOWED_CLASSES)
         self.assertIn('class="badge unknown"', text)
 
     def test_level_whitelist(self):
@@ -109,7 +135,7 @@ class RenderTests(UrlAsserts, unittest.TestCase):
 
     def test_self_contained(self):
         # When
-        text = html.render(test_cli.snapshot("ok"))
+        text = without_icon(html.render(test_cli.snapshot("ok")))
         # Then
         self.assertEqual(1, text.count("<style>"))
         self.assertNotIn("@import", text)
@@ -131,6 +157,7 @@ def full_snapshot():
     snap["reviewer_runs"] = [{"started": "2026-01-01T00:00:00Z", "duration_s": 61, "sessions": 3, "proposals": 2,
                               "failed": 1, "status": "ok"}]
     snap["reviewer_repeat_failures"] = 2
+    snap["kb"]["log_coverage_days"] = 120
     return snap
 
 
@@ -142,8 +169,9 @@ def full_insights():
 
 class SectionTests(UrlAsserts, unittest.TestCase):
     def assertSafe(self, text):
-        self.assertNotIn("<script", text.lower())
         self.assertNoUrl(text)
+        text = without_icon(text)
+        self.assertNotIn("<script", text.lower())
         self.assertNotIn("http", text.replace('http-equiv="refresh"', "").lower())
 
     def test_section_order_and_content(self):
@@ -156,13 +184,13 @@ class SectionTests(UrlAsserts, unittest.TestCase):
         self.assertIn("Custom sentence for audit.", text)
         self.assertIn("Top queries", text)
         self.assertIn("deploy", text)
-        self.assertIn("open-entry (private)", text)
-        self.assertIn("old-entry", text)
-        self.assertNotIn("old-entry (private)", text)
-        self.assertIn("secret-entry (private)", text)
+        self.assertIn('open-entry <span class="tag">private</span>', text)
+        self.assertIn("old-entry</li>", text)
+        self.assertIn('secret-entry <span class="tag">private</span>', text)
         self.assertIn("Stale entries marked", text)
         self.assertIn("Sessions that failed more than once: 2", text)
         self.assertIn("Push usefulness", text)
+        self.assertIn("Fix: <code>kb/audit-kb.sh</code>", text)
         self.assertIn("40%", text)
         self.assertIn("Pushes (", text)
         self.assertSafe(text)
@@ -193,7 +221,7 @@ class SectionTests(UrlAsserts, unittest.TestCase):
         text = html.render(full_snapshot(), insights)
         # Then
         self.assertSafe(text)
-        self.assertIn("&lt;script&gt;&quot;&amp; (private)", text)
+        self.assertIn('&lt;script&gt;&quot;&amp; <span class="tag">private</span>', text)
         self.assertNotRegex(text, "[\x00-\x08\x0b-\x1f\x7f]")
 
     def test_insights_missing(self):
@@ -234,6 +262,274 @@ class SectionTests(UrlAsserts, unittest.TestCase):
         snap["kb"]["by_type"] = {EVIL: EVIL, "ok": 3}
         snap["reviewer_runs"] = [{"started": EVIL, "status": EVIL, "sessions": EVIL}, None, "x"]
         self.assertSafe(html.render(snap, full_insights()))
+
+
+def queue_item(**over):
+    item = {"id": "m1a2b3c4-1", "source": "monitor", "kind": "shorten", "store": "private", "targets": [{"slug": "a-rule", "private": True}],
+            "title": "a-rule", "reason": "long-description", "reason_text": "The description is long.", "numbers": {"description_chars": 400},
+            "verdict": None, "flags": [], "note": "", "change": {"fields": [], "diff": [], "diff_truncated": False}, "evidence": []}
+    item.update(over)
+    return item
+
+
+def sample_queue():
+    session = queue_item(id="s1a2b3c4-1", source="session", kind="new", store="public", title="Pin the base", reason_text="A new rule.",
+                         change={"fields": [{"name": "description", "before": "", "after": "Pin it"}], "diff": [], "diff_truncated": False},
+                         evidence=[{"turn": 3, "quote": "never float it"}], flags=["needs_terminal", "leak", "mark_stale"], note="check me")
+    shorten = queue_item(change={"fields": [], "diff": ["--- a/x.md", "+++ b/x.md", "@@ -1 +1 @@", "-old line", "+new line", " same"], "diff_truncated": False})
+    prune = queue_item(id="m1a2b3c4-2", kind="prune", title="old-entry", flags=["needs_terminal"],
+                       change={"fields": [], "diff": ["+salvage line", "rename rules/old.md -> archive/rules/old.md"], "diff_truncated": False})
+    return {"version": 1, "generated": "2026-01-01T00:00:00Z", "waiting": 3, "filtered": 2, "invalid": 0, "truncated": False,
+            "coverage_days": 12, "upkeep_ready_on": "2026-02-01", "marks_watcher": False, "items": [session, shorten, prune]}
+
+
+class ProposalTests(UrlAsserts, unittest.TestCase):
+    assertSafe = RenderTests.assertSafe
+
+    def test_section_follows_reviewer_and_mirrors_the_pane(self):
+        # Given
+        snap = test_cli.snapshot("ok")
+        # When
+        text = html.render(snap, None, sample_queue())
+        # Then
+        self.assertLess(text.index('id="reviewer"'), text.index('id="proposals"'))
+        self.assertIn("3 waiting &middot; 1 from sessions &middot; 2 upkeep &middot; 2 dropped by the judge", text)
+        self.assertIn("Upkeep starts when the events log covers 30 days (about 2026-02-01)", text)
+        self.assertIn("Pin the base", text)
+        self.assertIn("needs terminal, leak?, marked, but changed since", text)
+        self.assertIn("kb-learn review accept -- m1a2b3c4-1", text)
+        self.assertIn("kb-learn review reject -- s1a2b3c4-1", text)
+        self.assertIn("turn 3: never float it", text)
+        self.assertIn('<span class="add">+new line</span>', text)
+        self.assertIn('<span class="del">-old line</span>', text)
+        self.assertIn('<span class="hdr">@@ -1 +1 @@</span>', text)
+        self.assertIn('<span class="add">+salvage line</span>', text)
+        self.assertIn("rename rules/old.md -&gt; archive/rules/old.md", text)
+        self.assertIn("description_chars", text)
+        for tag in ("<button", "<form", "<input", "<a ", "<script"):
+            self.assertNotIn(tag, text.lower())
+        self.assertSafe(text)
+
+    def test_no_coverage_line_at_thirty_days(self):
+        # Given
+        queue = sample_queue()
+        queue["coverage_days"] = 30
+        # When
+        text = html.render(test_cli.snapshot("ok"), None, queue)
+        # Then
+        self.assertNotIn("Upkeep starts", text)
+
+    def test_hostile_item_is_escaped_everywhere(self):
+        # Given
+        item = queue_item(title=EVIL, reason_text=EVIL, note=EVIL, store=EVIL, kind=EVIL, source=EVIL, flags=[EVIL, "leak"],
+                          numbers={EVIL: 1, "n": EVIL},
+                          change={"fields": [{"name": EVIL, "before": EVIL, "after": EVIL}], "diff": [EVIL, "+" + EVIL, "-" + EVIL], "diff_truncated": False},
+                          evidence=[{"turn": EVIL, "quote": EVIL}])
+        queue = {"version": 1, "waiting": EVIL, "filtered": EVIL, "coverage_days": 1, "upkeep_ready_on": EVIL, "items": [item]}
+        # When
+        text = html.render(test_cli.snapshot("ok"), None, queue)
+        # Then
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", text)
+        self.assertSafe(text)
+
+    def test_hostile_id_gets_no_command(self):
+        # Given
+        queue = {"version": 1, "items": [queue_item(id=EVIL)]}
+        # When
+        text = html.render(test_cli.snapshot("ok"), None, queue)
+        # Then
+        self.assertNotIn("kb-learn review", text)
+        self.assertSafe(text)
+
+    def test_missing_or_bad_queue_is_not_available(self):
+        # Given
+        bad = [None, [], "x", 5, {}, {"version": 2, "items": []}, {"version": 1, "items": "x"}, {"version": 1}]
+        for queue in bad:
+            # When
+            text = html.render(test_cli.snapshot("ok"), None, queue)
+            # Then
+            self.assertIn("Proposals: not available yet", text)
+            self.assertSafe(text)
+
+    def test_bad_items_are_skipped_and_never_raise(self):
+        # Given
+        junk = [None, 5, "x", [], {}, {"change": 5, "numbers": 5, "flags": 5, "evidence": 5}, {"change": {"fields": [5, None], "diff": [5, None]}, "evidence": [5, {"quote": 5}]}]
+        queue = {"version": 1, "items": junk + [queue_item()]}
+        # When
+        text = html.render(test_cli.snapshot("ok"), None, queue)
+        # Then
+        self.assertIn("kb-learn review accept -- m1a2b3c4-1", text)
+        self.assertSafe(text)
+
+
+class IconTests(unittest.TestCase):
+    def test_inline_icon_equals_the_asset(self):
+        # Given
+        with open(ASSET, encoding="utf-8") as handle:
+            asset = handle.read().strip()
+        # When
+        text = html.render(test_cli.snapshot("ok"))
+        # Then
+        self.assertTrue(asset.startswith("<svg"))
+        self.assertEqual('<span class="icon">%s</span>' % asset, html.icon_inline())
+        self.assertIn(html.icon_inline(), text)
+        self.assertEqual(1, text.count(asset))
+        self.assertIn('<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,', text)
+        self.assertEqual(1, text.count(NAMESPACE))
+
+    def test_data_uri_decodes_to_the_asset(self):
+        # Given
+        from urllib.parse import unquote
+        with open(ASSET, encoding="utf-8") as handle:
+            asset = handle.read().strip()
+        link = html.icon_link()
+        # When
+        encoded = re.search(r'href="data:image/svg\+xml,([^"]*)"', link).group(1)
+        # Then
+        self.assertEqual(asset, unquote(encoded))
+        self.assertNotIn("<", encoded)
+
+    def test_a_second_url_is_refused(self):
+        # Given
+        text = html.render(test_cli.snapshot("ok"))
+        case = RenderTests("test_normal_snapshot")
+        case.assertSafe(text)
+        for extra in ("<p>http://example.invalid</p>", '<a href="x">y</a>', '<img src="x">', '<link rel="stylesheet" href="x">',
+                      "<p>" + NAMESPACE + "</p>"):
+            polluted = text.replace("</body>", extra + "</body>")
+            # When
+            with self.assertRaises(AssertionError, msg=extra):
+                case.assertSafe(polluted)
+
+    def test_missing_asset_gives_no_icon_and_does_not_raise(self):
+        # Given
+        with tempfile.TemporaryDirectory() as tmp:
+            for content in (None, "not svg", "<svg>" + "<script>x</script></svg>", "<svg xmlns=\"%s\"><a href=\"%s\"/></svg>" % (NAMESPACE, NAMESPACE)):
+                path = os.path.join(tmp, "icon.svg")
+                if content is not None:
+                    with open(path, "w", encoding="utf-8") as handle:
+                        handle.write(content)
+                with mock.patch.object(html, "ICON_PATH", path), mock.patch.object(html, "_icon_cache", []):
+                    # When
+                    text = html.render(test_cli.snapshot("ok"))
+                    # Then
+                    self.assertEqual("", html.icon_link())
+                    self.assertNotIn("<svg", text)
+                    self.assertNotIn('rel="icon"', text)
+                    self.assertIn("Mnemosyne", text)
+
+
+class IconGuardAndFixTests(unittest.TestCase):
+    def test_unsafe_svg_variants_give_no_icon(self):
+        # Given
+        variants = ('onload="x()"', 'ONCLICK = "x()"', "<foreignObject/>", "<FOREIGNOBJECT/>", "<style>a{}</style>",
+                    "<iframe/>", "<image/>", "<a>JavaScript:x</a>")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "icon.svg")
+            for variant in variants:
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write('<svg xmlns="%s" %s></svg>' % (NAMESPACE, variant) if "=" in variant
+                                 else '<svg xmlns="%s">%s</svg>' % (NAMESPACE, variant))
+                # When
+                with mock.patch.object(html, "ICON_PATH", path), mock.patch.object(html, "_icon_cache", []):
+                    link, inline = html.icon_link(), html.icon_inline()
+                # Then
+                self.assertEqual(("", ""), (link, inline), variant)
+
+    def test_every_reason_code_has_a_fix(self):
+        # Given
+        codes = set(health.REASON_TEXT)
+        # When
+        missing = codes - set(html.FIX)
+        # Then
+        self.assertEqual(set(), missing)
+        self.assertEqual(set(), set(html.FIX) - codes)
+
+
+class PaneV2Tests(unittest.TestCase):
+    def test_strip_has_one_segment_per_card(self):
+        # Given
+        cards = [test_cli.card(c, "ok") for c in health.CARD_ORDER]
+        cards[2] = test_cli.card("kb-store", "bad", ["audit-failed"])
+        # When
+        text = html.render(test_cli.snapshot("bad", cards))
+        # Then
+        self.assertEqual(8, text.count('<span class="seg '))
+        self.assertIn('<span class="seg bad" title="KB store">', text)
+
+    def test_attention_card_has_chips_and_fix(self):
+        # Given
+        card = test_cli.card("index", "warn", ["semantic-not-built"])
+        card["figures"] = {"rows": 4}
+        # When
+        text = html.render(test_cli.snapshot("warn", [card, test_cli.card("hooks", "ok")]))
+        # Then
+        self.assertIn('class="card edge warn"', text)
+        self.assertIn('<span class="chip">rows: 4</span>', text)
+        self.assertIn("Fix: <code>kb/setup-semantic.sh</code>", text)
+        self.assertIn("<h3>Needs attention</h3>", text)
+        self.assertIn("<h3>Healthy</h3>", text)
+
+    def test_every_reason_code_has_a_known_fix_or_the_default(self):
+        # Given
+        for code in health.REASON_TEXT:
+            # When
+            text = html.render(test_cli.snapshot("warn", [test_cli.card("hooks", "warn", [code])]))
+            # Then
+            self.assertIn("Fix: <code>%s</code>" % html.esc(html.FIX.get(code, html.DEFAULT_FIX)), text)
+        for code in ("made-up", 5, None):
+            text = html.render(test_cli.snapshot("warn", [test_cli.card("hooks", "warn", [code])]))
+            self.assertIn("Fix: <code>kb/mnemosyne status</code>", text)
+
+    def test_reach_is_na_until_the_log_covers_the_window(self):
+        # Given
+        for coverage, thirty, ninety in ((10, False, False), (30, True, False), (89, True, False), (90, True, True), (None, False, False)):
+            snap = full_snapshot()
+            snap["kb"]["log_coverage_days"] = coverage
+            # When
+            text = html.render(snap, full_insights())
+            kb = text.split('<section id="kb">', 1)[1].split("</section>", 1)[0]
+            # Then
+            self.assertEqual(thirty, "<td>7</td>" in kb, coverage)
+            self.assertEqual(ninety, "<td>5</td>" in kb, coverage)
+            self.assertEqual(ninety, "old-entry" in kb, coverage)
+            self.assertEqual(not ninety, "so reach shows n/a" in kb, coverage)
+            self.assertEqual(not (thirty and ninety), "<td>n/a</td>" in kb, coverage)
+
+    def test_usage_tiles_and_gauges(self):
+        # When
+        text = html.render(full_snapshot(), full_insights())
+        # Then
+        self.assertEqual(4, text.split('<section id="usage">', 1)[1].split("</section>", 1)[0].count('class="card tile"'))
+        self.assertIn('<div class="gauge ok"><span style="width:40%"></span></div>', text)
+
+    def test_widths_stay_in_range_for_hostile_numbers(self):
+        # Given
+        snap = full_snapshot()
+        snap["usage30"]["push_latency_ms"] = {"median": 10 ** 9, "budget": 1}
+        snap["usage30"]["push_usefulness"] = {"ratio": -4}
+        snap["usage30"]["searches_per_session"] = float("inf")
+        # When
+        text = html.render(snap, full_insights())
+        # Then
+        for width in re.findall(r"width:(-?[0-9]+)%", text):
+            self.assertTrue(0 <= int(width) <= 100, width)
+
+
+class QueueContractTests(unittest.TestCase):
+    def test_enums_and_caps_match_the_review_queue_export(self):
+        # Given
+        flags = ("needs_terminal", "leak", "judge_leak", "dup_suspect", "entry_changed", "new_tag", "mark_stale")
+        # When
+        words = tuple(k for k, _w in html.FLAG_WORDS)
+        # Then
+        self.assertEqual(("new", "update", "shorten", "retag", "rewrite", "merge", "prune", "gap"), html.KINDS)
+        self.assertEqual(flags, words)
+        self.assertEqual(review_queue.MAX_ITEMS, html.MAX_ITEMS)
+        self.assertEqual(review_queue.MAX_DIFF_LINES, html.MAX_DIFF_LINES)
+        self.assertEqual(review_queue.MAX_DIFF_LINE, html.MAX_LINE)
+        self.assertEqual(review_queue.MAX_QUOTES, html.MAX_QUOTES)
+        self.assertEqual(review_queue.MAX_FIELDS, html.MAX_FIELDS)
 
 
 class ReportEndToEnd(UrlAsserts, test_cli.CliBase):

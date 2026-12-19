@@ -51,6 +51,7 @@ export type KbStats = {
   added_unknown_date?: number
   never_surfaced_30d?: number
   never_surfaced_90d?: number
+  log_coverage_days?: number
 }
 
 export type ReviewerRun = {
@@ -241,6 +242,8 @@ function parseKb(value: unknown): KbStats | undefined {
   out.added_unknown_date = int(value.added_unknown_date)
   out.never_surfaced_30d = int(value.never_surfaced_30d)
   out.never_surfaced_90d = int(value.never_surfaced_90d)
+  const coverage = int(value.log_coverage_days)
+  if (coverage !== undefined && coverage >= 0) out.log_coverage_days = coverage
 
   return out
 }
@@ -397,4 +400,263 @@ export function changed(prev: FileStamp | null | undefined, stat: FileStamp | nu
   if (!prev || !stat) return Boolean(prev) !== Boolean(stat)
 
   return prev.size !== stat.size || prev.mtimeMs !== stat.mtimeMs
+}
+
+// The review queue and the marks file. review-queue.json holds entry text and
+// transcript quotes written by kb-learn, so it is untrusted like the others.
+
+export const QUEUE_MAX_BYTES = 512 * 1024
+export const MARKS_MAX_BYTES = 64 * 1024
+export const MAX_MARKS = 100
+export const MARKS_NAME = 'review-marks.json'
+
+export const SOURCES = ['session', 'monitor'] as const
+export const KINDS = ['new', 'update', 'shorten', 'retag', 'rewrite', 'merge', 'prune', 'gap'] as const
+export const VERDICTS = ['keep', 'revise', 'unjudged'] as const
+export const FLAGS = ['leak', 'judge_leak', 'dup_suspect', 'needs_terminal', 'entry_changed', 'new_tag', 'mark_stale'] as const
+export const STORES = ['public', 'private'] as const
+export const DECISIONS = ['accept', 'reject'] as const
+
+export type Source = (typeof SOURCES)[number]
+export type Kind = (typeof KINDS)[number]
+export type Verdict = (typeof VERDICTS)[number]
+export type Flag = (typeof FLAGS)[number]
+export type Store = (typeof STORES)[number]
+export type Decision = (typeof DECISIONS)[number]
+
+export const QUEUE_LIMITS = {
+  items: 100,
+  diffLines: 200,
+  quotes: 5,
+  fields: 20,
+  targets: 4,
+  numbers: 16,
+  title: 120,
+  reason: 40,
+  reasonText: 300,
+  note: 200,
+  diffLine: 200,
+  fieldName: 40,
+  fieldText: 2000,
+  quote: 200,
+  slug: 80,
+  key: 40,
+} as const
+
+const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,7}-[1-9][0-9]{0,5}$/
+const HASH_RE = /^[0-9a-f]{64}$/
+const DATE_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/
+const STAMP_RE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/
+
+export type QueueTarget = { slug: string; private: boolean }
+export type QueueField = { name: string; before: string; after: string }
+export type QueueItem = {
+  id: string
+  source: Source
+  kind: Kind
+  store: Store
+  hash: string
+  targets: QueueTarget[]
+  title: string
+  reason: string
+  reason_text: string
+  numbers: Record<string, number>
+  verdict: Verdict | null
+  flags: Flag[]
+  note: string
+  change: { fields: QueueField[]; diff: string[]; diff_truncated: boolean }
+  evidence: { turn: number; quote: string }[]
+}
+
+export type Queue = {
+  version: 1
+  generated?: string
+  filtered: number
+  truncated: boolean
+  coverage_days: number | null
+  upkeep_ready_on: string | null
+  marks_watcher: boolean
+  items: QueueItem[]
+}
+
+export type Mark = { id: string; decision: Decision; hash: string; marked_at: string }
+
+export function isId(value: unknown): value is string {
+  return typeof value === 'string' && ID_RE.test(value)
+}
+
+function oneOf<T extends string>(list: readonly T[], value: unknown): T | undefined {
+  return typeof value === 'string' && (list as readonly string[]).includes(value) ? (value as T) : undefined
+}
+
+// Newlines carry meaning in entry text, so each line is cleaned on its own.
+function lines(value: unknown, cap: number): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const out = value
+    .split(/\r?\n/)
+    .map(part => clean(part, cap))
+    .join('\n')
+
+  return out.length > cap ? out.slice(0, cap) : out
+}
+
+function parseNumbers(value: unknown): Record<string, number> | undefined {
+  if (value === undefined) return {}
+  if (!isObj(value)) return undefined
+  const out: Record<string, number> = {}
+  for (const key of Object.keys(value).slice(0, QUEUE_LIMITS.numbers)) {
+    const figure = num(value[key])
+    if (figure === undefined || key === '__proto__') continue
+    out[clean(key, QUEUE_LIMITS.key)] = figure
+  }
+
+  return out
+}
+
+function parseItem(value: unknown): QueueItem | null {
+  if (!isObj(value)) return null
+  const source = oneOf(SOURCES, value.source)
+  const kind = oneOf(KINDS, value.kind)
+  const store = oneOf(STORES, value.store)
+  if (!isId(value.id) || typeof value.hash !== 'string' || !HASH_RE.test(value.hash) || !source || !kind || !store) return null
+  const verdict = value.verdict === null || value.verdict === undefined ? null : oneOf(VERDICTS, value.verdict)
+  if (verdict === undefined) return null
+  const title = str(value.title, QUEUE_LIMITS.title)
+  const numbers = parseNumbers(value.numbers)
+  if (title === undefined || numbers === undefined) return null
+
+  const flags: Flag[] = []
+  for (const raw of Array.isArray(value.flags) ? value.flags : []) {
+    const flag = oneOf(FLAGS, raw)
+    if (flag === undefined) return null
+    if (!flags.includes(flag)) flags.push(flag)
+  }
+
+  const targets: QueueTarget[] = []
+  for (const raw of Array.isArray(value.targets) ? value.targets.slice(0, QUEUE_LIMITS.targets) : []) {
+    if (!isObj(raw)) continue
+    const slug = str(raw.slug, QUEUE_LIMITS.slug)
+    if (slug !== undefined) targets.push({ slug, private: raw.private === true })
+  }
+
+  const change = isObj(value.change) ? value.change : {}
+  const fields: QueueField[] = []
+  for (const raw of Array.isArray(change.fields) ? change.fields.slice(0, QUEUE_LIMITS.fields) : []) {
+    if (!isObj(raw)) continue
+    const name = str(raw.name, QUEUE_LIMITS.fieldName)
+    const before = lines(raw.before, QUEUE_LIMITS.fieldText)
+    const after = lines(raw.after, QUEUE_LIMITS.fieldText)
+    if (name !== undefined && before !== undefined && after !== undefined) fields.push({ name, before, after })
+  }
+  const diff: string[] = []
+  for (const raw of Array.isArray(change.diff) ? change.diff.slice(0, QUEUE_LIMITS.diffLines) : []) {
+    const text = str(raw, QUEUE_LIMITS.diffLine)
+    if (text !== undefined) diff.push(text)
+  }
+  const evidence: { turn: number; quote: string }[] = []
+  for (const raw of Array.isArray(value.evidence) ? value.evidence.slice(0, QUEUE_LIMITS.quotes) : []) {
+    if (!isObj(raw)) continue
+    const turn = int(raw.turn)
+    const quote = str(raw.quote, QUEUE_LIMITS.quote)
+    if (turn !== undefined && quote !== undefined) evidence.push({ turn, quote })
+  }
+
+  return {
+    id: value.id,
+    source,
+    kind,
+    store,
+    hash: value.hash,
+    targets,
+    title,
+    reason: str(value.reason, QUEUE_LIMITS.reason) ?? '',
+    reason_text: str(value.reason_text, QUEUE_LIMITS.reasonText) ?? '',
+    numbers,
+    verdict,
+    flags,
+    note: str(value.note, QUEUE_LIMITS.note) ?? '',
+    change: { fields, diff, diff_truncated: change.diff_truncated === true },
+    evidence,
+  }
+}
+
+export function parseQueue(text: string): Queue | null {
+  const data = parseJson(text, QUEUE_MAX_BYTES)
+  if (data === null || !Array.isArray(data.items)) return null
+  const items: QueueItem[] = []
+  for (const raw of data.items.slice(0, QUEUE_LIMITS.items)) {
+    const item = parseItem(raw)
+    if (item !== null) items.push(item)
+  }
+  const ready = typeof data.upkeep_ready_on === 'string' && DATE_RE.test(data.upkeep_ready_on) ? data.upkeep_ready_on : null
+
+  return {
+    version: 1,
+    generated: str(data.generated, CAPS.word),
+    filtered: Math.max(0, int(data.filtered) ?? 0),
+    truncated: data.truncated === true,
+    coverage_days: intOrNull(data.coverage_days) ?? null,
+    upkeep_ready_on: ready,
+    marks_watcher: data.marks_watcher === true,
+    items,
+  }
+}
+
+export function canMark(item: Pick<QueueItem, 'store' | 'flags'>): boolean {
+  return item.store === 'private' && !item.flags.includes('leak') && !item.flags.includes('judge_leak') && !item.flags.includes('needs_terminal')
+}
+
+export function marksPath(dir: string): string {
+  return `${dir.replace(/\/+$/, '') || ''}/${MARKS_NAME}`
+}
+
+function parseMark(value: unknown): Mark | null {
+  if (!isObj(value)) return null
+  const decision = oneOf(DECISIONS, value.decision)
+  const stampText = value.marked_at
+  if (!isId(value.id) || !decision || typeof value.hash !== 'string' || !HASH_RE.test(value.hash)) return null
+  if (typeof stampText !== 'string' || !STAMP_RE.test(stampText)) return null
+
+  return { id: value.id, decision, hash: value.hash, marked_at: stampText }
+}
+
+// Strict: any bad mark, a duplicate id or too many marks makes the file unreadable.
+export function parseMarks(text: string): Mark[] | null {
+  const data = parseJson(text, MARKS_MAX_BYTES)
+  if (data === null || !Array.isArray(data.marks) || data.marks.length > MAX_MARKS) return null
+  const marks: Mark[] = []
+  for (const raw of data.marks) {
+    const mark = parseMark(raw)
+    if (mark === null || marks.some(other => other.id === mark.id)) return null
+    marks.push(mark)
+  }
+
+  return marks
+}
+
+export function buildMarks(marks: readonly Mark[]): string {
+  const valid = marks.map(parseMark).filter((mark): mark is Mark => mark !== null)
+
+  return JSON.stringify({
+    version: 1,
+    marks: valid.slice(-MAX_MARKS).map(mark => ({ id: mark.id, decision: mark.decision, hash: mark.hash, marked_at: mark.marked_at })),
+  })
+}
+
+// A mark replaces any earlier mark of the same item; null removes it.
+export function withMark(marks: readonly Mark[], id: string, mark: Mark | null): Mark[] {
+  const rest = marks.filter(other => other.id !== id)
+
+  return mark === null ? rest : [...rest, mark]
+}
+
+export function markFor(marks: readonly Mark[], item: Pick<QueueItem, 'id' | 'hash'>): { mark: Mark | null; isStale: boolean } {
+  const found = marks.find(mark => mark.id === item.id)
+  if (!found) return { mark: null, isStale: false }
+
+  return found.hash === item.hash ? { mark: found, isStale: false } : { mark: null, isStale: true }
+}
+
+export function stampOf(nowMs: number): string {
+  return new Date(nowMs).toISOString().replace(/\.[0-9]{3}Z$/, 'Z')
 }
