@@ -148,7 +148,7 @@ class AcceptKindsTest(UpkeepCase):
         self.assertEqual((row["id"], row["decision"], row["kind"], row["slug"], row["store"]),
                          (cid, "accepted", "shorten", "one", "private"))
         self.assertFalse(os.path.exists(os.path.join(self.state, "curation", BATCH, "1.json")))
-        self.assertTrue(any(line.startswith("applied shorten") for line in lines))
+        self.assertIn("applied shorten to one", lines)
 
     def test_backups_and_journal_are_private(self):
         # Given

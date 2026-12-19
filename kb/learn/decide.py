@@ -48,6 +48,23 @@ class Refusal(review.ReviewError):
     """A refusal or a write problem. Exit 2. The message is safe to print."""
 
 
+class StaleMark(Refusal):
+    """The proposal or its targets changed after the mark was made: nothing is applied."""
+
+
+def check_mark_hash(kb_root, source, item, expected):
+    """Under the review lock: StaleMark when the proposal no longer hashes to the hash the mark carries."""
+    if expected is None:
+        return
+    import marks
+    try:
+        found = marks.current_hash(kb_root, source, item)
+    except (review.ReviewError, OSError, ValueError, KeyError):
+        raise StaleMark("the proposal cannot be hashed: the mark is stale")
+    if found != expected:
+        raise StaleMark("the proposal changed after it was marked: the mark is stale")
+
+
 class Invalid(Exception):
     pass
 
@@ -667,18 +684,20 @@ def prune_judgments(state):
         pass
 
 
-def accept(state, kb_root, proposal_id, store_arg, use_revision=False, confirmed_by_mark=False):
+def accept(state, kb_root, proposal_id, store_arg, use_revision=False, confirmed_by_mark=False, mark_hash=None):
     """Returns the lines to print. Raises UsageError (exit 1) or a ReviewError (exit 2).
 
     confirmed_by_mark stands in for the private [y/N] answer only: it never lifts the public terminal gate.
+    mark_hash, when given, is compared under the lock with the hash of the proposal and its targets: StaleMark on a mismatch.
     """
     curated = upkeep_item(state, proposal_id)
     if curated is not None:
         if store_arg is not None or use_revision:
             raise Refusal("--store and --revision apply to session proposals only")
-        return accept_upkeep(state, kb_root, curated, confirmed_by_mark)
+        return accept_upkeep(state, kb_root, curated, confirmed_by_mark, mark_hash)
     with review.review_lock(state):
         staged = find_staged(state, proposal_id)
+        check_mark_hash(kb_root, "session", staged, mark_hash)
         record = staged.record
         decisions = review.load_decisions(state)
         if any(d["id"] == staged.id and d.get("created_at") == record["created_at"] for d in decisions):
@@ -1104,13 +1123,14 @@ def step_diff(step):
     return header, edits.unified_diff(before, step["new_bytes"].decode("utf-8", "replace"), step["rel"])
 
 
-def accept_upkeep(state, kb_root, curated, confirmed_by_mark=False):
+def accept_upkeep(state, kb_root, curated, confirmed_by_mark=False, mark_hash=None):
     """Apply one staged upkeep proposal. Returns the lines to print. Raises UsageError (exit 1) or a ReviewError (exit 2).
 
     A mark (confirmed_by_mark) replaces only the private [y/N] answer: a public or leak-flagged proposal is refused.
     """
     with review.review_lock(state):
         current = locked_curated(state, curated.id)
+        check_mark_hash(kb_root, "upkeep", current, mark_hash)
         record = current.record
         if decision_exists(state, current):
             try:

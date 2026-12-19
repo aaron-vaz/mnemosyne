@@ -3,7 +3,7 @@
 A monitor ("upkeep") proposal is staged under <state>/curation/<batch>/<n>.json. A model wrote part of the
 text and a person can edit the file, so every read validates it again as data: exact keys, enums, types,
 lengths, and a relative path that is re-checked against the store before any write. No diff is stored.
-The model half (prompts, parsing, the pass) is added below the marker at the end of the file.
+The model half (prompts, parsing, the pass) follows the store half.
 """
 from __future__ import annotations
 
@@ -16,21 +16,18 @@ import re
 import secrets
 import shutil
 import stat
+import time
+import unicodedata
 
 import judge
+import kb_events
 import review
+import semantic
+import signals
 
-try:
-    import signals
-    KINDS = signals.KINDS
-    REASONS = signals.REASONS
-    SIGNAL_KEYS = signals.SIGNAL_KEYS
-except (ImportError, AttributeError):
-    KINDS = ("shorten", "retag", "rewrite", "merge", "prune", "gap")
-    REASONS = ("long_description", "pushed_not_opened", "zero_result_query", "missed_open",
-               "co_opened_similar", "never_surfaced")
-    SIGNAL_KEYS = ("window_days", "coverage_days", "pushes", "push_sessions", "opens", "co_open_sessions",
-                   "searches_empty", "query_sessions", "description_chars", "overlap", "similarity_method")
+KINDS = signals.KINDS
+REASONS = signals.REASONS
+SIGNAL_KEYS = signals.SIGNAL_KEYS
 
 CURATION_DIR = "curation"
 REJECTED_NAME = "curation-rejected.json"
@@ -191,6 +188,18 @@ def _check_salvage(items, target):
         seen.add(key)
 
 
+def _check_stores_allowed(kind, targets, change):
+    """A private entry's text never reaches a public file: only private retags, one-store merges, and private
+    salvage for a private pruned entry."""
+    if kind == "retag" and targets[0]["store"] != "private":
+        raise Invalid("a retag is only for a private entry")
+    if kind == "merge" and targets[0]["store"] != targets[1]["store"]:
+        raise Invalid("a merge across stores")
+    if kind == "prune" and targets[0]["store"] == "private" and any(
+            item["store"] != "private" for item in change["salvage"]):
+        raise Invalid("a private entry salvages only into private entries")
+
+
 def validate_curation(record, batch):
     """Returns the record, or raises Invalid. Strict: exact keys, enums, types, lengths, per-kind change shape."""
     if not isinstance(record, dict) or set(record) != RECORD_KEYS:
@@ -209,6 +218,7 @@ def validate_curation(record, batch):
     if kind == "merge" and (targets[0]["slug"], targets[0]["store"]) == (targets[1]["slug"], targets[1]["store"]):
         raise Invalid("merge targets are the same entry")
     _check_change(kind, record["change"], targets)
+    _check_stores_allowed(kind, targets, record["change"])
     note = record["note"]
     if note != "":
         _text(note, "note", MAX_NOTE, True)
@@ -531,18 +541,11 @@ def _load_entry(kbentry, store, rel_parts, path):
     }
 
 
-# ---------------------------------------------------------------- model half (added by a later unit)
-
-import time  # noqa: E402
-import unicodedata  # noqa: E402
-
-import kb_events  # noqa: E402
-import semantic  # noqa: E402
-import signals  # noqa: E402
+# ---------------------------------------------------------------- model half
 
 MODEL_KINDS = ("shorten", "retag", "rewrite", "merge")
 ANSWER_KINDS = MODEL_KINDS + ("salvage",)
-# Bytes of the user message, by kind (the brief's "Data sent to the model").
+# Bytes of the user message, by kind.
 INPUT_CAPS = {"shorten": 4096, "retag": 8192, "rewrite": 8192, "merge": 14336, "salvage": 14336}
 BODY_CHARS = {"shorten": 2000, "retag": 2000, "rewrite": 6000, "merge": 6000, "salvage": 6000}
 RELATED_BODY_CHARS = 2000
@@ -1110,7 +1113,7 @@ def _prune_record(run, cand, entry, entries, similarity, writer):
         salvage.append(dict(_ref(target), addition=item["addition"]))
     texts = [item["addition"] for item in salvage] + ([answer["note"]] if answer["note"] else [])
     writes_public = any(item["store"] == "public" for item in salvage)
-    reasons = run.leak_reasons(texts, prepared.private_input, writes_public)
+    reasons = run.leak_reasons(texts, prepared.private_input, writes_public) if texts else []
     return _record("prune", cand, refs, {"salvage": salvage}, answer["note"], run.model, reasons,
                    prepared.private_input)
 
@@ -1239,6 +1242,16 @@ def curate_pass(state, cfg, kb_root, runner, now, rows, allow_call, log, kinds=N
         out["candidates"] = [cand for cand, _items in work]
         out["worst_case_usd"] = round(min(wanted, limit) * cap, 6)
         return out
+
+    try:
+        with review.review_lock(state):
+            pass
+    except review.ReviewBusy:
+        log("curate-skipped", reason="busy")
+        out.update(status="skipped", reason="busy")
+        return out
+    except OSError:
+        pass
 
     run = _Pass(cfg, runner, allow_call, log, scanner)
     made = []

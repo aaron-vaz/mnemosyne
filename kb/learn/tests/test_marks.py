@@ -124,6 +124,9 @@ class ApplyUpkeepTest(MarksMixin, UpkeepCase):
     def setUp(self):
         super().setUp()
         self.prepare_marks(self.tmp.name)
+        waited = mock.patch.object(marks, "_wait_for_writer", lambda: None)
+        waited.start()
+        self.addCleanup(waited.stop)
 
     def shorten(self, slug="one", store="private"):
         self.add(store, slug)
@@ -145,6 +148,89 @@ class ApplyUpkeepTest(MarksMixin, UpkeepCase):
         self.assertEqual((result["accepted"], result["rejected"], result["stale"], result["refused"]), (1, 0, 0, 0))
         self.assertEqual(self.file_marks(), [])
         self.assertEqual(logged, [("marks-applied", {"accepted": 1, "rejected": 0, "stale": 0, "refused": 0})])
+
+    def stage_long_paragraph_rewrite(self):
+        paragraph = "Alpha rule text. " * 40
+        path = self.add("private", "long", entry_bytes("long", extra=paragraph + "\n"))
+        tail = "TAIL-CHANGE-NOT-VISIBLE"
+        cid = self.stage("rewrite", [self.target("private", "long")],
+                         {"description": "A long entry", "body": "Body line one.\n" + paragraph + tail + "\n"})
+        return path, cid, tail
+
+    def test_rewrite_with_a_cut_diff_is_refused_and_writes_nothing(self):
+        # Given
+        path, cid, tail = self.stage_long_paragraph_rewrite()
+        old = self.read(path)
+        _source, item = decide.find_any(self.state, cid)
+        self.write_marks([self.mark(cid)])
+
+        # When
+        truncated = review_queue.upkeep_truncated(self.kb, item)
+        result = self.apply()
+
+        # Then
+        self.assertTrue(truncated)
+        self.assertEqual((result["accepted"], result["refused"]), (0, 1))
+        self.assertEqual(self.read(path), old)
+        self.assertNotIn(tail.encode(), self.read(path))
+
+    def test_hash_changed_between_the_check_and_the_accept_is_stale(self):
+        # Given
+        path = self.add("private", "one")
+        cid = self.stage("shorten", [self.target("private", "one")], {"description": "Short."})
+        self.write_marks([self.mark(cid)])
+        retry = marks._retry_busy
+
+        def edit_then_call(call, wait):
+            with open(path, "ab") as fh:
+                fh.write(b"Edited after the check.\n")
+            return retry(call, wait)
+
+        # When
+        with mock.patch.object(marks, "_retry_busy", edit_then_call):
+            result = self.apply()
+        edited = self.read(path)
+
+        # Then
+        self.assertEqual((result["accepted"], result["stale"], result["stale_ids"]), (0, 1, [cid]))
+        self.assertIn(b"A plain description of the rule", edited)
+        self.assertIsNotNone(curate.find_curated(self.state, cid))
+
+    def test_accept_with_a_mismatching_mark_hash_raises_stale_mark(self):
+        # Given
+        path = self.add("private", "one")
+        old = self.read(path)
+        cid = self.stage("shorten", [self.target("private", "one")], {"description": "Short."})
+
+        # When
+        with self.assertRaises(decide.StaleMark):
+            decide.accept(self.state, self.kb, cid, None, confirmed_by_mark=True, mark_hash="f" * 64)
+
+        # Then
+        self.assertEqual(self.read(path), old)
+
+    def test_marks_file_still_being_written_is_read_again_before_the_quarantine(self):
+        # Given
+        path = self.add("private", "one")
+        cid = self.stage("shorten", [self.target("private", "one")], {"description": "Short."})
+        complete = json.dumps({"version": 1, "marks": [self.mark(cid)]})
+        self.write_marks(None, complete[:20])
+        waits = []
+
+        def finish_write():
+            waits.append(1)
+            self.write_marks(None, complete)
+
+        # When
+        with mock.patch.object(marks, "_wait_for_writer", finish_write):
+            result = self.apply()
+
+        # Then
+        self.assertEqual(waits, [1])
+        self.assertIsNone(result["quarantined"])
+        self.assertEqual(result["accepted"], 1)
+        self.assertIn(b"Short.", self.read(path))
+        self.assertEqual(self.quarantined_files(), [])
 
     def test_private_rewrite_by_mark_needs_no_terminal(self):
         # Given
@@ -517,6 +603,23 @@ class ApplyUpkeepTest(MarksMixin, UpkeepCase):
                 self.assertFalse(os.path.lexists(self.marks_file))
                 os.remove(result["quarantined"])
 
+    def test_load_marks_opens_without_blocking_on_a_swapped_in_fifo(self):
+        # Given
+        self.write_marks([])
+        flags = []
+        real_open = os.open
+
+        def spy(path, mode, *args, **kw):
+            flags.append(mode)
+            return real_open(path, mode, *args, **kw)
+
+        # When
+        with mock.patch.object(os, "open", spy):
+            marks.load_marks(self.marks_file)
+
+        # Then
+        self.assertEqual([mode & os.O_NONBLOCK for mode in flags], [os.O_NONBLOCK])
+
     def test_symlinked_marks_file_is_refused_and_left_alone(self):
         # Given
         real = os.path.join(self.tmp.name, "real.json")
@@ -736,6 +839,47 @@ class ApplySessionTest(MarksMixin, DecideCase):
         # Then
         self.assertEqual((result["accepted"], result["refused"]), (0, 1))
         self.assertFalse(os.path.exists(self.entry_path("private")))
+
+    def test_session_proposal_with_a_judge_leak_is_refused(self):
+        # Given
+        self.stage()
+        staged = decide.scan_staged(self.state)[0]
+        created = staged.record["created_at"]
+        judged = {"created_at": created, "verdict": "keep", "reason": "ok", "ref_slug": None, "note": "fine",
+                  "confidence": "high", "leak": True, "revision": None, "model": "haiku", "judged_at": created,
+                  "attempts": 1}
+        self.write_marks([self.mark(staged.id)])
+
+        # When
+        with mock.patch.object(decide, "read_judgments", lambda state, quiet=False: ({staged.id: judged}, None)):
+            result = self.apply()
+
+        # Then
+        self.assertEqual((result["accepted"], result["refused"]), (0, 1))
+        self.assertFalse(os.path.exists(self.entry_path("private")))
+
+    def test_hash_changed_between_the_check_and_the_accept_is_stale(self):
+        # Given
+        path = self.add_entry("private", "existing-rule")
+        self.stage(proposal(slug="existing-rule-more", existing_slug="existing-rule"))
+        cid = decide.scan_staged(self.state)[0].id
+        self.write_marks([self.mark(cid)])
+        before = self.read(path)
+        retry = marks._retry_busy
+
+        def edit_then_call(call, wait):
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write("Edited after the check.\n")
+            return retry(call, wait)
+
+        # When
+        with mock.patch.object(marks, "_retry_busy", edit_then_call):
+            result = self.apply()
+
+        # Then
+        self.assertEqual((result["accepted"], result["stale"], result["stale_ids"]), (0, 1, [cid]))
+        self.assertEqual(self.read(path), before + b"Edited after the check.\n")
+        self.assertEqual(len(decide.scan_staged(self.state)), 1)
 
 
 if __name__ == "__main__":

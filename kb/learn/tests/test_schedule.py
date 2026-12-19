@@ -466,16 +466,18 @@ class LaunchdMarksWatcherTest(ScheduleCase):
         self.assertIn("marks_watcher: no", before.splitlines())
         self.assertIn("marks_watcher: yes", after.splitlines())
 
-    def test_the_watched_path_follows_the_events_log_dir(self):
+    def test_the_watched_path_ignores_the_events_log_variable_and_warns(self):
         # Given
         os.environ["KB_EVENTS_LOG"] = os.path.join(self.tmp, "elsewhere", "events.log")
 
         # When
-        self.invoke(schedule.install, False)
+        _, _, err = self.invoke(schedule.install, False)
 
         # Then
         watched = plistlib.loads(self.read(self.marks_plist))["WatchPaths"]
-        self.assertEqual(watched, [os.path.join(self.tmp, "elsewhere", "review-marks.json")])
+        default = os.path.join(self.tmp, "xdg", "mnemosyne", "monitor", "review-marks.json")
+        self.assertEqual(watched, [default])
+        self.assertIn("KB_EVENTS_LOG is set", err)
 
     def test_a_throwaway_home_writes_the_file_but_loads_nothing(self):
         # Given
@@ -523,6 +525,16 @@ class SystemdMarksWatcherTest(ScheduleCase):
             "PathChanged": self.marks, "Unit": "mnemosyne-kb-learn-marks.service"})
         self.assertEqual(path_unit["Install"]["WantedBy"], "paths.target")
         self.assertNotIn(self.clone, self.read(self.marks_service).decode() + self.read(self.marks_path_unit).decode())
+
+    def test_the_watched_path_ignores_the_events_log_variable(self):
+        # Given
+        os.environ["KB_EVENTS_LOG"] = os.path.join(self.tmp, "elsewhere", "events.log")
+
+        # When
+        self.invoke(schedule.install, False)
+
+        # Then
+        self.assertEqual(self.parse(self.marks_path_unit)["Path"]["PathChanged"], self.marks)
 
     def test_install_enables_the_path_unit(self):
         # Given

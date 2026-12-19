@@ -724,6 +724,18 @@ class PruneTest(Case):
         self.assertIs(curate.SYSTEM_PROMPT_SALVAGE, runner.calls[0]["system"])
         self.assertIn("formatter-guide", runner.calls[0]["input"])
 
+    def test_an_empty_salvage_is_not_leak_flagged_without_a_scanner(self):
+        # Given
+        rows = self.setup_prune()
+        runner = FakeRunner({"action": "none", "note": ""})
+        # When
+        with mock.patch.object(review, "make_leak_scanner", side_effect=review.ReviewError("x")):
+            self.run_pass(runner, rows, scanner=None)
+        # Then
+        [record] = self.staged()
+        self.assertFalse(record["leak_flag"])
+        self.assertEqual([], record["leak_reasons"])
+
     def test_a_grounded_addition_becomes_a_salvage_item(self):
         # Given
         rows = self.setup_prune()
@@ -968,8 +980,8 @@ class LimitsTest(Case):
         # Then
         self.assertEqual(("skipped", "coverage"), (result["status"], result["reason"]))
         self.assertEqual([{"reason": "coverage"}], self.events("curate-skipped"))
-        self.assertEqual({"coverage_days": 0, "usage_sessions": 0, "usage_ready": False, "prune_ready": False},
-                         result["gate"])
+        self.assertEqual({"coverage_days": 0, "usage_sessions": 0, "usage_days": 0, "usage_ready": False,
+                          "prune_ready": False}, result["gate"])
 
     def test_a_one_day_log_with_a_long_description_calls_no_model(self):
         # Given
@@ -1072,6 +1084,17 @@ class LimitsTest(Case):
         # Then
         self.assertEqual(0.6, capped["worst_case_usd"])
         self.assertEqual(0.0, writerless["worst_case_usd"])
+
+    def test_a_busy_lock_makes_no_model_call(self):
+        # Given
+        self.write("private", "long-note", description=LONG_DESCRIPTION)
+        runner = FakeRunner({"description": SHORT_ANSWER})
+        # When
+        with review.review_lock(self.state):
+            result = self.run_pass(runner)
+        # Then
+        self.assertEqual([], runner.calls)
+        self.assertEqual(0, result["calls"])
 
     def test_a_busy_lock_skips_staging(self):
         # Given

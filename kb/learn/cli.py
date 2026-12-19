@@ -729,6 +729,35 @@ def curate_dry_run_lines(result, cfg, limit, cap):
     return lines
 
 
+def locked_curate(args, cfg, state, kinds, now, cap):
+    """The pass under the run lock. None when the interval says not yet (--force skips that check)."""
+    if not args.force and not run.curate_due(curate.load_state(state)["last_pass"], cfg, now):
+        return None
+    spent = [0]
+
+    def counting_runner(system_prompt, input_text, model, max_budget, *rest, **extra):
+        spent[0] += 1
+        return review.default_runner(system_prompt, input_text, model, max_budget, *rest, **extra)
+
+    def allow_call():
+        if args.max_usd is not None and round((spent[0] + 1) * cap, 6) > args.max_usd + 1e-9:
+            return "spend"
+        return None
+
+    try:
+        result = curate.curate_pass(
+            state, cfg, review.kb_root(), counting_runner, now, None, allow_call,
+            run.RunLog(state, False).event, kinds=kinds, max_calls=args.max_calls)
+    except review.AuthError:
+        raise
+    except Exception:
+        if spent[0]:
+            run.record_curate_pass(state, {"status": "error", "reason": None}, True, now)
+        raise
+    run.record_curate_pass(state, result, result["status"] == "ok" or result["calls"] > 0, now)
+    return result
+
+
 def cmd_curate(args, cfg, state):
     if review.CHILD_ENV in os.environ:
         err("kb-learn: refusing to curate inside a reviewer child (%s is set)" % review.CHILD_ENV)
@@ -756,20 +785,16 @@ def cmd_curate(args, cfg, state):
                 print(line)
             return 0
         ensure_state_dir(state)
-        spent = [0]
-
-        def counting_runner(system_prompt, input_text, model, max_budget, *rest, **extra):
-            spent[0] += 1
-            return review.default_runner(system_prompt, input_text, model, max_budget, *rest, **extra)
-
-        def allow_call():
-            if args.max_usd is not None and round((spent[0] + 1) * cap, 6) > args.max_usd + 1e-9:
-                return "spend"
-            return None
-
-        result = curate.curate_pass(
-            state, cfg, review.kb_root(), counting_runner, now, None, allow_call,
-            run.RunLog(state, False).event, kinds=kinds, max_calls=args.max_calls)
+        fd = run.take_lock(state)
+        if fd is None:
+            err("kb-learn: another run is active")
+            return 2
+        try:
+            result = locked_curate(args, cfg, state, kinds, now, cap)
+        finally:
+            os.close(fd)
+        if result is None:
+            result = curate._blank_result("skipped", "interval")
     except review.AuthError:
         err("kb-learn: " + review.AUTH_MESSAGE)
         return 2
@@ -1189,6 +1214,7 @@ def build_parser():
     p.add_argument("--kind", action="append", choices=signals.KINDS, help="only this kind (repeatable)")
     p.add_argument("--max-calls", type=non_negative_int, metavar="N", help="at most N model calls (0 to 20)")
     p.add_argument("--max-usd", type=positive_usd, metavar="N", help="stop before a call that could pass N USD in total")
+    p.add_argument("--force", action="store_true", help="pass even when the last pass is newer than curate_interval_days")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("run", help="index, then review the oldest quiet unreviewed sessions (unattended engine)")
     p.add_argument("--if-due", action="store_true", help="exit 0 quietly unless the interval and backoff allow a run")

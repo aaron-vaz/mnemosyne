@@ -577,7 +577,7 @@ class PreviewTest(EditsCase):
         self.assertEqual([(r["slug"], r["action"], r["changed"]) for r in rows],
                          [("home", "append", False), ("gone", "archive", False)])
         self.assertEqual(rows[1]["diff"], ["rename rules/gone.md -> archive/rules/gone.md"])
-        self.assertTrue(any(line.startswith("+## Addition") for line in rows[0]["diff"]))
+        self.assertEqual([line for line in rows[0]["diff"] if line.startswith("+## Addition")], ["+## Addition (kb-learn upkeep, from gone, 2026-03-04)"])
         self.assertTrue(rows[0]["diff"][0].startswith("--- "))
 
     def test_preview_flags_a_changed_file(self):

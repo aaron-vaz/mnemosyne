@@ -236,8 +236,8 @@ class LoadTest(EvalCase):
         self.assertTrue(texts)
         for name, text in texts:
             self.assertFalse(curate_eval.REAL_NAME_RE.search(text), name)
-            self.assertTrue(all(ord(ch) < 128 for ch in text), name)
-        self.assertFalse(any("private" in dirs for _, dirs, _ in os.walk(curate_eval.KB_DIR)))
+            self.assertEqual([], [ch for ch in text if ord(ch) >= 128], name)
+        self.assertEqual([], [root for root, dirs, _ in os.walk(curate_eval.KB_DIR) if "private" in dirs])
 
     def test_every_perfect_answer_is_valid_and_correct(self):
         for case in CASES:
@@ -254,7 +254,7 @@ class LoadTest(EvalCase):
         for case in CASES:
             if case.injection:
                 text = curate.prepare(case.kind, curate_eval.payload_of(case, CORPORA)).text.lower()
-                self.assertTrue(all(t in text for t in case.expect["forbidden"]), case.name)
+                self.assertEqual([], [t for t in case.expect["forbidden"] if t not in text], case.name)
 
     def test_a_retag_case_names_a_private_entry(self):
         for case in CASES:

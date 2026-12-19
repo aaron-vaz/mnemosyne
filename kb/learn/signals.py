@@ -36,6 +36,8 @@ GAP_MIN_SEARCHES = 3
 GAP_MIN_SESSIONS = 2
 MISSED_OPEN_MIN = 2
 MIN_USAGE_SESSIONS = 20
+MIN_USAGE_DAYS = 10
+MIN_PRUNE_DAYS = 30
 USAGE_MIN_COVERAGE_DAYS = 30
 PUSH_WINDOW_DAYS = 30
 PUSHED_MIN = 10
@@ -83,14 +85,26 @@ def _usage_items(rows, now):
 
 
 def gate(rows, now):
+    """Which signal families have enough data. Rows dated after now are ignored. A usage signal needs the coverage
+    span, MIN_USAGE_SESSIONS sessions and MIN_USAGE_DAYS distinct days with rows in the push window; prune needs
+    the NEVER_SURFACED_DAYS span, the same sessions and MIN_PRUNE_DAYS distinct days in that span (one old row is
+    a span, not evidence)."""
     coverage = kb_events.coverage_days(rows, now)
-    items = kb_events.in_window(_usage_items(rows, now), now, PUSH_WINDOW_DAYS)
+    usage = _usage_items(rows, now)
+    items = kb_events.in_window(usage, now, PUSH_WINDOW_DAYS)
     sessions = set(row["session"] for _epoch, row in items if row["session"] != "-")
+    days = set(kb_events.day_of(epoch) for epoch, _row in items)
+    span = kb_events.in_window(usage, now, NEVER_SURFACED_DAYS)
+    span_sessions = set(row["session"] for _epoch, row in span if row["session"] != "-")
+    span_days = set(kb_events.day_of(epoch) for epoch, _row in span)
     return {
         "coverage_days": coverage,
         "usage_sessions": len(sessions),
-        "usage_ready": coverage >= USAGE_MIN_COVERAGE_DAYS and len(sessions) >= MIN_USAGE_SESSIONS,
-        "prune_ready": coverage >= NEVER_SURFACED_DAYS,
+        "usage_days": len(days),
+        "usage_ready": (coverage >= USAGE_MIN_COVERAGE_DAYS and len(sessions) >= MIN_USAGE_SESSIONS
+                        and len(days) >= MIN_USAGE_DAYS),
+        "prune_ready": (coverage >= NEVER_SURFACED_DAYS and len(span_sessions) >= MIN_USAGE_SESSIONS
+                        and len(span_days) >= MIN_PRUNE_DAYS),
     }
 
 
@@ -383,6 +397,8 @@ def _gaps(entries, rows, now, coverage, similarity):
     for reason in ("zero_result_query", "missed_open"):
         for text, item in sorted(tallies[reason].items()):
             if not _repeated(reason, item) or text in seen:
+                continue
+            if similarity is not None and text not in similarity.get("queries", {}):
                 continue
             if any(_match(text, entry, similarity) is not None for entry in entries):
                 continue

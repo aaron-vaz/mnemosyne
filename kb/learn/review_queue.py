@@ -40,6 +40,7 @@ MAX_TITLE = 120
 MAX_NOTE = 200
 MAX_REASON_TEXT = 300
 MAX_FIELD_TEXT = 2000
+FIELD_PROBE = MAX_FIELD_TEXT + 1
 MAX_FIELDS = 20
 MAX_NUMBERS = 16
 MAX_STALE_IDS = 1000
@@ -182,8 +183,8 @@ def _session_item(kb_root, entry, rec, verdict, stale):
     }
 
 
-def _field(name, before, after):
-    return {"name": name, "before": _text(before), "after": _text(after)}
+def _field(name, before, after, cap=MAX_FIELD_TEXT):
+    return {"name": name, "before": _text(before, cap), "after": _text(after, cap)}
 
 
 class _Vocabulary(object):
@@ -232,15 +233,15 @@ def _upkeep_fields(record, vocabulary):
     target = record["targets"][0] if record["targets"] else None
     current = vocabulary.entry(target["slug"], target["store"]) if target else None
     if kind in ("shorten", "rewrite", "merge"):
-        return [_field("description", current["description"] if current else "", change["description"])], False
+        return [_field("description", current["description"] if current else "", change["description"], FIELD_PROBE)], False
     if kind == "retag":
         before = list(current["tags"]) if current else []
         after = [tag for tag in before if tag not in change["tags_remove"]]
         after += [tag for tag in change["tags_add"] if tag not in after]
         vocab = vocabulary.tags(target["store"])
-        return [_field("tags", ", ".join(before), ", ".join(after))], any(t not in vocab for t in change["tags_add"])
+        return [_field("tags", ", ".join(before), ", ".join(after), FIELD_PROBE)], any(t not in vocab for t in change["tags_add"])
     if kind == "gap":
-        return [_field("query", "", change["query"])], False
+        return [_field("query", "", change["query"], FIELD_PROBE)], False
     return [], False
 
 
@@ -266,6 +267,10 @@ def _upkeep_item(kb_root, curated, vocabulary, stale):
     fields, new_tag = _upkeep_fields(record, vocabulary)
     diff, changed = _upkeep_diff(kb_root, record)
     truncated = len(diff) > MAX_DIFF_LINES or any(len(line) > MAX_DIFF_LINE for line in diff)
+    truncated = truncated or len(fields) > MAX_FIELDS or any(
+        len(field[side]) > MAX_FIELD_TEXT for field in fields for side in ("before", "after"))
+    for field in fields:
+        field["before"], field["after"] = field["before"][:MAX_FIELD_TEXT], field["after"][:MAX_FIELD_TEXT]
     diff = [_line(line, MAX_DIFF_LINE) for line in diff[:MAX_DIFF_LINES]]
     flags = []
     if record["leak_flag"]:
@@ -299,6 +304,23 @@ def _upkeep_item(kb_root, curated, vocabulary, stale):
         "evidence": [],
         "hash": item_hash(record_bytes, upkeep_target_shas(kb_root, record)),
     }
+
+
+def _flag_truncated(item):
+    """A cut diff or field text hides part of the change: the person must read it in full at a terminal."""
+    if item.get("source") != "monitor":
+        return
+    if item["change"]["diff_truncated"] and "needs_terminal" not in item["flags"]:
+        item["flags"].append("needs_terminal")
+
+
+def upkeep_truncated(kb_root, curated):
+    """True when the queue item of this staged upkeep proposal shows only part of the change (it then carries
+    needs_terminal). The mark applier recomputes it from the staged record."""
+    item = _upkeep_item(kb_root, curated, _Vocabulary(kb_root), frozenset())
+    _shrink_item(item)
+    _flag_truncated(item)
+    return item["change"]["diff_truncated"]
 
 
 def _coverage(now, environ):
@@ -353,6 +375,7 @@ def _shrink_item(item):
         return True
     for field in item["change"]["fields"]:
         field["before"], field["after"] = field["before"][:500], field["after"][:500]
+    item["change"]["diff_truncated"] = True
     return _fit_diff(item)
 
 
@@ -361,7 +384,9 @@ def _fit(queue):
     items = queue["items"]
     kept = []
     for item in items:
-        if _shrink_item(item):
+        fitted = _shrink_item(item)
+        _flag_truncated(item)
+        if fitted:
             kept.append(item)
         else:
             queue["truncated"] = True
@@ -376,6 +401,7 @@ def _fit(queue):
             if key == "diff" and item["change"]["diff"]:
                 item["change"]["diff"] = []
                 item["change"]["diff_truncated"] = True
+                _flag_truncated(item)
                 queue["truncated"] = True
             elif key == "evidence" and item["evidence"]:
                 item["evidence"] = []

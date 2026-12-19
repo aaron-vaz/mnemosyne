@@ -19,6 +19,7 @@ import time
 import curate
 import decide
 import review
+import review_queue
 
 MARKS_NAME = "review-marks.json"
 STALE_NAME = "marks-stale.json"
@@ -31,6 +32,7 @@ HASH_RE = re.compile(r"[0-9a-f]{64}")
 DECISIONS = ("accept", "reject")
 MARK_KEYS = frozenset(("id", "decision", "hash", "marked_at"))
 REJECT_REASON = "marked in the pane"
+WRITER_WAIT_SECONDS = 0.5
 
 
 class MarksError(Exception):
@@ -75,7 +77,7 @@ def load_marks(path):
     if info.st_size > MAX_BYTES:
         raise MarksError("the marks file is too large")
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as fh:
             raw = fh.read(MAX_BYTES + 1)
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=review._pairs, parse_constant=review._no_constant)
@@ -212,7 +214,6 @@ def _read_bytes(path):
 
 
 def current_hash(kb_root, source, item):
-    import review_queue
     record = item.record
     shas = (review_queue.session_target_shas if source == "session" else review_queue.upkeep_target_shas)(kb_root, record)
     return review_queue.item_hash(_read_bytes(item.path), shas)
@@ -228,6 +229,10 @@ def before_replace():
 
 def _sleep():
     time.sleep(LOCK_POLL_SECONDS)
+
+
+def _wait_for_writer():
+    time.sleep(WRITER_WAIT_SECONDS)
 
 
 def _retry_busy(call, wait):
@@ -273,9 +278,20 @@ def _apply_one(state, kb_root, mark, dry_run, wait):
         return "rejected"
     if record["leak_flag"] or _needs_terminal(source, record):
         return "refused"
+    if source == "session":
+        judgments, _problem = decide.read_judgments(state, True)
+        judged = decide.judgment_of(judgments, item, decide.ambiguous_ids(decide.scan_staged(state)))
+        if judged is not None and judged["leak"]:
+            return "refused"
+    elif review_queue.upkeep_truncated(kb_root, item):
+        return "refused"
     if dry_run:
         return "accepted"
-    _retry_busy(lambda: decide.accept(state, kb_root, mark["id"], None, confirmed_by_mark=True), wait)
+    try:
+        _retry_busy(lambda: decide.accept(state, kb_root, mark["id"], None, confirmed_by_mark=True,
+                                          mark_hash=mark["hash"]), wait)
+    except decide.StaleMark:
+        return "stale"
     return "accepted"
 
 
@@ -290,7 +306,13 @@ def apply_marks(state, kb_root, path, dry_run=False, log=None, holds_lock=False,
     """
     result = {"accepted": 0, "rejected": 0, "stale": 0, "refused": 0, "stale_ids": [], "quarantined": None}
     try:
-        marks = load_marks(path)
+        try:
+            marks = load_marks(path)
+        except MarksError:
+            if dry_run or not rewrite_file:
+                raise
+            _wait_for_writer()
+            marks = load_marks(path)
     except MarksError:
         moved = None if dry_run or not rewrite_file else quarantine(path)
         if moved is None:

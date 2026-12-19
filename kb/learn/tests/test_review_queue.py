@@ -272,7 +272,7 @@ class ItemTest(QueueCase):
 
         # Then
         diff = item["change"]["diff"]
-        self.assertTrue(any("A fact worth keeping." in line and line.startswith("+") for line in diff))
+        self.assertIn("+A fact worth keeping.", [line for line in diff if "A fact worth keeping." in line])
         self.assertEqual(diff[-1], "rename rules/old.md -> archive/rules/old.md")
         first_plus = next(i for i, line in enumerate(diff) if "A fact worth keeping." in line)
         self.assertLess(first_plus, len(diff) - 1)
@@ -392,6 +392,26 @@ class ContractTest(QueueCase):
             self.assertTrue(set(item["flags"]) <= flag_words)
             self.assertLessEqual(len(item["numbers"]), queue_mod.MAX_NUMBERS)
 
+    def test_upkeep_item_with_a_cut_diff_needs_the_terminal(self):
+        # Given
+        paragraph = "Alpha rule text. " * 40
+        text = entry_bytes("long") + (paragraph + "\n").encode()
+        self.add("private", "long", text)
+        self.add("private", "short")
+        long_id = self.stage_upkeep("rewrite", [self.target("private", "long")],
+                                    {"description": "d2", "body": "Body line one.\n" + paragraph + "TAIL\n"})
+        short_id = self.stage_upkeep("rewrite", [self.target("private", "short")],
+                                     {"description": "d2", "body": "New body.\n"})
+
+        # When
+        items = self.by_id(self.build())
+
+        # Then
+        self.assertEqual(items[long_id]["flags"], ["needs_terminal"])
+        self.assertTrue(items[long_id]["change"]["diff_truncated"])
+        self.assertEqual(items[short_id]["flags"], [])
+        self.assertFalse(items[short_id]["change"]["diff_truncated"])
+
     def test_long_diff_and_quotes_are_cut_to_the_caps(self):
         # Given
         body = ("Body line %d " + "x" * 300 + "\n")
@@ -409,7 +429,7 @@ class ContractTest(QueueCase):
         item = self.by_id(queue)[cid]
         self.assertEqual(len(item["change"]["diff"]), queue_mod.MAX_DIFF_LINES)
         self.assertTrue(item["change"]["diff_truncated"])
-        self.assertTrue(all(len(line) <= queue_mod.MAX_DIFF_LINE for line in item["change"]["diff"]))
+        self.assertEqual(max(len(line) for line in item["change"]["diff"]), queue_mod.MAX_DIFF_LINE)
         session = self.by_id(queue)[SESSION[:8] + "-1"]
         self.assertEqual(len(session["evidence"]), queue_mod.MAX_QUOTES)
 
@@ -429,10 +449,11 @@ class ContractTest(QueueCase):
         # Then
         self.assertTrue(out["truncated"])
         self.assertLessEqual(queue_mod._size(out), 400000)
-        self.assertTrue(any(i["evidence"] for i in out["items"]) or len(out["items"]) < 40)
+        self.assertEqual(len(out["items"]), 40)
+        self.assertEqual(len([i for i in out["items"] if i["evidence"]]), 40)
         emptied = [i for i in out["items"] if not i["change"]["diff"]]
-        self.assertTrue(emptied)
-        self.assertTrue(all(i["change"]["diff_truncated"] for i in emptied))
+        self.assertEqual(len(emptied), 18)
+        self.assertEqual([i["change"]["diff_truncated"] for i in emptied], [True] * 18)
 
     def test_items_beyond_the_hundred_are_dropped_and_flagged(self):
         # Given
@@ -543,7 +564,7 @@ class ExportTest(QueueCase):
 
         # Then
         self.assertEqual(results[2:], [False, False])
-        self.assertTrue(all(isinstance(r, bool) for r in results))
+        self.assertEqual([type(r) for r in results], [bool] * 4)
 
     def test_export_refuses_a_path_inside_the_clone(self):
         # Given

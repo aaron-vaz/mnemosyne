@@ -33,9 +33,13 @@ def row(age_s, event, kind, status="ok", actor="agent", session="s00", slugs=(),
 
 
 def ready_rows(coverage=40, sessions=20):
+    """Enough sessions spread over distinct days; a log of 90 days or more also has a row on 30 distinct days."""
     rows = [row(coverage * DAY, "search", "list", session="s99")]
+    spacing = min(DAY * 6 // 10, (coverage * DAY - 7200) // max(sessions, 1))
     for number in range(sessions):
-        rows.append(row(3600 + number, "search", "semantic", session="s%02d" % number))
+        rows.append(row(3600 + number * spacing, "search", "semantic", session="s%02d" % number))
+    if coverage >= signals.NEVER_SURFACED_DAYS:
+        rows.extend(row((13 + number) * DAY, "search", "list", session="-") for number in range(32))
     return rows
 
 
@@ -76,6 +80,54 @@ class GateTests(unittest.TestCase):
                 # Then
                 self.assertEqual(usage, result["usage_ready"])
                 self.assertEqual(prune, result["prune_ready"])
+
+    def test_one_old_row_is_not_enough_for_prune(self):
+        # Given
+        rows = [row(100 * DAY, "search", "list", session="s99")]
+        # When
+        result = signals.gate(rows, NOW)
+        # Then
+        self.assertEqual(100, result["coverage_days"])
+        self.assertFalse(result["prune_ready"])
+        self.assertFalse(result["usage_ready"])
+
+    def test_prune_needs_sessions_and_days_in_the_window(self):
+        cases = [
+            ("enough", ready_rows(coverage=95), True),
+            ("few sessions", ready_rows(coverage=95, sessions=19), False),
+            ("few days", [row(95 * DAY, "search", "list", session="s99")] + [
+                row(3600 + n, "search", "semantic", session="s%02d" % n) for n in range(20)], False),
+        ]
+        for label, rows, prune in cases:
+            with self.subTest(label):
+                # Given
+                # rows from the table
+                # When
+                result = signals.gate(rows, NOW)
+                # Then
+                self.assertEqual(prune, result["prune_ready"])
+
+    def test_usage_needs_distinct_days(self):
+        # Given
+        rows = [row(40 * DAY, "search", "list", session="s99")]
+        rows += [row(3600 + n, "search", "semantic", session="s%02d" % n) for n in range(20)]
+        # When
+        result = signals.gate(rows, NOW)
+        # Then
+        self.assertEqual(1, result["usage_days"])
+        self.assertFalse(result["usage_ready"])
+
+    def test_future_rows_count_for_nothing(self):
+        # Given
+        rows = [row(-n * DAY, "search", "semantic", session="s%02d" % n) for n in range(1, 40)]
+        # When
+        result = signals.gate(rows, NOW)
+        # Then
+        self.assertEqual(0, result["coverage_days"])
+        self.assertEqual(0, result["usage_sessions"])
+        self.assertEqual(0, result["usage_days"])
+        self.assertFalse(result["usage_ready"])
+        self.assertFalse(result["prune_ready"])
 
     def test_hook_rows_are_not_usage_sessions(self):
         # Given
@@ -293,6 +345,18 @@ class QueryTests(unittest.TestCase):
         self.assertEqual(["gap"], kinds_of(miss))
         self.assertEqual("embedding", miss[0]["signals"]["similarity_method"])
         self.assertEqual(["gap"], kinds_of(words))
+
+    def test_a_query_the_backend_never_saw_is_no_gap(self):
+        # Given
+        rows = self.rows + self.misses("quantum widget calibration")
+        unseen = {"queries": {"another sent query": []}}
+        seen = {"queries": {"quantum widget calibration": []}}
+        # When
+        dropped = signals.candidates(rows, [self.pod], NOW, similarity=unseen)
+        kept = signals.candidates(rows, [self.pod], NOW, similarity=seen)
+        # Then
+        self.assertEqual([], dropped)
+        self.assertEqual(["gap"], kinds_of(kept))
 
     def test_gap_when_nothing_matches(self):
         # Given

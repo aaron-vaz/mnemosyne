@@ -373,6 +373,16 @@ def curate_due(last_pass, cfg, now_ts):
     return now_ts - parse_iso(last_pass) >= curate_setting(cfg, "curate_interval_days") * 86400
 
 
+def record_curate_pass(state, pass_result, advance, now_ts):
+    """last_result always; last_pass only when advance (the pass made a model call or finished). The declined key
+    is kept."""
+    data = curate.load_state(state)
+    data["last_result"] = pass_result["status"] + (":" + pass_result["reason"] if pass_result["reason"] else "")
+    if advance:
+        data["last_pass"] = iso(now_ts)
+    curate.save_state(state, data)
+
+
 def default_state_dir():
     """The learn state dir the scheduled job uses (environ={} ignores KB_LEARN_STATE)."""
     return os.path.realpath(os.path.join(paths.state_dir({}), "learn"))
@@ -681,9 +691,10 @@ def _run_body(args, cfg, state, reader, started_flag):
     def apply_marks_at_start():
         """Apply the marks file. Not under review_lock: accept and reject take it themselves and it is not
         reentrant. A failure is logged and never strikes a session. Raises review.AuthError only."""
+        if not is_default_state(state):
+            return
         try:
-            marks.apply_marks(state, review.kb_root(), marks.marks_path(), log=log_event,
-                              rewrite_file=is_default_state(state))
+            marks.apply_marks(state, review.kb_root(), marks.marks_path(), log=log_event, rewrite_file=True)
         except review.AuthError:
             raise
         except review.ReviewBusy:
@@ -701,12 +712,7 @@ def _run_body(args, cfg, state, reader, started_flag):
         return None
 
     def save_curate_state(pass_result, advance):
-        """last_result always; last_pass only when the pass really ran. The declined key is kept."""
-        data = curate.load_state(state)
-        data["last_result"] = pass_result["status"] + (":" + pass_result["reason"] if pass_result["reason"] else "")
-        if advance:
-            data["last_pass"] = iso(clock())
-        curate.save_state(state, data)
+        record_curate_pass(state, pass_result, advance, clock())
 
     def curate_step():
         """The upkeep pass. Never strikes a session or touches consecutive_failures. Raises review.AuthError only."""
@@ -727,10 +733,15 @@ def _run_body(args, cfg, state, reader, started_flag):
             raise
         except Exception:
             log.event("curate-fail", kind="error")
+            if curate_calls:
+                try:
+                    save_curate_state({"status": "error", "reason": None}, True)
+                except (review.ReviewError, OSError):
+                    log.event("curate-skipped", reason="state")
             return
         summary["curated"] = pass_result["staged"]
         try:
-            save_curate_state(pass_result, pass_result["status"] == "ok")
+            save_curate_state(pass_result, pass_result["status"] == "ok" or pass_result["calls"] > 0)
         except (review.ReviewError, OSError):
             log.event("curate-skipped", reason="state")
 

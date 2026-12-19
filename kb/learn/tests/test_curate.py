@@ -57,6 +57,8 @@ def record(kind="shorten", **over):
         targets = [target("alpha-rule"), target("beta-rule", sha=SHA_B)]
     elif kind == "gap":
         targets = []
+    elif kind == "retag":
+        targets = [target(store="private")]
     else:
         targets = [target()]
     rec = {"kind": kind, "targets": targets, "reason": REASON[kind], "signals": signals(),
@@ -84,6 +86,45 @@ class ValidateTest(TempCase):
             result = curate.validate_curation(rec, BATCH)
             # Then
             self.assertEqual(result["kind"], kind)
+
+    def test_rejects_a_retag_of_a_public_entry(self):
+        # Given
+        rec = record("retag", targets=[target(store="public")])
+        # When / Then
+        with self.assertRaises(curate.Invalid):
+            curate.validate_curation(rec, BATCH)
+
+    def test_rejects_a_merge_across_stores(self):
+        # Given
+        rec = record("merge", targets=[target("alpha-rule", store="private"), target("beta-rule", sha=SHA_B)])
+        # When / Then
+        with self.assertRaises(curate.Invalid):
+            curate.validate_curation(rec, BATCH)
+
+    def test_accepts_a_merge_inside_the_private_store(self):
+        # Given
+        rec = record("merge", targets=[target("alpha-rule", store="private"),
+                                       target("beta-rule", store="private", sha=SHA_B)])
+        # When
+        result = curate.validate_curation(rec, BATCH)
+        # Then
+        self.assertEqual("merge", result["kind"])
+
+    def test_rejects_a_private_prune_that_salvages_into_a_public_entry(self):
+        # Given
+        rec = record("prune", targets=[target(store="private")])
+        # When / Then
+        with self.assertRaises(curate.Invalid):
+            curate.validate_curation(rec, BATCH)
+
+    def test_accepts_a_private_prune_that_salvages_into_a_private_entry(self):
+        # Given
+        rec = record("prune", targets=[target(store="private")])
+        rec["change"]["salvage"][0]["store"] = "private"
+        # When
+        result = curate.validate_curation(rec, BATCH)
+        # Then
+        self.assertEqual("prune", result["kind"])
 
     def test_kinds_are_the_six(self):
         # Given
@@ -330,7 +371,7 @@ class StageAndScanTest(TempCase):
         found = curate.scan_curation(self.state)
         self.assertEqual([c.id for c in found], ids)
         self.assertEqual([c.number for c in found], [1, 2])
-        self.assertTrue(all(c.problem is None for c in found))
+        self.assertEqual([None, None], [c.problem for c in found])
         self.assertEqual(found[1].record["kind"], "gap")
 
     def test_stage_refuses_an_existing_batch_and_leaves_no_temp_dir(self):
@@ -390,7 +431,7 @@ class StageAndScanTest(TempCase):
         problems = sorted(c.problem for c in found if c.problem)
         self.assertEqual(len(problems), 5)
         self.assertIn("unsafe folder name", problems)
-        self.assertTrue(any(p.startswith("unexpected file name") for p in problems))
+        self.assertEqual(1, len([p for p in problems if p.startswith("unexpected file name")]))
         self.assertIn("not valid JSON", problems)
         self.assertIn("invalid batch", problems)
         valid = [c for c in found if c.record is not None]

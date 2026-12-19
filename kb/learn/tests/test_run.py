@@ -1756,6 +1756,105 @@ class CurateRunTest(CurateRunCase):
         self.assertIn("kind=error", self.events("curate-fail")[0])
         self.assertEqual(self.curate_state()["last_pass"], None)
 
+    def test_a_pass_that_called_the_model_but_did_not_finish_advances_last_pass(self):
+        # Given
+        self.add_long_entry()
+        spent = {"status": "skipped", "reason": "spend", "calls": 1, "staged": 0, "ids": [], "by_kind": {},
+                 "gate": {}, "candidates": [], "worst_case_usd": 0.0}
+
+        # When
+        with mock.patch.object(curate, "curate_pass", return_value=spent):
+            self.run_cmd(runner=CurateRunner())
+
+        # Then
+        self.assertEqual(self.curate_state()["last_pass"], NOW)
+        self.assertEqual(self.curate_state()["last_result"], "skipped:spend")
+
+    def test_a_pass_with_no_call_and_no_finish_keeps_last_pass(self):
+        # Given
+        self.add_long_entry()
+        idle = {"status": "skipped", "reason": "spend", "calls": 0, "staged": 0, "ids": [], "by_kind": {},
+                "gate": {}, "candidates": [], "worst_case_usd": 0.0}
+
+        # When
+        with mock.patch.object(curate, "curate_pass", return_value=idle):
+            self.run_cmd(runner=CurateRunner())
+
+        # Then
+        self.assertIsNone(self.curate_state()["last_pass"])
+
+    def test_a_pass_that_raises_after_a_model_call_advances_last_pass(self):
+        # Given
+        self.add_long_entry()
+
+        def calls_then_raises(state, cfg, kb_root, runner, *rest, **kwargs):
+            runner("system", "input", "sonnet", 0.3)
+            raise RuntimeError("boom")
+
+        # When
+        with mock.patch.object(curate, "curate_pass", calls_then_raises):
+            runner, code, _, _ = self.run_cmd(runner=CurateRunner())
+
+        # Then
+        self.assertEqual(code, 0)
+        self.assertEqual(self.curate_state()["last_pass"], NOW)
+        self.assertEqual(self.curate_state()["last_result"], "error")
+
+    def test_manual_curate_saves_the_state(self):
+        # Given
+        self.add_long_entry()
+
+        # When
+        runner = CurateRunner()
+        code, _, errout = self.cli("curate", runner=runner)
+
+        # Then
+        self.assertEqual((code, errout, runner.roles), (0, "", ["curate"]))
+        self.assertEqual(self.curate_state()["last_pass"], NOW)
+
+    def test_manual_curate_honours_the_interval(self):
+        # Given
+        self.add_long_entry()
+        self.make_state_dir()
+        curate.save_state(self.state, {"last_pass": run.iso(NOW_TS - 2 * 86400), "last_result": "ok"})
+
+        # When
+        runner = CurateRunner()
+        code, _, _ = self.cli("curate", runner=runner)
+
+        # Then
+        self.assertEqual((code, runner.calls), (0, []))
+        self.assertEqual(self.curate_state()["last_pass"], run.iso(NOW_TS - 2 * 86400))
+
+    def test_manual_curate_with_force_skips_the_interval(self):
+        # Given
+        self.add_long_entry()
+        self.make_state_dir()
+        curate.save_state(self.state, {"last_pass": run.iso(NOW_TS - 2 * 86400), "last_result": "ok"})
+
+        # When
+        runner = CurateRunner()
+        code, _, _ = self.cli("curate", "--force", runner=runner)
+
+        # Then
+        self.assertEqual((code, runner.roles), (0, ["curate"]))
+        self.assertEqual(self.curate_state()["last_pass"], NOW)
+
+    def test_manual_curate_holds_the_run_lock_even_with_force(self):
+        # Given
+        self.add_long_entry()
+        self.make_state_dir()
+        fd = run.take_lock(self.state)
+        self.addCleanup(os.close, fd)
+
+        # When
+        runner = CurateRunner()
+        code, _, errout = self.cli("curate", "--force", runner=runner)
+
+        # Then
+        self.assertEqual((code, runner.calls), (2, []))
+        self.assertIn("another run is active", errout)
+
     def test_curate_off_does_nothing(self):
         # Given
         self.add_long_entry()
@@ -1846,6 +1945,7 @@ class MarksRunTest(CurateRunCase):
 
     def test_a_broken_marks_file_does_not_fail_the_run(self):
         # Given
+        self.use_default_state()
         self.add_session(1)
         path = marks.marks_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -1859,10 +1959,12 @@ class MarksRunTest(CurateRunCase):
         state = self.run_state()
         self.assertEqual((code, runner.roles), (0, ["review"]))
         self.assertEqual((state["consecutive_failures"], state["last_run_result"], state["sessions"]), (0, "ok", {}))
-        self.assertIn("reason=file", self.events("marks-skipped")[0])
+        self.assertEqual(len(self.events("marks-quarantined")), 1)
+        self.assertFalse(os.path.exists(path))
 
     def test_any_other_marks_error_is_logged_and_the_run_goes_on(self):
         # Given
+        self.use_default_state()
         self.add_session(1)
 
         # When
@@ -1876,6 +1978,7 @@ class MarksRunTest(CurateRunCase):
 
     def test_marks_are_applied_without_holding_the_review_lock(self):
         # Given
+        self.use_default_state()
         seen = []
 
         def probe(state, kb_root, path, **kwargs):
@@ -1892,7 +1995,18 @@ class MarksRunTest(CurateRunCase):
             self.run_cmd()
 
         # Then
-        self.assertEqual(seen, [False])
+        self.assertEqual(seen, [True])
+
+    def test_a_state_dir_that_is_not_the_default_never_reads_the_marks_file(self):
+        # Given
+        applied = []
+
+        # When
+        with mock.patch.object(marks, "apply_marks", lambda *args, **kwargs: applied.append(args)):
+            self.run_cmd()
+
+        # Then
+        self.assertEqual(applied, [])
 
     def test_the_queue_is_exported_after_a_run_for_the_default_state(self):
         # Given

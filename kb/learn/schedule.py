@@ -101,6 +101,13 @@ def marks_path(environ=None):
     return os.path.join(os.path.dirname(kb_events.log_path(environ)), MARKS_NAME)
 
 
+def watcher_marks_path():
+    """The marks file the watcher watches: the path the unattended job reads, which never sees KB_EVENTS_LOG."""
+    env = dict(os.environ)
+    env.pop("KB_EVENTS_LOG", None)
+    return marks_path(env)
+
+
 def unit_dir():
     return os.path.join(home(), ".config", "systemd", "user")
 
@@ -438,7 +445,7 @@ def systemd_install_job(dry, calls, service, trigger, service_body, trigger_body
 def systemd_install(dry):
     service, timer = systemd_paths()
     marks_service, marks_trigger = systemd_marks_paths()
-    marks = marks_path()
+    marks = watcher_marks_path()
     if any(ch in UNSAFE_UNIT_PATH_CHARS for ch in program()):
         warn("the path %s holds a character a unit file cannot carry: no timer installed" % program())
         return 0
@@ -525,6 +532,8 @@ def need_stable_program(dry):
 
 
 def install(dry):
+    if os.environ.get("KB_EVENTS_LOG"):
+        warn("KB_EVENTS_LOG is set: the marks watcher still watches the default path, because the unattended job reads it")
     mode = detect()
     if mode is None:
         say("neither launchctl nor systemctl found: no unattended job installed")
@@ -533,7 +542,7 @@ def install(dry):
         return 2
     if mode == "launchd":
         rc = launchd_install(dry)
-        return max(rc, launchd_install(dry, MARKS_LABEL, plist_text(marks_path())))
+        return max(rc, launchd_install(dry, MARKS_LABEL, plist_text(watcher_marks_path())))
     return systemd_install(dry)
 
 
