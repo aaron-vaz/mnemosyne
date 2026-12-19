@@ -260,6 +260,11 @@ class PullTests(Base):
 
 
 class PrivateCommitTests(Base):
+    def local_commit(self, rel, text):
+        write(os.path.join(self.private, rel), text)
+        self.git(self.private, "add", "-A")
+        self.git(self.private, "commit", "-q", "-m", "local " + rel)
+
     def change_entries(self):
         write(os.path.join(self.private, "rules", "new.md"), "new\n")
         write(os.path.join(self.private, "projects", "a", "one.md"), "one changed\n")
@@ -385,17 +390,168 @@ class PrivateCommitTests(Base):
         self.assertEqual(1, result["repos"]["private"]["ahead"])
         self.assertEqual(0, result["repos"]["private"]["pushed"])
 
-    def test_diverged_private_is_not_pushed(self):
+    def test_diverged_private_with_a_clean_merge_is_merged_and_pushed(self):
         # Given
-        write(os.path.join(self.private, "rules", "new.md"), "new\n")
+        self.local_commit("rules/new.md", "new\n")
+        write(os.path.join(self.private, "rules", "late.md"), "late\n")
         self.upstream(self.priv_other, "rules/other.md", "other\n")
+        # When
+        code, result = self.sync()
+        # Then
+        self.assertEqual(0, code)
+        self.assertEqual("ok", result["status"])
+        self.assertEqual([], result["codes"])
+        self.assertEqual(1, result["repos"]["private"]["pulled"])
+        self.assertEqual(1, result["repos"]["private"]["committed"])
+        for name in ("new", "other", "late"):
+            self.assertTrue(os.path.exists(os.path.join(self.private, "rules", name + ".md")))
+        self.assertEqual(2, len(self.git(self.private, "log", "-1", "--format=%P").split()))
+        self.assertEqual("chore(kb): merge entries from another machine", self.git(self.private, "log", "-1", "--format=%B").strip())
+        self.assertEqual(self.head(self.private), self.git(self.priv_remote, "rev-parse", "main"))
+        self.assertEqual(3, result["repos"]["private"]["pushed"])
+        self.assertEqual((0, 0), (result["repos"]["private"]["ahead"], result["repos"]["private"]["behind"]))
+        self.assertEqual(["--rebuild-index"], self.calls())
+        self.assertEqual("", self.git(self.private, "status", "--porcelain"))
+
+    def test_conflicting_entry_edits_abort_the_merge_and_change_nothing(self):
+        # Given
+        write(os.path.join(self.private, "rules", "seed.md"), "local version\n")
+        self.upstream(self.priv_other, "rules/seed.md", "remote version\n")
+        self.git(self.private, "fetch", "-q", "origin")
+        self.git(self.private, "commit", "-q", "-am", "local edit")
+        before = (self.head(self.private), self.git(self.private, "status", "--porcelain=v2", "--untracked-files=all"),
+                  read(os.path.join(self.private, "rules", "seed.md")), self.git(self.private, "ls-files", "-s"))
+        remote = self.git(self.priv_remote, "rev-parse", "main")
+        # When
+        code, result = self.sync()
+        # Then
+        self.assertEqual(0, code)
+        self.assertEqual(["diverged"], result["codes"])
+        self.assertEqual("skipped", result["status"])
+        after = (self.head(self.private), self.git(self.private, "status", "--porcelain=v2", "--untracked-files=all"),
+                 read(os.path.join(self.private, "rules", "seed.md")), self.git(self.private, "ls-files", "-s"))
+        self.assertEqual(before, after)
+        self.assertFalse(os.path.exists(os.path.join(self.private, ".git", "MERGE_HEAD")))
+        self.assertEqual(remote, self.git(self.priv_remote, "rev-parse", "main"))
+        self.assertEqual([], self.calls())
+
+    def test_an_uncommitted_entry_edit_that_blocks_the_fast_forward_is_committed_then_merged(self):
+        # Given
+        many = "".join("line %d\n" % n for n in range(1, 21))
+        self.upstream(self.priv_other, "rules/seed.md", many)
+        self.git(self.private, "pull", "-q", "--ff-only")
+        self.upstream(self.priv_other, "rules/seed.md", many.replace("line 20\n", "remote end\n"))
+        write(os.path.join(self.private, "rules", "seed.md"), many.replace("line 1\n", "local start\n"))
+        # When
+        code, result = self.sync()
+        # Then
+        self.assertEqual("ok", result["status"])
+        merged = read(os.path.join(self.private, "rules", "seed.md"))
+        self.assertTrue(merged.startswith("local start\n"))
+        self.assertTrue(merged.endswith("remote end\n"))
+        self.assertEqual(2, len(self.git(self.private, "log", "-1", "--format=%P").split()))
+        self.assertEqual(self.head(self.private), self.git(self.priv_remote, "rev-parse", "main"))
+
+    def test_an_uncommitted_entry_edit_that_conflicts_stays_committed_and_diverged(self):
+        # Given
+        self.upstream(self.priv_other, "rules/seed.md", "remote version\n")
+        write(os.path.join(self.private, "rules", "seed.md"), "local version\n")
         remote = self.git(self.priv_remote, "rev-parse", "main")
         # When
         code, result = self.sync()
         # Then
         self.assertEqual(["diverged"], result["codes"])
+        self.assertEqual(["rules/seed.md"], self.committed_files(self.private))
+        self.assertEqual("", self.git(self.private, "status", "--porcelain"))
+        self.assertEqual((1, 1), (result["repos"]["private"]["ahead"], result["repos"]["private"]["behind"]))
         self.assertEqual(remote, self.git(self.priv_remote, "rev-parse", "main"))
+
+    def test_a_remote_change_to_a_non_entry_file_blocks_the_merge(self):
+        # Given
+        self.local_commit("rules/new.md", "new\n")
+        self.upstream(self.priv_other, "AGENTS.md", "agents changed\n")
+        # When
+        code, result = self.sync()
+        # Then
+        self.assertEqual(["diverged"], result["codes"])
         self.assertEqual(["rules/new.md"], self.committed_files(self.private))
+        self.assertEqual(1, len(self.git(self.private, "log", "-1", "--format=%P").split()))
+        self.assertEqual("agents\n", read(os.path.join(self.private, "AGENTS.md")))
+
+    def test_a_local_change_to_a_non_entry_file_blocks_the_merge(self):
+        # Given
+        self.local_commit("rules/new.md", "new\n")
+        write(os.path.join(self.private, "notes.txt"), "notes\n")
+        self.upstream(self.priv_other, "rules/other.md", "other\n")
+        # When
+        code, result = self.sync()
+        # Then
+        self.assertEqual(["diverged"], result["codes"])
+        self.assertEqual(1, len(self.git(self.private, "log", "-1", "--format=%P").split()))
+        self.assertEqual("?? notes.txt", self.git(self.private, "status", "--porcelain"))
+        self.assertFalse(os.path.exists(os.path.join(self.private, "rules", "other.md")))
+
+    def test_a_local_commit_to_a_non_entry_file_blocks_the_merge(self):
+        # Given
+        write(os.path.join(self.private, "notes.txt"), "notes\n")
+        self.git(self.private, "add", "notes.txt")
+        self.git(self.private, "commit", "-q", "-m", "notes")
+        self.upstream(self.priv_other, "rules/other.md", "other\n")
+        local = self.head(self.private)
+        # When
+        code, result = self.sync()
+        # Then
+        self.assertEqual(["diverged"], result["codes"])
+        self.assertEqual(local, self.head(self.private))
+
+    def test_fast_forward_happens_before_the_commit(self):
+        # Given
+        write(os.path.join(self.private, "rules", "new.md"), "new\n")
+        self.upstream(self.priv_other, "rules/other.md", "other\n")
+        remote = self.git(self.priv_remote, "rev-parse", "main")
+        self.git(self.private, "fetch", "-q", "origin")
+        order = []
+        real = sync._commit_entries
+
+        def spy(run, git, rec):
+            order.append(git.run(["rev-parse", "HEAD"])[1].strip())
+            return real(run, git, rec)
+
+        # When
+        with mock.patch.object(sync, "_commit_entries", spy):
+            code, result = self.sync()
+        # Then
+        self.assertEqual("ok", result["status"])
+        self.assertEqual([remote], order)
+        self.assertEqual(remote, self.git(self.private, "rev-parse", "HEAD~1"))
+
+    def test_merge_push_rejected_is_retried_next_sync(self):
+        # Given
+        self.local_commit("rules/new.md", "new\n")
+        self.upstream(self.priv_other, "rules/other.md", "other\n")
+        write(os.path.join(self.priv_remote, "hooks", "pre-receive"), "#!/bin/sh\necho no >&2\nexit 1\n", 0o755)
+        # When
+        code, result = self.sync()
+        # Then
+        self.assertEqual(1, code)
+        self.assertEqual(["push-rejected"], result["codes"])
+        self.assertEqual(1, result["repos"]["private"]["pulled"])
+        self.assertEqual(2, len(self.git(self.private, "log", "-1", "--format=%P").split()))
+        self.assertEqual(0, result["repos"]["private"]["pushed"])
+
+    def test_a_diverged_public_clone_is_never_merged(self):
+        # Given
+        write(os.path.join(self.root, "local.md"), "local\n")
+        self.git(self.root, "add", "-A")
+        self.git(self.root, "commit", "-q", "-m", "local commit")
+        local = self.head(self.root)
+        self.upstream(self.pub_other, "remote.md", "remote\n")
+        # When
+        code, result = self.sync()
+        # Then
+        self.assertEqual(["diverged"], result["codes"])
+        self.assertEqual(local, self.head(self.root))
+        self.assertEqual(0, result["repos"]["repo"]["pulled"])
 
     def test_private_store_inside_another_repo_is_absent(self):
         # Given

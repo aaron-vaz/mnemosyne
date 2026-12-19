@@ -26,7 +26,7 @@ The two stores, `entries/` (public: published with this repo) and `private/`, ha
 | Retiring an entry? | move the file to the same place under `archive/`; never rename it |
 | Which template? | `TEMPLATE-feedback.md` for the `rules/` types, `TEMPLATE.md` for the `projects/` types |
 
-Machines stay current through `kb/mnemosyne sync` (session start, at most every 30 minutes): it fast-forwards the clone and the private store, commits changed private entry files as `chore(kb): sync entries` and pushes them. It never commits the public clone. Only the entry paths above are committed. Runbook: [../docs/runbooks.md#keep-the-kb-in-sync-across-machines](../docs/runbooks.md#keep-the-kb-in-sync-across-machines).
+Machines stay current through `kb/mnemosyne sync` (session start, at most every 30 minutes): it fast-forwards the clone and the private store, commits changed private entry files as `chore(kb): sync entries` and pushes them. A diverged private store is merged when only entry files changed and the merge is clean; the sync aborts any conflict and never rebases, resets or forces. It never commits or merges the public clone. Only the entry paths above are committed. Runbook: [../docs/runbooks.md#keep-the-kb-in-sync-across-machines](../docs/runbooks.md#keep-the-kb-in-sync-across-machines).
 
 Slugs (file name minus `.md`) are unique across both stores, archive included: `--full` and `[[links]]` resolve by slug, not by path.
 

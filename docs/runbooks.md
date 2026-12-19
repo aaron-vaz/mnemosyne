@@ -132,8 +132,8 @@ What runs when:
 
 What a run does to each repo:
 
-- The clone: `git fetch`, then a fast-forward only. It is never committed to or pushed.
-- The private store (when it is its own git repo): commits changed KB entry files with `chore(kb): sync entries` (paths come from `git status`, committed with literal pathspecs; nothing else is staged), fast-forwards, then pushes. It never forces, merges, rebases, stashes or resets.
+- The clone: `git fetch`, then a fast-forward only (a diverged clone is never merged). It is never committed to or pushed.
+- The private store (when it is its own git repo): `git fetch`, then a fast-forward when it is only behind. Then it commits changed KB entry files with `chore(kb): sync entries` (paths come from `git status`, committed with literal pathspecs; nothing else is staged), and pushes when it is ahead. When both sides have commits (diverged), it runs `git merge --no-ff` of the upstream with the message `chore(kb): merge entries from another machine`, but only when the tree is clean after the commit step, every file changed on either side since the merge base is an entry file, and the merge has no conflict. Any conflict or failure runs `git merge --abort` and leaves the repo as it was, with code `diverged`. After a clean merge it pushes. It never forces, rebases, stashes or resets, and it uses your git config as is (hooks included).
 - After a pull that changed entries it rebuilds the keyword index, and starts a detached semantic rebuild when the semantic install exists.
 - It never runs an installer. A pull that changed install files writes the `install-needed` marker instead.
 
@@ -168,11 +168,11 @@ Codes (a repo `code`, or an entry of the top-level `codes`). Status is `error` w
 | skip | `no-default-branch` | `refs/remotes/origin/HEAD` is unset. Run `git remote set-head origin --auto` in that repo |
 | skip | `not-default-branch` | A branch other than the default is checked out. Switch back when its work is done |
 | skip | `dirty` | Local changes block the fast-forward. Commit or stash them by hand |
-| skip | `diverged` | Local and remote both have commits. Fix by hand (rebase or merge, then push). Never reset blindly: that loses entries |
+| skip | `diverged` | Local and remote both have commits and the sync could not merge them: the clone (never merged), a change to a non-entry file on either side, a dirty tree, or a merge conflict (already aborted). Fix by hand (merge or rebase, then push). Never reset blindly: that loses entries |
 | skip | `install-needed` | A pull changed install files. Run `up`, or `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/install.sh`. A successful `install.sh` clears the marker |
 | skip | `review-busy` | The reviewer holds its lock, and there were entry changes to commit. The commit waits for the next sync |
 | fail | `fetch-failed`, `push-failed` | Network, SSH or remote problem. Run the git command by hand in that repo to see the error |
-| fail | `push-rejected` | The remote moved. The next sync retries, and after its pull the push goes through |
+| fail | `push-rejected` | The remote moved. The next sync retries, and after its pull or merge the push goes through |
 | fail | `merge-failed`, `commit-failed`, `index-failed` | Run the git or `kb/search-kb.sh --rebuild-index` step by hand to see why |
 | fail | `timeout`, `git-missing` | A git call hung, or `git` is not on `PATH` |
 
@@ -195,7 +195,7 @@ Pitfalls:
 
 - A pull that changed install files is not applied by the sync. Until you run `up`, the health line says "run up to apply the update".
 - Only entry files (`*.md` in the store layout of [kb/AGENTS.md](../kb/AGENTS.md)) are committed. Other changes in `kb/private` stay local and make the repo `dirty`.
-- The sync never touches the git state of a clone that has local commits or a dirty tree: it reports a code and stops.
+- The sync never touches the git state of a clone that has local commits or a dirty tree: it reports a code and stops. It merges only the private store, and only a clean entry-only merge.
 - Health figures `sync_age_s`, `repo_behind`, `repo_ahead`, `private_behind`, `private_ahead` and `sync_failures` come from `last-result.json`: see [Check Mnemosyne health](#check-mnemosyne-health).
 
 ## Move a machine from the dotfiles layout

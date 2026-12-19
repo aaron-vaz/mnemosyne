@@ -1,7 +1,7 @@
 """Keep the clone and the private KB store current: `kb/mnemosyne sync [--force] [--dry-run] [--json]`. Python 3.9, stdlib only.
 
-One run pulls the clone (fast-forward only), commits entry files of the private store, pulls it and pushes it.
-It never merges, rebases, stashes, resets, forces or runs an installer. State and result format: kb/health/AGENTS.md.
+One run pulls the clone (fast-forward only). For the private store it fetches, fast-forwards, commits entry files, merges a diverged upstream when the merge is clean and entry-only, then pushes.
+It never rebases, stashes, resets, forces or runs an installer, and never merges the clone. State and result format: kb/health/AGENTS.md.
 """
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ INDEX_TIMEOUT_S = 120
 SNAPSHOT_TIMEOUT_S = 60
 SEMANTIC_TIMEOUT_S = 3600
 COMMIT_MESSAGE = "chore(kb): sync entries"
+MERGE_MESSAGE = "chore(kb): merge entries from another machine"
 RESULT_VERSION = 1
 
 OK_CODES = ("ok", "absent")
@@ -393,22 +394,9 @@ def _sync_repo_steps(run, repo, private, rec):
     if skip:
         rec["code"] = skip
         return
-    committed = False
-    if private:
-        committed = _commit_entries(run, git, rec)
-        if rec["code"] != "ok":
-            return
-    counts = _counts(git)
     if run.dry:
-        rec["ahead"], rec["behind"] = counts or (0, 0)
-        rec["would_pull"] = rec["behind"]
-        diverged = rec["ahead"] > 0 and rec["behind"] > 0
-        if diverged:
-            rec["code"] = "diverged"
-        rec["would_push"] = private and not diverged and (rec["ahead"] > 0 or rec.get("would_commit", 0) > 0)
+        _dry_steps(run, git, private, rec)
         return
-    if committed:
-        run.changed = True
     rc, _, _ = git.run(["fetch", "origin"], network=True)
     if rc != 0:
         rec["code"] = "fetch-failed"
@@ -419,17 +407,112 @@ def _sync_repo_steps(run, repo, private, rec):
         return
     ahead, behind = counts
     rec["ahead"], rec["behind"] = ahead, behind
-    if ahead > 0 and behind > 0:
-        rec["code"] = "diverged"
+    if not private:
+        _sync_clone(run, git, repo, rec)
         return
-    if behind > 0:
+    blocked = False
+    if behind > 0 and ahead == 0:
         if not _fast_forward(run, git, repo, private, rec, behind):
-            _finish_counts(git, rec)
-            return
+            if rec["code"] != "dirty":
+                _finish_counts(git, rec)
+                return
+            blocked = True
+            rec["code"] = "ok"
+    if _commit_entries(run, git, rec):
+        run.changed = True
+    if rec["code"] != "ok":
+        return
     _finish_counts(git, rec)
-    if private and rec["ahead"] > 0 and rec["behind"] == 0:
+    if rec["ahead"] > 0 and rec["behind"] > 0:
+        _merge_diverged(run, git, rec)
+        _finish_counts(git, rec)
+        if rec["code"] != "ok":
+            return
+    elif blocked and rec["behind"] > 0:
+        rec["code"] = "dirty"
+        return
+    if rec["ahead"] > 0 and rec["behind"] == 0:
         _push(git, rec)
         _finish_counts(git, rec)
+
+
+def _dry_steps(run, git, private, rec):
+    if private:
+        _commit_entries(run, git, rec)
+    counts = _counts(git)
+    rec["ahead"], rec["behind"] = counts or (0, 0)
+    rec["would_pull"] = rec["behind"]
+    diverged = rec["ahead"] > 0 and rec["behind"] > 0
+    if diverged:
+        rec["code"] = "diverged"
+    rec["would_push"] = private and not diverged and (rec["ahead"] > 0 or rec.get("would_commit", 0) > 0)
+
+
+def _sync_clone(run, git, repo, rec):
+    if rec["ahead"] > 0 and rec["behind"] > 0:
+        rec["code"] = "diverged"
+        return
+    if rec["behind"] > 0 and not _fast_forward(run, git, repo, False, rec, rec["behind"]):
+        _finish_counts(git, rec)
+        return
+    _finish_counts(git, rec)
+
+
+def _is_clean(git):
+    rc, out, _ = git.run(["status", "--porcelain", "-z", "--untracked-files=all"])
+    return rc == 0 and not out
+
+
+def _changed_names(git, base, tip):
+    """Paths changed between two commits, renames listed as delete plus add; None when git fails."""
+    rc, out, _ = git.run(["diff", "--name-only", "--no-renames", "-z", base, tip])
+    if rc != 0:
+        return None
+    return [path for path in out.split("\0") if path]
+
+
+def _merge_allowed(git):
+    if not _is_clean(git):
+        return False
+    rc, base, _ = git.run(["merge-base", "HEAD", "@{u}"])
+    base = base.strip()
+    if rc != 0 or not base:
+        return False
+    ours = _changed_names(git, base, "HEAD")
+    theirs = _changed_names(git, base, "@{u}")
+    if ours is None or theirs is None:
+        return False
+    return all(_is_entry(path) for path in ours + theirs)
+
+
+def _abort_merge(git):
+    """Undo a started merge; True when no merge is left in progress."""
+    try:
+        git.run(["merge", "--abort"])
+    except SyncError:
+        pass
+    try:
+        return git.run(["rev-parse", "-q", "--verify", "MERGE_HEAD"])[0] != 0
+    except SyncError:
+        return False
+
+
+def _merge_diverged(run, git, rec):
+    """Merge the upstream into a diverged private store when only entry files changed and the merge is clean."""
+    if not _merge_allowed(git):
+        rec["code"] = "diverged"
+        return
+    behind = rec["behind"]
+    try:
+        merged = git.run(["merge", "--no-ff", "--no-edit", "-m", MERGE_MESSAGE, "@{u}"])[0] == 0
+    except SyncError:
+        _abort_merge(git)
+        raise
+    if not merged:
+        rec["code"] = "diverged" if _abort_merge(git) else "merge-failed"
+        return
+    rec["pulled"] = behind
+    run.changed = True
 
 
 def _fast_forward(run, git, repo, private, rec, behind):
