@@ -602,6 +602,50 @@ class Snapshot(Base):
             self.assertEqual(health.TITLES[card["id"]], card["title"])
         self.assertEqual(health.worst(c["level"] for c in snapshot["cards"]), snapshot["level"])
 
+    def test_collect_has_reason_text_for_present_codes_only(self):
+        # Given
+        self.status(last=iso(-60), consecutive_failures="4", token="expired")
+        # When
+        snapshot = health.collect(self.env, NOW)
+        # Then
+        codes = {code for card in snapshot["cards"] for code in card["reasons"]}
+        self.assertTrue(codes)
+        self.assertEqual(codes, set(snapshot["reason_text"]))
+        for code, sentence in snapshot["reason_text"].items():
+            self.assertEqual(health.REASON_TEXT[code], sentence)
+
+    def test_reason_text_for_an_unknown_code_is_the_cleaned_code(self):
+        # Given
+        card = {"id": "hooks", "title": "Hooks", "level": "bad", "reasons": ["made-up\x1b[31m"], "figures": {}}
+        # When
+        with mock.patch.object(health, "run_card", return_value=card):
+            snapshot = health.collect(self.env, NOW)
+        # Then
+        self.assertEqual({"made-up[31m": "made-up[31m"}, snapshot["reason_text"])
+
+    def test_collect_has_the_measure_keys(self):
+        snapshot = health.collect(self.env, NOW)
+        for key in ("usage30", "kb", "reviewer_runs", "reviewer_repeat_failures", "reason_text"):
+            self.assertIn(key, snapshot)
+        self.assertEqual(1, snapshot["version"])
+
+    def test_collect_survives_failing_measures(self):
+        # Given
+        from health import measures
+        # When
+        with mock.patch.object(measures, "collect_measures", side_effect=RuntimeError("secret-exception-text")):
+            snapshot = health.collect(self.env, NOW)
+        # Then
+        self.assertEqual(list(health.CARD_ORDER), [card["id"] for card in snapshot["cards"]])
+        self.assertNotIn("usage30", snapshot)
+        self.assertNotIn("secret-exception-text", json.dumps(snapshot))
+
+    def test_text_forms_tolerate_a_snapshot_without_the_new_keys(self):
+        old = {"version": 1, "generated": iso(0), "level": "warn",
+               "cards": [{"id": "hooks", "title": "Hooks", "level": "warn", "reasons": ["selftest-slow"], "figures": {}}]}
+        self.assertIn("Hooks", health.format_line(old))
+        self.assertIn("Hooks", health.format_text(old))
+
     def test_worst(self):
         self.assertEqual("neutral", health.worst(["neutral", "neutral"]))
         self.assertEqual("ok", health.worst(["neutral", "ok"]))

@@ -15,7 +15,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
 import kb_events  # noqa: E402
 import health as health_package  # noqa: E402
-from health import cli, health  # noqa: E402
+from health import cli, health, measures  # noqa: E402
 from health.tests import test_health  # noqa: E402
 
 KB_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
@@ -56,6 +56,13 @@ class CliBase(test_health.Base):
     def cache_path(self):
         return os.path.join(self.monitor, "health.json")
 
+    def insights_path(self):
+        return os.path.join(self.monitor, "insights.json")
+
+    def assert_insights_file(self):
+        self.assertEqual(0o600, stat.S_IMODE(os.stat(self.insights_path()).st_mode))
+        self.assertEqual(1, json.load(open(self.insights_path()))["version"])
+
 
 class StatusTests(CliBase):
     def test_status_text_collects_and_writes(self):
@@ -80,6 +87,25 @@ class StatusTests(CliBase):
         self.assertEqual(0, code)
         self.assertEqual(snap, json.loads(out))
         self.assertEqual(snap, json.load(open(self.cache_path())))
+
+    def test_status_writes_insights(self):
+        with mock.patch.object(health, "collect", return_value=snapshot("ok", [card("hooks", "ok")])):
+            code, _, _ = self.run_cli("status", "--check")
+        self.assertEqual(0, code)
+        self.assert_insights_file()
+
+    def test_status_insights_failure_changes_nothing(self):
+        with mock.patch.object(health, "collect", return_value=snapshot("warn", [card("hooks", "warn")])), \
+                mock.patch.object(measures, "collect_insights", side_effect=OSError("SECRET-DETAIL")):
+            code, out, err = self.run_cli("status", "--check")
+        self.assertEqual((1, "Mnemosyne: WARN\n"), (code, out))
+        self.assertNotIn("SECRET-DETAIL", err)
+        self.assertFalse(os.path.exists(self.insights_path()))
+
+    def test_status_line_writes_no_insights(self):
+        self.put_cache(snapshot("ok"))
+        self.run_cli("status", "--line")
+        self.assertFalse(os.path.exists(self.insights_path()))
 
     def test_check_exit_codes(self):
         for level, expected in (("ok", 0), ("neutral", 0), ("warn", 1), ("bad", 2)):
@@ -183,6 +209,40 @@ class SnapshotTests(CliBase):
         self.assertEqual(0o600, stat.S_IMODE(os.stat(self.cache_path()).st_mode))
         self.assertEqual(0o600, stat.S_IMODE(os.stat(os.path.join(self.monitor, "health.lock")).st_mode))
 
+    def test_snapshot_writes_insights_and_report_gets_them(self):
+        # Given
+        insights = {"version": 1, "generated": "2026-01-01T00:00:00Z", "days": 30, "top_queries": [], "top_reads": [], "never_surfaced_90d": []}
+        seen = []
+        # When
+        with mock.patch.object(health, "collect", return_value=snapshot("ok")), \
+                mock.patch.object(measures, "collect_insights", return_value=insights), \
+                mock.patch.object(cli, "_write_report", side_effect=lambda snap, env, ins=None: seen.append(ins) or (None, None)):
+            code, _, _ = self.run_cli("snapshot")
+        # Then
+        self.assertEqual(0, code)
+        self.assertEqual([insights], seen)
+        self.assert_insights_file()
+
+    def test_snapshot_insights_failure_keeps_exit_zero(self):
+        with mock.patch.object(health, "collect", return_value=snapshot("ok")), \
+                mock.patch.object(measures, "collect_insights", side_effect=ValueError("x")):
+            code, _, _ = self.run_cli("snapshot")
+        self.assertEqual(0, code)
+        self.assertTrue(os.path.exists(self.cache_path()))
+        self.assertFalse(os.path.exists(self.insights_path()))
+
+    def test_insights_refused_inside_the_clone(self):
+        # Given
+        inside = os.path.join(os.path.dirname(KB_DIR), "kb", "zz-never-created")
+        env = dict(self.env, KB_EVENTS_LOG=os.path.join(inside, "events.log"))
+        # When
+        with mock.patch.object(health, "collect", return_value=snapshot("ok")):
+            code, _, _ = self.run_cli("snapshot", environ=env)
+        # Then
+        self.assertEqual(1, code)
+        self.assertIsNone(cli._write_insights(env))
+        self.assertFalse(os.path.exists(inside))
+
     def test_lock_held_exits_zero_without_writing(self):
         import fcntl
         # Given
@@ -268,7 +328,7 @@ class SnapshotTests(CliBase):
         self.assertEqual((0, "", ""), (code, out, err))
         collect.assert_called_once()
         self.assertEqual(snap, json.load(open(self.cache_path())))
-        self.assertEqual(html.render(snap), open(report).read())
+        self.assertEqual(html.render(snap, json.load(open(self.insights_path()))), open(report).read())
         self.assertEqual(0o600, stat.S_IMODE(os.stat(report).st_mode))
 
     def test_if_stale_on_a_fresh_cache_leaves_report_html_alone(self):
@@ -297,7 +357,7 @@ class SnapshotTests(CliBase):
             code, _, _ = self.run_cli("snapshot", "--if-stale")
         # Then
         self.assertEqual(0, code)
-        self.assertEqual(html.render(new), open(os.path.join(self.monitor, "report.html")).read())
+        self.assertEqual(html.render(new, json.load(open(self.insights_path()))), open(os.path.join(self.monitor, "report.html")).read())
 
     def test_report_render_failure_does_not_change_the_snapshot_result(self):
         from health import html
@@ -362,7 +422,13 @@ class ReportTests(CliBase):
     def setUp(self):
         super().setUp()
         stub = types.ModuleType("health.html")
-        stub.render = lambda snap: "<!doctype html><p>stub %s</p>" % snap["level"]
+        self.rendered = []
+
+        def render(snap, insights=None):
+            self.rendered.append(insights)
+            return "<!doctype html><p>stub %s</p>" % snap["level"]
+
+        stub.render = render
         for patcher in (mock.patch.dict(sys.modules, {"health.html": stub}),
                         mock.patch.object(health_package, "html", stub, create=True),
                         mock.patch.object(health, "collect", return_value=snapshot("ok", [card("hooks", "ok")]))):
@@ -377,6 +443,25 @@ class ReportTests(CliBase):
         self.assertEqual(0o600, stat.S_IMODE(os.stat(self.report).st_mode))
         self.assertTrue(os.path.exists(self.cache_path()))
         self.assertFalse(os.path.exists(self.opened))
+
+    def test_report_passes_the_insights_it_wrote(self):
+        # Given
+        insights = {"version": 1, "generated": "2026-01-01T00:00:00Z", "days": 30, "top_queries": [], "top_reads": [], "never_surfaced_90d": []}
+        # When
+        with mock.patch.object(measures, "collect_insights", return_value=insights):
+            code, _, _ = self.run_cli("report")
+        # Then
+        self.assertEqual(0, code)
+        self.assertEqual([insights], self.rendered)
+        self.assertEqual(insights, json.load(open(self.insights_path())))
+        self.assertEqual(0o600, stat.S_IMODE(os.stat(self.insights_path()).st_mode))
+
+    def test_report_renders_without_insights_when_they_fail(self):
+        with mock.patch.object(measures, "collect_insights", side_effect=ValueError("SECRET-DETAIL")):
+            code, out, err = self.run_cli("report")
+        self.assertEqual((0, self.report + "\n"), (code, out))
+        self.assertEqual([None], self.rendered)
+        self.assertNotIn("SECRET-DETAIL", err)
 
     def test_open_on_macos_runs_open(self):
         with mock.patch.object(sys, "platform", "darwin"):

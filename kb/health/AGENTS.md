@@ -10,10 +10,11 @@ The package is `kb/health/`, not `kb/mnemosyne/`, because the file `kb/mnemosyne
 |------|------|
 | `kb/mnemosyne` | Wrapper. Runs `python3 -I -B kb/health/cli.py`. `KB_HEALTH_PYTHON` picks the interpreter |
 | `kb/health/health.py` | The data: threshold constants, `REASON_TEXT`, the card functions, `collect`, snapshot read and write, `format_line`, `format_text` |
-| `kb/health/cli.py` | Subcommands `status` (`--json`, `--check`, `--line`), `snapshot` (`--if-stale`; also writes `report.html`, best effort, from the snapshot it just wrote), `selftest`, `report` (`--open`) |
-| `kb/health/html.py` | `render(snapshot)`: the HTML report, nothing else |
-| `kb/health/tests/` | `test_health.py`, `test_cli.py`, `test_html.py` |
-| `kb/test-mnemosyne.sh` | Runs the three test modules once per interpreter, with a before and after check of the real monitor dir |
+| `kb/health/cli.py` | Subcommands `status` (`--json`, `--check`, `--line`; all but `--line` also write `insights.json`), `snapshot` (`--if-stale`; also writes `insights.json` and `report.html`, best effort, from the snapshot it just wrote), `selftest`, `report` (`--open`; also writes `insights.json`) |
+| `kb/health/measures.py` | The extra measures: `collect_measures(ctx)` (merged into the snapshot by `collect`) and `collect_insights` (`insights.json`). Every measure fails soft to an empty form. Reads the events rows, `kb/index.tsv` and kb-learn's `run.log` |
+| `kb/health/html.py` | `render(snapshot, insights=None)`: the HTML report, nothing else |
+| `kb/health/tests/` | `test_health.py`, `test_measures.py`, `test_cli.py`, `test_html.py` |
+| `kb/test-mnemosyne.sh` | Runs the test modules once per interpreter, with a before and after check of the real monitor dir |
 | `adapters/claude/hooks/mnemosyne-poke.sh` | SessionStart hook: prints `status --line`, starts `snapshot --if-stale` detached. Test: `adapters/claude/tests/mnemosyne-poke-mechanical.sh` |
 
 ## Traps
@@ -21,10 +22,15 @@ The package is `kb/health/`, not `kb/mnemosyne/`, because the file `kb/mnemosyne
 - Import rule: put only the `kb` dir on `sys.path`, never `kb/health`. The package holds a module named `health`, so `import health` would resolve to the module. `cli.py` and every test do `from health import health`.
 - Python 3.9, standard library only, run under `-I -B` (no bytecode in the clone).
 
+## Files in the monitor dir
+
+- `health.json` keys added to the v1 snapshot (additive, readers tolerate a missing key): `reason_text` (`{code: sentence}` for each reason code present in a card, from `REASON_TEXT`), `usage30`, `kb`, `reviewer_runs`, `reviewer_repeat_failures` (sessions that failed more than once: cumulative kb-learn failure count of 2 or more, not consecutive) (the last four come from `measures.py`; a failing measure leaves its key out or empty and never breaks `collect`).
+- `insights.json` (mode 600, atomic, refused inside the clone, like `health.json`): top queries, top reads and never-surfaced slugs for 30 and 90 days. It is the one monitor file that may hold slugs and query text. `health.json` holds counts, levels and timestamps only. A failure to write it is non-fatal and never changes an exit code.
+
 ## Invariants
 
 - No socket and no network call anywhere: the monitor must work offline and cannot leak.
-- The snapshot (`health.json`) holds counts, levels and fixed reason codes only: it is read by the hook and the report, so no slug, query, path, project name or exception text may enter it.
+- The snapshot (`health.json`) holds counts, levels, timestamps, fixed reason codes and their fixed sentences only: it is read by the hook and the report, so no slug, query, path, project name or exception text may enter it.
 - The HTML has no script, no external URL (no `src`, no `href`, no `http://`, no `url=`), every value escaped by `html.esc` (hand-rolled so a script run from kb/health cannot pick up the stdlib `html` module by accident), and the file is mode 600: it opens from disk and must not run or fetch anything. The one `<meta http-equiv="refresh" content="300">` has no URL, so an open tab only re-reads the same file (`REFRESH_SECONDS` in `html.py`).
 - Every subprocess uses a fixed argv, no shell, stdin `/dev/null` and a timeout: a stuck tool must not hang the monitor, and no input reaches a shell.
 - Each card runs in its own `try`. A failure gives level `bad` with the code `card-error`, never the exception text: one broken check must not hide the others, and text can carry private data.

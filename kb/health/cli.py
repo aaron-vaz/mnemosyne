@@ -26,6 +26,17 @@ def _write(snapshot, environ):
         return None
 
 
+def _write_insights(environ):
+    """Write insights.json. Returns the insights dict, or None when it could not be built or written (never fatal)."""
+    try:
+        from health import measures
+        insights = measures.collect_insights(environ)
+        text = json.dumps(insights, indent=2, sort_keys=True) + "\n"
+        return insights if health.write_private_file("insights.json", text, environ) else None
+    except Exception:
+        return None
+
+
 def _status(args, environ):
     if args.line:
         snapshot = health.load_snapshot(environ)
@@ -36,6 +47,8 @@ def _status(args, environ):
     snapshot = health.collect(environ)
     if _write(snapshot, environ) is None:
         print("mnemosyne: could not write health.json", file=sys.stderr)
+    else:
+        _write_insights(environ)
     if args.json:
         print(json.dumps(snapshot, indent=2, sort_keys=True))
         return 0
@@ -83,7 +96,7 @@ def _snapshot(args, environ):
         snapshot = health.collect(environ)
         if _write(snapshot, environ) is None:
             return 1
-        _write_report(snapshot, environ)
+        _write_report(snapshot, environ, _write_insights(environ))
         return 0
     finally:
         os.close(fd)
@@ -107,11 +120,11 @@ def choose_opener(path, platform, environ):
     return [program, path] if program else None
 
 
-def _write_report(snapshot, environ):
+def _write_report(snapshot, environ, insights=None):
     """Render the snapshot and write report.html. Returns (path, None) or (None, the error message)."""
     try:
         from health import html
-        text = html.render(snapshot)
+        text = html.render(snapshot, insights)
     except Exception:
         return None, "mnemosyne: could not render the report"
     try:
@@ -128,7 +141,7 @@ def _report(args, environ):
     if _write(snapshot, environ) is None:
         print("mnemosyne: could not write health.json", file=sys.stderr)
         return 1
-    path, error = _write_report(snapshot, environ)
+    path, error = _write_report(snapshot, environ, _write_insights(environ))
     if error:
         print(error, file=sys.stderr)
         return 1

@@ -25,6 +25,8 @@ Per-machine search over past agent session transcripts, and a model reviewer tha
 
 The Mnemosyne monitor (`kb/health/health.py`) parses the `kb-learn status` and `kb-learn schedule status` line formats, so changing those lines needs the monitor parser and its tests (`kb/health/tests/`) updated too.
 
+The monitor (`kb/health/measures.py`) also parses the `run.log` line format (`run-start`, `run-end` key=values, the run-stopping `run-failed`, `auth-failed` and `run-interrupted`, `session-failed count=`), so changing that format updates the monitor and its tests too.
+
 ## Tests
 
 `bash kb/test-learn.sh` runs the unit tests (`tests/test_learn.py`, `tests/test_review.py`, `tests/test_decide.py`, `tests/test_judge.py`, `tests/test_run.py`, `tests/test_notify.py`, `tests/test_notify_setup.py`, `tests/test_token.py`, `tests/test_schedule.py`) and the end-to-end CLI checks (the reviewer ones use a fake `claude` first on PATH, a fake token file and a temp KB), once for `python3` and once for `/usr/bin/python3` when it differs. It uses a fake HOME, state dir and transcripts root. `bash kb/test-learn-eval.sh` runs the recall eval tests (`evals/tests/test_recall.py`, a fake `claude`, no spend) and the judge eval tests (`evals/tests/test_judge_eval.py`) once per interpreter; it is a separate script, so `kb/test-learn.sh` never touches the eval.

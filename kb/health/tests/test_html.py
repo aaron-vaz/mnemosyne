@@ -66,7 +66,7 @@ class RenderTests(UrlAsserts, unittest.TestCase):
         # When
         text = html.render(snap)
         # Then
-        sessions = text.split("<h2>Pushes", 1)[1].split("</section>", 1)[0]
+        sessions = text.split("<h3>Pushes", 1)[1].split("</table>", 1)[0]
         self.assertNotIn("77", sessions)
         self.assertIn("77", text)
 
@@ -115,6 +115,125 @@ class RenderTests(UrlAsserts, unittest.TestCase):
         self.assertNotIn("@import", text)
         self.assertNotIn("url(", text)
         self.assertNotIn("//", text)
+
+
+def full_snapshot():
+    snap = test_cli.snapshot("warn", [test_cli.card("hooks", "ok"), test_cli.card("kb-store", "warn", ["audit-warnings"])])
+    snap["cards"][1]["figures"] = {"stale_marked": 4, "unfiled": 2}
+    snap["reason_text"] = {"audit-warnings": "Custom sentence for audit."}
+    snap["usage30"] = {"days": 30, "pushes_per_day": list(range(30)), "searches_per_day": [1] * 30,
+                       "push_latency_ms": {"median": 120, "p95": 900, "n": 40, "budget": 3000},
+                       "push_usefulness": {"pushed": 10, "opened_30min": 4, "ratio": 0.4},
+                       "search_compliance": {"sessions_pushed": 5, "searched_30min": 3, "ratio": 0.6},
+                       "searches_per_session": 2.5}
+    snap["kb"] = {"available": True, "total": 50, "active": 45, "by_type": {"feedback": 20, "project": 25},
+                  "added_per_week": list(range(12)), "added_unknown_date": 3, "never_surfaced_30d": 7, "never_surfaced_90d": 5}
+    snap["reviewer_runs"] = [{"started": "2026-01-01T00:00:00Z", "duration_s": 61, "sessions": 3, "proposals": 2,
+                              "failed": 1, "status": "ok"}]
+    snap["reviewer_repeat_failures"] = 2
+    return snap
+
+
+def full_insights():
+    return {"version": 1, "generated": "2026-01-01T00:00:00Z", "days": 30,
+            "top_queries": [{"query": "deploy", "n": 9}], "top_reads": [{"slug": "open-entry", "private": True, "n": 4}],
+            "never_surfaced_90d": [{"slug": "old-entry", "private": False}, {"slug": "secret-entry", "private": True}]}
+
+
+class SectionTests(UrlAsserts, unittest.TestCase):
+    def assertSafe(self, text):
+        self.assertNotIn("<script", text.lower())
+        self.assertNoUrl(text)
+        self.assertNotIn("http", text.replace('http-equiv="refresh"', "").lower())
+
+    def test_section_order_and_content(self):
+        # When
+        text = html.render(full_snapshot(), full_insights())
+        # Then
+        positions = [text.index(h) for h in ("<h2>Health</h2>", "<h2>Usage (30 d)</h2>", "<h2>Knowledge base</h2>", "<h2>Reviewer</h2>")]
+        self.assertEqual(sorted(positions), positions)
+        self.assertIn("kb/mnemosyne status", text)
+        self.assertIn("Custom sentence for audit.", text)
+        self.assertIn("Top queries", text)
+        self.assertIn("deploy", text)
+        self.assertIn("open-entry (private)", text)
+        self.assertIn("old-entry", text)
+        self.assertNotIn("old-entry (private)", text)
+        self.assertIn("secret-entry (private)", text)
+        self.assertIn("Stale entries marked", text)
+        self.assertIn("Sessions that failed more than once: 2", text)
+        self.assertIn("Push usefulness", text)
+        self.assertIn("40%", text)
+        self.assertIn("Pushes (", text)
+        self.assertSafe(text)
+
+    def test_per_day_bars_count(self):
+        # When
+        text = html.render(full_snapshot(), full_insights())
+        usage = text.split('<section id="usage">', 1)[1].split("</section>", 1)[0]
+        # Then
+        self.assertEqual(60, usage.count('class="bar"'))
+        self.assertEqual(12, text.split('<section id="kb">', 1)[1].count('class="bar"'))
+
+    def test_reason_text_falls_back_to_health_text(self):
+        # Given
+        snap = test_cli.snapshot("warn", [test_cli.card("recording", "warn", ["log-stale"])])
+        # When
+        text = html.render(snap)
+        # Then
+        self.assertIn(health.REASON_TEXT["log-stale"], text)
+
+    def test_hostile_insights_are_escaped(self):
+        # Given
+        insights = full_insights()
+        insights["top_queries"] = [{"query": EVIL, "n": 1}, {"query": 5, "n": 1}, "x", None]
+        insights["top_reads"] = [{"slug": '<script>"&', "private": True, "n": EVIL}]
+        insights["never_surfaced_90d"] = [{"slug": EVIL, "private": "yes"}, 7]
+        # When
+        text = html.render(full_snapshot(), insights)
+        # Then
+        self.assertSafe(text)
+        self.assertIn("&lt;script&gt;&quot;&amp; (private)", text)
+        self.assertNotRegex(text, "[\x00-\x08\x0b-\x1f\x7f]")
+
+    def test_insights_missing(self):
+        for insights in (None, {}, [], "x", {"version": 2, "top_queries": []}, {"version": 1, "top_queries": "x"}):
+            # When
+            text = html.render(full_snapshot(), insights)
+            # Then
+            self.assertGreaterEqual(text.count("not available yet"), 3, insights)
+            self.assertIn("Stale entries marked", text)
+            self.assertIn("Push usefulness", text)
+            self.assertSafe(text)
+
+    def test_old_snapshot_without_new_keys(self):
+        # Given
+        snap = test_cli.snapshot("ok")
+        # When
+        text = html.render(snap, full_insights())
+        # Then
+        for heading in ("Usage (30 d)", "Knowledge base", "Reviewer"):
+            self.assertIn("<h2>%s</h2>" % heading, text)
+        self.assertGreaterEqual(text.count("not available yet"), 3)
+        self.assertSafe(text)
+
+    def test_hostile_new_keys_do_not_raise(self):
+        # Given
+        junk = [None, 5, "x", [], {}, [None, "a", {}], {"a": [1]}, True, float("nan")]
+        for value in junk:
+            snap = full_snapshot()
+            for key in ("usage30", "kb", "reviewer_runs", "reviewer_repeat_failures", "reason_text"):
+                snap[key] = value
+            # When
+            text = html.render(snap, {"version": 1, "top_queries": value, "top_reads": value, "never_surfaced_90d": value})
+            # Then
+            self.assertIn("<h2>Reviewer</h2>", text)
+            self.assertSafe(text)
+        snap = full_snapshot()
+        snap["usage30"]["pushes_per_day"] = [EVIL, None, -3, float("inf"), 2]
+        snap["kb"]["by_type"] = {EVIL: EVIL, "ok": 3}
+        snap["reviewer_runs"] = [{"started": EVIL, "status": EVIL, "sessions": EVIL}, None, "x"]
+        self.assertSafe(html.render(snap, full_insights()))
 
 
 class ReportEndToEnd(UrlAsserts, test_cli.CliBase):

@@ -672,14 +672,21 @@ def collect(environ=None, now=None):
     functions = (card_hooks, card_recording, card_kb_store, card_index, card_reviewer_run,
                  card_reviewer_token, card_reviewer_schedule, card_backups)
     cards = [run_card(card_id, function, ctx) for card_id, function in zip(CARD_ORDER, functions)]
-    return {
+    snapshot = {
         "version": SNAPSHOT_VERSION,
         "generated": time.strftime(_TIME, time.gmtime(ctx.now)),
         "level": worst(card["level"] for card in cards),
         "cards": cards,
         "usage": _usage(window, ctx.skipped),
         "pushes": _pushes(window),
+        "reason_text": {_clean(code): _reason_text(code) for card in cards for code in card["reasons"]},
     }
+    try:
+        from health import measures
+        snapshot.update(measures.collect_measures(ctx))
+    except Exception:
+        pass
+    return snapshot
 
 
 def write_snapshot(snapshot, environ=None):
