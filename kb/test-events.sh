@@ -54,6 +54,10 @@ kb_event push session ok 12 3 "a,b:p" hello
 check "defaults row" $'2026-01-02T03:04:05Z\t1\tpush\tsession\tcli\t-\t-\t-\t-\tok\t12\t3\ta,b:p\thello' "$(cat "$KB_EVENTS_LOG")"
 
 newlog
+kb_event sync run ok
+check "sync event writes a row" sync "$(field 3)"
+
+newlog
 kb_event hook kb.sh skipped 0 0 "" "" "sess/ion-1234567890" "ag ent" proj claude monitor
 check "all fields set" $'2026-01-02T03:04:05Z\t1\thook\tkb.sh\tmonitor\tclaude\tsession-1234\tagent\tproj\tskipped\t0\t0\t-\t-' "$(cat "$KB_EVENTS_LOG")"
 

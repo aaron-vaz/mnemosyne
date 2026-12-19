@@ -209,6 +209,25 @@ OUT=$(printf '{"tool_input":{"command":"git status"}}' \
 cd - >/dev/null
 
 echo ""
+echo "=== T9: kb-sync-poke.sh (SessionStart) is silent on stdin JSON and wired to startup|resume ==="
+SYNC_ROOT="$TMPROOT/syncroot"
+mkdir -p "$SYNC_ROOT/kb"
+printf '#!/bin/sh\nexit 0\n' > "$SYNC_ROOT/kb/mnemosyne"
+chmod +x "$SYNC_ROOT/kb/mnemosyne"
+OUT=$(printf '{"hook_event_name":"SessionStart","source":"startup"}' \
+      | MNEMOSYNE_HOME="$SYNC_ROOT" MNEMOSYNE_SYNC=off bash "$HOOKS_DIR/kb-sync-poke.sh" 2>&1)
+RC=$?
+[[ "$RC" -eq 0 && -z "$OUT" ]] && ok "T9a: silent, exit 0 on stdin JSON" || bad "T9a: rc=$RC out=$OUT"
+OUT=$(echo 'not json' | MNEMOSYNE_HOME="$SYNC_ROOT" bash "$HOOKS_DIR/kb-sync-poke.sh" 2>&1)
+RC=$?
+[[ "$RC" -eq 0 && -z "$OUT" ]] && ok "T9b: malformed stdin does not crash" || bad "T9b: rc=$RC out=$OUT"
+if jq -e '[.hooks.SessionStart[] | select(.matcher == "startup|resume") | .hooks[].command | select(endswith("/../hooks/kb-sync-poke.sh"))] | length == 1' "$PLUGIN_HOOKS" >/dev/null 2>&1; then
+  ok "T9c: hooks.json carries kb-sync-poke.sh in a startup|resume SessionStart group"
+else
+  bad "T9c: hooks.json lacks the kb-sync-poke.sh startup|resume group"
+fi
+
+echo ""
 echo "=================================="
 echo "RESULT: $PASS passed, $FAIL failed"
 echo "=================================="

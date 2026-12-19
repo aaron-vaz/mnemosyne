@@ -54,6 +54,17 @@ class RecordTests(Base):
         # Then
         self.assertEqual([TS, "1", "push", "session", "cli", "-", "-", "-", "-", "ok", "0", "0", "-", "-"], self.row())
 
+    def test_sync_event_round_trips(self):
+        # Given
+        # setup in setUp
+        # When
+        kb_events.record("sync", "run", "ok", n=2, detail="install-needed", actor="monitor", environ=self.env)
+        rows, skipped = kb_events.read_events(environ=self.env)
+        # Then
+        self.assertEqual(0, skipped)
+        self.assertEqual(1, len(rows))
+        self.assertEqual("sync", rows[0]["event"])
+
     def test_all_fields(self):
         # Given
         slugs = ["alpha-one", "beta-two:p"]

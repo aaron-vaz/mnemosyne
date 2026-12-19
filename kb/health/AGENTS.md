@@ -15,6 +15,8 @@ The package is `kb/health/`, not `kb/mnemosyne/`, because the file `kb/mnemosyne
 | `kb/health/html.py` | `render(snapshot, insights=None)`: the HTML report, nothing else |
 | `kb/health/tests/` | `test_health.py`, `test_measures.py`, `test_cli.py`, `test_html.py` |
 | `kb/test-mnemosyne.sh` | Runs the test modules once per interpreter, with a before and after check of the real monitor dir |
+| `kb/health/sync.py` | `kb/mnemosyne sync [--force] [--dry-run] [--json]`: fast-forwards the clone and the private store, commits and pushes private entry files, rebuilds the index. Also the module API health reads: `SYNC_INTERVAL_S`, `sync_dir`, `load_result`, `install_needed`, `enabled`. The wrapper `kb/mnemosyne` dispatches `sync` to it before `cli.py`. Runbook: [docs/runbooks.md#keep-the-kb-in-sync-across-machines](../../docs/runbooks.md#keep-the-kb-in-sync-across-machines) |
+| `adapters/claude/hooks/kb-sync-poke.sh` | SessionStart hook (`startup\|resume`): starts `kb/mnemosyne sync` detached, prints nothing. Test: `adapters/claude/tests/kb-sync-poke-mechanical.sh` |
 | `adapters/claude/hooks/mnemosyne-poke.sh` | SessionStart hook: prints `status --line`, starts `snapshot --if-stale` detached. Test: `adapters/claude/tests/mnemosyne-poke-mechanical.sh` |
 
 ## Traps
@@ -29,7 +31,14 @@ The package is `kb/health/`, not `kb/mnemosyne/`, because the file `kb/mnemosyne
 
 - The Claude Code mod `mnemosyne-health` (`adapters/claude/mods/health/hooks/data.ts`) also reads `health.json` and `insights.json`. It treats them as untrusted (size caps 64 KiB and 256 KiB, version 1, fixed level set) and tolerates missing keys. A schema change to either file updates `data.ts` and its tests in the same commit, and a version bump needs the mod updated.
 
+## Sync state
+
+- Dir: `${XDG_STATE_HOME:-$HOME/.local/state}/mnemosyne/sync/` (mode 700): `sync.lock`, `last-run`, `last-result.json` (600, atomic, codes and counts only), `install-needed` (marker; only `install.sh` removes it), `semantic.lock`. It is not the monitor dir. Format and codes: the runbook.
+- The Backups card reads `last-result.json` through `sync.load_result`. Reasons, before the backup reasons: `sync-install-needed` (warn), `sync-diverged` (warn), `sync-failing` (warn at `SYNC_FAIL_WARN` = 3 consecutive failures), `sync-never` (neutral: sync off or never ran). Figures: `sync_age_s` (omitted when never run), `repo_behind`, `repo_ahead`, `private_behind`, `private_ahead`, `sync_failures`. The card never fetches.
+- Sync writes one `sync` / `run` event (actor `monitor`) per real run, and no event for a throttled, busy, off or dry run.
+
 ## Invariants
+
 
 - No socket and no network call anywhere: the monitor must work offline and cannot leak.
 - The snapshot (`health.json`) holds counts, levels, timestamps, fixed reason codes and their fixed sentences only: it is read by the hook and the report, so no slug, query, path, project name or exception text may enter it.
@@ -55,6 +64,6 @@ The package is `kb/health/`, not `kb/mnemosyne/`, because the file `kb/mnemosyne
 
 ## Tests
 
-`bash kb/test-mnemosyne.sh` runs the unit tests once for `python3` and once for `/usr/bin/python3` when it differs. The hook has its own mechanical test: `bash adapters/claude/tests/mnemosyne-poke-mechanical.sh`.
+`bash kb/test-mnemosyne.sh` runs the unit tests once for `python3` and once for `/usr/bin/python3` when it differs. The sync tests run in the same script. The hooks have their own mechanical tests, fully isolated: `bash adapters/claude/tests/mnemosyne-poke-mechanical.sh` and `bash adapters/claude/tests/kb-sync-poke-mechanical.sh`. Never run the sync or its hook against a real clone in a test: use a temp `HOME`, `KB_HEALTH_ROOT`, `KB_PRIVATE_DIR` and `file://` bare remotes, and set `MNEMOSYNE_SYNC=off` in any suite that could start the hook.
 
 Tests never touch the real state dir: they set `HOME`, `XDG_STATE_HOME` and `KB_EVENTS_LOG` to a temp dir, and the script checks that the real monitor dir is unchanged. Tools are replaced by fakes through `KB_HEALTH_KB_LEARN` (the `kb-learn` wrapper), `KB_HEALTH_AUDIT` (`audit-kb.sh`), `KB_HEALTH_SESSION_HOOK` (the session hook for the selftest) and `KB_HEALTH_ROOT` (a fake clone with its own `hooks.json` and scripts). `git`, `open` and `xdg-open` are fakes first on `PATH`. The launchd and systemd branches are covered by fake `kb-learn schedule status` output; health.py never calls `launchctl` or `systemctl` itself.

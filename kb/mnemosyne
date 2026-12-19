@@ -9,5 +9,10 @@ while [[ -L "$source_path" ]]; do
 done
 here="$(cd -P "$(dirname "$source_path")" && pwd)"
 
+if [[ "${1:-}" == sync ]]; then
+  shift
+  exec "${KB_HEALTH_PYTHON:-python3}" -I -B "$here/health/sync.py" "$@"
+fi
+
 # -B: the SessionStart hook runs this, and it may not write bytecode into the clone.
 exec "${KB_HEALTH_PYTHON:-python3}" -I -B "$here/health/cli.py" "$@"

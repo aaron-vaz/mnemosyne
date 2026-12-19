@@ -11,7 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))))
 import kb_events  # noqa: E402
-from health import health  # noqa: E402
+from health import health, sync  # noqa: E402
 
 SECRET_SLUG = "zz-fixture-slug"
 SECRET_QUERY = "zz-fixture-query"
@@ -496,6 +496,25 @@ class ScheduleCard(Base):
 
 
 class BackupsCard(Base):
+    def setUp(self):
+        super().setUp()
+        self.result()
+
+    def result(self, **overrides):
+        data = {"version": 1, "started": iso(-120), "finished": iso(-100), "status": "ok", "codes": [],
+                "consecutive_failures": 0,
+                "repos": {"repo": {"ahead": 0, "behind": 0, "code": "ok"}, "private": {"ahead": 0, "behind": 0, "code": "absent"}}}
+        data.update(overrides)
+        directory = sync.sync_dir(self.env)
+        os.makedirs(directory, exist_ok=True)
+        with open(os.path.join(directory, "last-result.json"), "w") as handle:
+            json.dump(data, handle)
+
+    def marker(self):
+        directory = sync.sync_dir(self.env)
+        os.makedirs(directory, exist_ok=True)
+        open(os.path.join(directory, "install-needed"), "w").close()
+
     def repo(self):
         os.makedirs(os.path.join(self.root, ".git"))
 
@@ -577,6 +596,92 @@ class BackupsCard(Base):
         open(path, "w").close()
         os.utime(path, (NOW - 9 * 86400,) * 2)
         self.assertEqual(("warn", ["backup-uncommitted"]), self.card("card_backups")[:2])
+
+    def test_sync_never_ran_is_neutral_and_omits_age(self):
+        # Given
+        os.remove(os.path.join(sync.sync_dir(self.env), "last-result.json"))
+        self.repo()
+        self.say("git-revlist.txt", "0\n")
+        # When
+        level, reasons, figures = self.card("card_backups")
+        # Then
+        self.assertEqual(("ok", ["sync-never"]), (level, reasons))
+        self.assertNotIn("sync_age_s", figures)
+
+    def test_sync_off_is_neutral_even_with_a_result(self):
+        # Given
+        self.env["MNEMOSYNE_SYNC"] = "off"
+        # When
+        level, reasons, _ = self.card("card_backups")
+        # Then
+        self.assertEqual(("neutral", ["sync-never", "backup-not-tracked"]), (level, reasons))
+
+    def test_sync_never_alone_does_not_raise_an_ok_card(self):
+        # Given
+        os.remove(os.path.join(sync.sync_dir(self.env), "last-result.json"))
+        # When
+        level, reasons, _ = self.card("card_backups")
+        # Then
+        self.assertEqual(("neutral", ["sync-never", "backup-not-tracked"]), (level, reasons))
+
+    def test_install_needed_warns_without_a_result(self):
+        # Given
+        os.remove(os.path.join(sync.sync_dir(self.env), "last-result.json"))
+        self.marker()
+        self.repo()
+        self.say("git-revlist.txt", "0\n")
+        # When
+        level, reasons, _ = self.card("card_backups")
+        # Then
+        self.assertEqual(("warn", ["sync-install-needed", "sync-never"]), (level, reasons))
+
+    def test_diverged_warns(self):
+        # Given
+        self.result(status="skipped", codes=["diverged"])
+        # When
+        level, reasons, _ = self.card("card_backups")
+        # Then
+        self.assertEqual(("warn", ["sync-diverged", "backup-not-tracked"]), (level, reasons))
+
+    def test_failing_warns_at_three_not_two(self):
+        # Given
+        self.result(status="error", consecutive_failures=2)
+        # When
+        two = self.card("card_backups")
+        self.result(status="error", consecutive_failures=3)
+        three = self.card("card_backups")
+        # Then
+        self.assertEqual(("neutral", ["backup-not-tracked"]), two[:2])
+        self.assertEqual(("warn", ["sync-failing", "backup-not-tracked"]), three[:2])
+
+    def test_sync_reasons_come_before_backup_reasons(self):
+        # Given
+        self.marker()
+        self.repo()
+        self.say("git-revlist.txt", "2\n")
+        self.say("git-log.txt", "%d\n" % (NOW - 5 * 86400))
+        # When
+        level, reasons, _ = self.card("card_backups")
+        # Then
+        self.assertEqual(("warn", ["sync-install-needed", "backup-unpushed"]), (level, reasons))
+
+    def test_sync_figures(self):
+        # Given
+        self.result(consecutive_failures=1, repos={"repo": {"ahead": 2, "behind": 3}, "private": {"ahead": "x", "behind": 5}})
+        # When
+        figures = self.card("card_backups", now=NOW)[2]
+        # Then
+        self.assertAlmostEqual(100, figures["sync_age_s"], delta=2)
+        self.assertEqual((3, 2, 5, 1), (figures["repo_behind"], figures["repo_ahead"], figures["private_behind"], figures["sync_failures"]))
+        self.assertNotIn("private_ahead", figures)
+
+    def test_unparseable_finished_omits_age(self):
+        # Given
+        self.result(finished="yesterday")
+        # When
+        figures = self.card("card_backups")[2]
+        # Then
+        self.assertNotIn("sync_age_s", figures)
 
 
 class Snapshot(Base):
@@ -767,6 +872,14 @@ class Text(Base):
         self.assertLessEqual(len(line), 200)
         self.assertNotIn("\x1b", line)
         self.assertNotIn("\n", line)
+
+    def test_line_shows_a_first_sync_reason(self):
+        # Given
+        card = self.card("backups", "warn", ["sync-install-needed", "backup-unpushed"])
+        # When
+        line = health.format_line(self.snap([card]))
+        # Then
+        self.assertIn("run up to apply the update", line)
 
     def test_unknown_code_shows_code(self):
         self.assertIn("brand-new-code", health.format_line(self.snap([self.card("hooks", "bad", ["brand-new-code"])])))

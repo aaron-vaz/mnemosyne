@@ -22,7 +22,7 @@ if _HERE not in sys.path:
 import paths  # noqa: E402
 
 FIELDS = ("ts", "v", "event", "kind", "actor", "harness", "session", "agent", "project", "status", "ms", "n", "slugs", "detail")
-EVENTS = ("push", "guard", "search", "open", "hook")
+EVENTS = ("push", "guard", "search", "open", "hook", "sync")
 ACTORS = ("agent", "cli", "hook", "reviewer", "monitor")
 STATUSES = ("ok", "empty", "late", "partial", "timeout", "error", "skipped")
 USAGE_ACTORS = ("agent", "cli")
