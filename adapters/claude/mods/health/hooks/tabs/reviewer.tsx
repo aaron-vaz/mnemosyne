@@ -1,10 +1,10 @@
 // The Reviewer tab: three tiles, a timeline of the last runs and a striped table.
 import type { ReviewerRun, Snapshot } from '../data'
-import { LEVEL_COLOR, age, cut, line, missing, NOT_YET } from '../ui'
+import { LEVEL_COLOR, age, cut, gauge, line, missing, NOT_YET } from '../ui'
 import type { Ui } from '../ui'
 
 const TIMELINE_RUNS = 20
-const TOKEN_LIFE_DAYS = 365
+const TOKEN_LIFE_DAYS = 30
 const STAMP = /^[0-9]{4}-([0-9]{2}-[0-9]{2})T([0-9]{2}:[0-9]{2})/
 
 const FAILED_RESULTS = ['failed', 'auth-failed', 'interrupted']
@@ -73,16 +73,6 @@ function tile(ui: Ui, key: string, color: string | undefined, big: string, label
   )
 }
 
-function gauge(ui: Ui, percentLeft: number, color: string | undefined) {
-  const { Box } = ui
-
-  return (
-    <Box key="gauge" backgroundColor="inactive" height={1}>
-      <Box width={`${percentLeft}%`} height={1} backgroundColor={color ?? 'success'} />
-    </Box>
-  )
-}
-
 function tiles(ui: Ui, snap: Snapshot, runs: readonly ReviewerRun[], waiting: number | null | undefined) {
   const { Box } = ui
   const last = runs[0]
@@ -105,7 +95,7 @@ function tiles(ui: Ui, snap: Snapshot, runs: readonly ReviewerRun[], waiting: nu
         token.color,
         token.days === null ? 'n/a' : `${token.days} d`,
         'token left',
-        token.days === null ? undefined : gauge(ui, gaugePercent(token.days), token.color),
+        token.days === null ? undefined : gauge(ui, gaugePercent(token.days), token.color ?? 'success', 'gauge'),
       )}
       {typeof waiting === 'number'
         ? tile(ui, 'tile-waiting', undefined, String(waiting), 'proposals waiting')
@@ -115,7 +105,7 @@ function tiles(ui: Ui, snap: Snapshot, runs: readonly ReviewerRun[], waiting: nu
 }
 
 function timeline(ui: Ui, runs: readonly ReviewerRun[]) {
-  const { Box } = ui
+  const { Box, Text } = ui
   const shown = runs.slice(0, TIMELINE_RUNS).reverse()
 
   return (
@@ -126,9 +116,15 @@ function timeline(ui: Ui, runs: readonly ReviewerRun[]) {
         {line(ui, 'oldest → newest', { dimColor: true })}
       </Box>
       <Box>
-        {shown.map((run, index) => (
-          <Box key={`block-${index}`} flexGrow={1} height={1} marginRight={1} backgroundColor={runColor(run) ?? 'inactive'} />
-        ))}
+        {shown.map((run, index) =>
+          ui.Svg ? (
+            <Box key={`block-${index}`} flexGrow={1} height={1} marginRight={1} backgroundColor={runColor(run) ?? 'inactive'} />
+          ) : (
+            <Text key={`block-${index}`} color={runColor(run)} dimColor={runColor(run) === undefined} mono>
+              {'██ '}
+            </Text>
+          ),
+        )}
       </Box>
     </Box>
   )

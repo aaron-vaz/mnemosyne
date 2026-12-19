@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 
@@ -21,10 +22,11 @@ QUEUE_MAX_BYTES = 512 * 1024
 
 
 def _load_queue(environ):
-    """Read review-queue.json from the monitor dir, stat first, capped. Any failure gives None."""
+    """Read review-queue.json from the monitor dir, regular files only, capped. Any failure gives None."""
     try:
         path = os.path.join(health.monitor_dir(environ), QUEUE_NAME)
-        if os.stat(path).st_size > QUEUE_MAX_BYTES:
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > QUEUE_MAX_BYTES:
             return None
         with open(path, "rb") as handle:
             data = handle.read(QUEUE_MAX_BYTES + 1)

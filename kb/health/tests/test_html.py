@@ -419,6 +419,101 @@ class IconTests(unittest.TestCase):
                     self.assertIn("Mnemosyne", text)
 
 
+class ReportFixesTests(unittest.TestCase):
+    def test_sync_reason_codes_have_a_fix(self):
+        # Given
+        codes = {"sync-install-needed": "up", "sync-diverged": "kb/mnemosyne sync --dry-run", "sync-failing": "kb/mnemosyne sync --force --json",
+                 "sync-never": "kb/mnemosyne sync --force", "sync-stuck": "kb/mnemosyne sync --dry-run", "in-progress": "kb/mnemosyne sync --dry-run"}
+        # When
+        found = {code: html.FIX.get(code) for code in codes}
+        # Then
+        self.assertEqual(codes, found)
+
+    def test_last_run_tile_is_the_newest_run(self):
+        # Given
+        snap = full_snapshot()
+        snap["reviewer_runs"] = [{"started": "2026-12-19T10:00:00Z", "status": "failed"}, {"started": "2026-12-01T10:00:00Z", "status": "ok"}]
+        # When
+        text = html.render(snap)
+        # Then
+        self.assertIn('<div class="k">Last run</div><div class="v">2026-12-19T10:00:00Z</div><div class="muted">failed</div>', text)
+        self.assertIn("Last 20 runs (newest first)", text)
+
+    def test_huge_numbers_never_raise(self):
+        # Given
+        snap = full_snapshot()
+        snap["usage"].update({"search_hits": 1e308, "search_empty": 1e308, "opens": 5})
+        snap["usage30"]["push_usefulness"]["ratio"] = 1e308
+        snap["usage30"]["pushes_per_day"] = [1e308, 10 ** 400, 1]
+        snap["kb"]["active"] = 10 ** 400
+        snap["kb"]["total"] = 10 ** 400
+        snap["kb"]["by_type"] = {"a": 10 ** 400, "b": 1e308, "c": 1}
+        # When
+        text = html.render(snap, full_insights())
+        # Then
+        self.assertIn("<html", text)
+        self.assertEqual([], [w for w in re.findall(r"width:(-?\d+)%", text) if not 0 <= int(w) <= 100])
+
+    def test_negative_counts_give_a_zero_width(self):
+        # Given
+        snap = full_snapshot()
+        snap["kb"]["by_type"] = {"a": -5, "b": 10}
+        # When
+        text = html.render(snap)
+        # Then
+        self.assertEqual([], [w for w in re.findall(r"width:(-?\d+)%", text) if not 0 <= int(w) <= 100])
+        self.assertIn('<th>a</th><td>0</td><td><span class="hbar" style="width:0%">', text)
+
+    def test_bidi_zero_width_and_tag_characters_are_stripped(self):
+        # Given
+        title = "a\u202eb\u200bc\u2060d\u061ce\u180ef\U000e0041g"
+        # When
+        text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [queue_item(title=title)]})
+        # Then
+        self.assertIn("abcdefg", text)
+        self.assertEqual("abcdefg", html.esc(title))
+
+    def test_a_header_lookalike_inside_a_hunk_is_not_a_header(self):
+        # Given
+        diff = ["--- a/x.md", "+++ b/x.md", "@@ -1 +1 @@", "----", "+++ evil", " same"]
+        # When
+        text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [queue_item(change={"fields": [], "diff": diff})]})
+        # Then
+        self.assertIn('<span class="hdr">--- a/x.md</span>\n<span class="hdr">+++ b/x.md</span>\n<span class="hdr">@@ -1 +1 @@</span>\n'
+                      '<span class="del">----</span>\n<span class="add">+++ evil</span>\n same', text)
+
+    def test_field_before_and_after_keep_their_lines(self):
+        # Given
+        field = {"name": "description", "before": "l1\nl2\x07", "after": "<b>x</b>\ny"}
+        # When
+        text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [queue_item(change={"fields": [field], "diff": []})]})
+        # Then
+        self.assertIn('<pre class="diff">l1\nl2 </pre>', text)
+        self.assertIn('<pre class="diff">&lt;b&gt;x&lt;/b&gt;\ny</pre>', text)
+
+    def test_the_queue_version_must_be_the_integer_one(self):
+        for version in (True, 1.0, "1"):
+            with self.subTest(version=version):
+                # Given
+                queue = {"version": version, "items": [queue_item()]}
+                # When
+                text = html.render(test_cli.snapshot("ok"), None, queue)
+                # Then
+                self.assertIn("Proposals: not available yet", text)
+
+    def test_an_img_tag_in_the_icon_is_refused(self):
+        # Given
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "icon.svg")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write('<svg xmlns="%s"><img/><circle r="1"/></svg>' % NAMESPACE)
+            # When
+            with mock.patch.object(html, "ICON_PATH", path), mock.patch.object(html, "_icon_cache", []):
+                link, inline = html.icon_link(), html.icon_inline()
+        # Then
+        self.assertEqual(("", ""), (link, inline))
+
+
 class IconGuardAndFixTests(unittest.TestCase):
     def test_unsafe_svg_variants_give_no_icon(self):
         # Given

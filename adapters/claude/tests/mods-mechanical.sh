@@ -33,7 +33,7 @@ md=$(grep -rnE '<Markdown|import[^;]*\bMarkdown\b' "$MODS_DIR/health" --include=
 [[ -z "$md" ]] && ok "health: no Markdown element" || bad "health: Markdown element used: $md"
 proc=$(grep -rnE '\$\.(process|http)\b' "$MODS_DIR" --include='*.ts' --include='*.tsx' 2>/dev/null || true)
 [[ -z "$proc" ]] && ok "mods: no \$.process or \$.http" || bad "mods: \$.process or \$.http used: $proc"
-# The only file a mod writes is the marks file: every write passes marksPath(...), and no other fs change or prompt call exists.
+# The only file a mod writes is the marks file (register.test.tsx is the real guard; these pins catch the common spellings): every write passes marksPath(...), and no other fs change or prompt call exists.
 writes=$(grep -rnE '\$\.fs\.write\(' "$MODS_DIR" --include='*.ts' --include='*.tsx' 2>/dev/null | grep -vE '\.test\.tsx?:' || true)
 stray_writes=$(printf '%s\n' "$writes" | grep -vE '^$|\$\.fs\.write\(marksPath\(' || true)
 [[ -n "$writes" && -z "$stray_writes" ]] && ok "health: the only \$.fs.write passes marksPath(...)" || bad "health: a \$.fs.write does not pass marksPath(...) (or none found): $stray_writes"
@@ -87,6 +87,32 @@ sys.exit(1 if errors else 0)
   ok "health: REASON_FIX equals kb/health/html.py FIX"
 else
   bad "health: REASON_FIX differs from kb/health/html.py FIX: $diffs"
+fi
+
+# REASON_FIX must name exactly the reason codes health.REASON_TEXT can emit: a code without a fix shows the default command.
+if diffs=$(python3 -I -c '
+import ast, re, sys
+tree = ast.parse(open(sys.argv[1]).read())
+codes = set()
+for node in tree.body:
+    if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "REASON_TEXT" for t in node.targets):
+        codes = set(ast.literal_eval(node.value))
+src = open(sys.argv[2]).read()
+block = re.search(r"export const REASON_FIX[^=]*=\s*\{(.*?)\n\}", src, re.S)
+ts = set(re.findall(r"^\s*\x27([a-z0-9-]+)\x27:", block.group(1) if block else "", re.M))
+errors = []
+if not codes or not ts:
+    errors.append("a table is empty (python %d, ts %d)" % (len(codes), len(ts)))
+for k in sorted(codes - ts):
+    errors.append("%s: in health.REASON_TEXT, not in REASON_FIX" % k)
+for k in sorted(ts - codes):
+    errors.append("%s: in REASON_FIX, not in health.REASON_TEXT" % k)
+print("\n".join(errors))
+sys.exit(1 if errors else 0)
+' "$MODS_DIR/../../../kb/health/health.py" "$MODS_DIR/health/hooks/tabs/health.tsx" 2>&1); then
+  ok "health: REASON_FIX keys equal health.REASON_TEXT keys"
+else
+  bad "health: REASON_FIX keys differ from health.REASON_TEXT: $diffs"
 fi
 
 # The pane's enums and caps in data.ts must match what kb/learn/review_queue.py exports.

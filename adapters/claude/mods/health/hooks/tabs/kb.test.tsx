@@ -45,7 +45,6 @@ const snap = (kb: object = KB): Snapshot => {
   return parsed
 }
 
-// parseKb does not carry the log coverage yet, so the fixture sets it directly.
 const withCoverage = (data: Snapshot, days: number): Snapshot => ({ ...data, kb: { ...(data.kb as object), log_coverage_days: days } as never })
 
 const insights = () => {
@@ -75,6 +74,26 @@ async function draw($: { ui: { mount: (m: object) => Promise<unknown> } }, on: (
 }
 
 const texts = async (mounted: Finder) => (await mounted.findAll({ type: 'Text' })).map(item => item.text)
+
+test('the public and private store tiles draw when the snapshot carries them and stay out when it does not', async ($, on) => {
+  // Given
+  const mounted = await draw($, on, ui => kbTab(ui, snap({ ...KB, public: 14, private: 6 }), null, OPTS))
+
+  // When
+  const withStores = await texts(mounted)
+  await mounted.unmount()
+  const bare = await draw($, on, ui => kbTab(ui, snap(), null, OPTS))
+  const without = await texts(bare)
+
+  // Then
+  expect(withStores).toContain('public in this repo')
+  expect(withStores).toContain('14')
+  expect(withStores).toContain('private kb/private')
+  expect(withStores).toContain('6')
+  expect(without).not.toContain('public in this repo')
+  expect(without).not.toContain('private kb/private')
+  await bare.unmount()
+})
 
 test('store tiles show the entry total, the active share and the undated count', async ($, on) => {
   // Given

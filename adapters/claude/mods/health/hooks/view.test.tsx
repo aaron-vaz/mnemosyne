@@ -155,6 +155,34 @@ test('a code without a sentence shows the code', async ($, on) => {
   await mounted.unmount()
 })
 
+test('a reason code that names an inherited property shows the code, not the property', async ($, on) => {
+  // Given
+  const inherited = snap('bad', { cards: [card('recording', 'Recording', 'bad', ['constructor', 'toString'])], reason_text: {} })
+  on('ui.render', drawer(ui => aboveRow(ui, inherited, 200, () => {})) as never)
+
+  // When
+  const mounted = await $.ui.mount({ ...ROW })
+
+  // Then
+  expect(await texts(mounted as never)).toContain('Recording: constructor')
+  await mounted.unmount()
+})
+
+test('the Health tab shows an inherited-property code as the code', async ($, on) => {
+  // Given
+  const inherited = snap('bad', { cards: [card('recording', 'Recording', 'bad', ['constructor'])], reason_text: {} })
+  on('ui.render', drawer(ui => pane(ui, inherited, null, 'health', () => {}, NOW, OPTS)) as never)
+
+  // When
+  const mounted = (await $.ui.mount({ ...PANE })) as never as Finder
+  const text = await texts(mounted as never)
+
+  // Then
+  expect(text).toContain('constructor.')
+  expect(text).not.toContain('native code')
+  await mounted.unmount()
+})
+
 test('tab labels carry no digits, the hotkeys are 1 to 5 and the selected tab is underlined', async ($, on) => {
   // Given
   const draw = stage($, on)
@@ -341,7 +369,7 @@ function proposals(queue: Queue | null, extra: Partial<ProposalsOptions> = {}): 
     onSelect: id => taps.selects.push(id),
     onFilter: next => taps.filters.push(next),
     onMark: (found: QueueItem, decision) => taps.marks.push([found.id, decision]),
-    onCopy: found => taps.copies.push(copyCommand(found.id)),
+    onCopy: (found, decision) => taps.copies.push(copyCommand(found.id, decision)),
     ...extra,
   }
 
@@ -445,12 +473,16 @@ test('a private item offers Approve, Reject and Copy, and Approve marks it', asy
   const keys = Object.keys(handlers(tree)).filter(key => !key.startsWith('tab-') && !key.startsWith('row-') && !key.startsWith('filter-'))
   handlers(tree).approve?.()
   handlers(tree).reject?.()
-  handlers(tree).copy?.()
+  handlers(tree)['copy-accept']?.()
+  handlers(tree)['copy-reject']?.()
 
   // Then
-  expect(keys).toEqual(['copy', 'reject', 'approve'])
+  expect(keys).toEqual(['copy-accept', 'copy-reject', 'reject', 'approve'])
   expect(taps.marks).toEqual([['b724e008-1', 'accept'], ['b724e008-1', 'reject']])
-  expect(taps.copies).toEqual(['~/.config/mnemosyne/home/kb/kb-learn review accept -- b724e008-1'])
+  expect(taps.copies).toEqual([
+    '~/.config/mnemosyne/home/kb/kb-learn review accept -- b724e008-1',
+    '~/.config/mnemosyne/home/kb/kb-learn review reject -- b724e008-1',
+  ])
   await (mounted as never as { unmount: () => Promise<void> }).unmount()
 })
 
@@ -470,7 +502,7 @@ test('a public item and a leak-flagged item offer Copy only and say why', async 
     const keys = Object.keys(handlers(tree)).filter(key => !key.startsWith('tab-') && !key.startsWith('row-') && !key.startsWith('filter-'))
 
     // Then
-    expect(keys).toEqual(['copy'])
+    expect(keys).toEqual(['copy-accept', 'copy-reject'])
     expect(text).toContain(one.warning)
     await (mounted as never as { unmount: () => Promise<void> }).unmount()
   }
@@ -493,7 +525,7 @@ test('a marked row shows its state and Undo mark removes the mark', async ($, on
   // Then
   expect(first.text).toContain('approved, applies at the next run')
   expect(first.text).toContain('approved')
-  expect(keys).toEqual(['copy', 'undo'])
+  expect(keys).toEqual(['copy-accept', 'copy-reject', 'undo'])
   expect(waiting.taps.marks).toEqual([['b724e008-1', null]])
   expect(second.text).toContain('rejected: applying…')
   await (second.mounted as never as { unmount: () => Promise<void> }).unmount()
@@ -589,8 +621,8 @@ test('the status strip has one segment for each card and the Proposals tab carri
   on('ui.render', drawer(ui => pane(ui, snap('warn'), null, 'health', () => {}, NOW, { ...OPTS, proposals: opts })) as never)
 
   // When
-  const mounted = (await $.ui.mount({ ...PANE })) as never as Finder
-  const segments = (await mounted.findAll({ type: 'Box' })).filter(item => item.key?.startsWith('seg-'))
+  const mounted = (await $.ui.mount({ ...PANE, surface: 'desktop' })) as never as Finder
+  const segments = (await mounted.findAll({ type: 'Box' })).filter(item => item.props.height === 1)
   const colors = segments.map(item => item.props.backgroundColor)
   const proposalsTab = await mounted.findAll({ type: 'Text', text: /^ 4$/ })
 
@@ -598,6 +630,26 @@ test('the status strip has one segment for each card and the Proposals tab carri
   expect(segments.map(item => item.key)).toEqual(['seg-hooks', 'seg-recording', 'seg-kb-store'])
   expect(colors).toEqual(['warning', 'error', 'success'])
   expect(proposalsTab).toHaveLength(1)
+  await mounted.unmount()
+})
+
+test('on the terminal the status strip draws one coloured block run for each card, with no background box', async ($, on) => {
+  // Given
+  on('ui.render', drawer(ui => pane({ Box: ui.Box, Text: ui.Text, Button: ui.Button }, snap('warn'), null, 'health', () => {}, NOW, OPTS)) as never)
+
+  // When
+  const mounted = (await $.ui.mount({ ...PANE })) as never as Finder
+  const all = await mounted.findAll({ type: 'Text' })
+  const segments = all.filter(item => item.text === '███ ')
+  const boxes = (await mounted.findAll({ type: 'Box' })).filter(item => item.props.height === 1)
+
+  // Then
+  expect(segments.map(item => item.props.color)).toEqual([
+    'warning',
+    'error',
+    'success',
+  ])
+  expect(boxes).toEqual([])
   await mounted.unmount()
 })
 

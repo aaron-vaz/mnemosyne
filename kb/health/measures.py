@@ -225,7 +225,9 @@ def _kb(entries, rows, now):
         seen = kb_events.surfaced_slugs(items, now, days)
         figures[days] = sum(1 for entry in active if (entry["slug"], entry["private"]) not in seen)
     return {
-        "available": True, "total": len(entries), "active": len(active), "by_type": by_type,
+        "available": True, "total": len(entries), "active": len(active),
+        "public": sum(1 for entry in entries if not entry["private"]), "private": sum(1 for entry in entries if entry["private"]),
+        "by_type": by_type,
         "added_per_week": weeks, "added_unknown_date": unknown,
         "never_surfaced_30d": figures[30], "never_surfaced_90d": figures[90],
         "log_coverage_days": kb_events.coverage_days(rows, now),

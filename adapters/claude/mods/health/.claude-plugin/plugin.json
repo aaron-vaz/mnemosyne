@@ -1,7 +1,7 @@
 {
   "name": "mnemosyne-health",
   "version": "0.1.0",
-  "description": "mnemosyne's health in Claude Code: a row above the prompt when a card warns, and a /mnemosyne pane with health, usage, knowledge base and reviewer tabs",
+  "description": "mnemosyne's health in Claude Code: a row above the prompt when a card warns, and a /mnemosyne pane with five tabs (health, proposals, usage, knowledge base, reviewer). The pane writes only the review marks file, and its Investigate button submits a fixed prompt when you press it",
   "author": { "name": "mnemosyne" },
   "engines": { "claude-code": ">=2.1.326" }
 }

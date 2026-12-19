@@ -422,6 +422,48 @@ test('a marks file that fails to parse is not overwritten and the error line say
   await ui.unmount()
 })
 
+test('selecting another item or changing the filter clears the mark error', async ($, on) => {
+  // Given
+  const items = [queueItem(), queueItem({ id: 'b724e008-2', title: 'Second rule' })]
+  const files: Files = { [HEALTH]: file(snapshot('warn')), [QUEUE]: queueFile(items), [MARKS]: file('{not json') }
+  const ui = await openPane($, on, files, [])
+  await ui.press({ key: 'tab-proposals' })
+  await ui.press({ key: 'approve' })
+  const shown = await ui.find({ type: 'Text', text: /marks file unreadable/ })
+
+  // When
+  await ui.press({ key: 'row-b724e008-2' })
+  const afterSelect = await ui.find({ type: 'Text', text: /marks file unreadable/ })
+  await ui.press({ key: 'approve' })
+  const again = await ui.find({ type: 'Text', text: /marks file unreadable/ })
+  await ui.press({ key: 'filter-session' })
+  const afterFilter = await ui.find({ type: 'Text', text: /marks file unreadable/ })
+
+  // Then
+  expect(shown).toBeDefined()
+  expect(afterSelect).toBeUndefined()
+  expect(again).toBeDefined()
+  expect(afterFilter).toBeUndefined()
+  await ui.unmount()
+})
+
+test('Undo with no marks file writes nothing', async ($, on) => {
+  // Given
+  const mark = { id: 'b724e008-1', decision: 'accept', hash: HASH, marked_at: '2026-01-02T03:04:05Z' }
+  const files: Files = { [HEALTH]: file(snapshot('warn')), [QUEUE]: queueFile(), [MARKS]: file({ version: 1, marks: [mark] }) }
+  const writes: Writes = []
+  const ui = await openPane($, on, files, writes)
+  await ui.press({ key: 'tab-proposals' })
+  delete files[MARKS]
+
+  // When
+  await ui.press({ key: 'undo' })
+
+  // Then
+  expect(writes).toEqual([])
+  await ui.unmount()
+})
+
 test('a full marks file refuses a new mark instead of dropping the oldest', async ($, on) => {
   // Given
   const full = Array.from({ length: 100 }, (_, index) => ({
@@ -463,7 +505,7 @@ test('Undo mark rewrites the file without the mark and every write is the marks 
   await ui.unmount()
 })
 
-test('Copy command puts the validated command on the clipboard', async ($, on) => {
+test('both Copy buttons put the validated command on the clipboard', async ($, on) => {
   // Given
   const files: Files = { [HEALTH]: file(snapshot('warn')), [QUEUE]: queueFile([queueItem({ store: 'public' })]) }
   const copies: any[] = []
@@ -476,10 +518,14 @@ test('Copy command puts the validated command on the clipboard', async ($, on) =
   await ui.press({ key: 'tab-proposals' })
 
   // When
-  await ui.press({ key: 'copy' })
+  await ui.press({ key: 'copy-accept' })
+  await ui.press({ key: 'copy-reject' })
 
   // Then
-  expect(copies).toEqual(['~/.config/mnemosyne/home/kb/kb-learn review accept -- b724e008-1'])
+  expect(copies).toEqual([
+    '~/.config/mnemosyne/home/kb/kb-learn review accept -- b724e008-1',
+    '~/.config/mnemosyne/home/kb/kb-learn review reject -- b724e008-1',
+  ])
   expect(await ui.find({ type: 'Button', key: 'approve' })).toBeUndefined()
   await ui.unmount()
 })

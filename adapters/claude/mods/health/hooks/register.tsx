@@ -128,6 +128,7 @@ async function writeMark($: any, stamps: Stamps, item: QueueItem, decision: Deci
       if (mark !== null && current.length >= MAX_MARKS && !current.some(other => other.id === item.id)) {
         return `Could not save the mark: ${MAX_MARKS} marks already. Run kb-learn review apply-marks.`
       }
+      if (mark === null && !stat) return ''
       const body = buildMarks(withMark(current, item.id, mark))
       const result = await $.fs.write(marksPath(dir), body, { ifVersion: stat ? stat.version : 0 })
       if (!result.isSet) continue
@@ -208,13 +209,19 @@ export const register: Register = on => {
         selected,
         filter,
         error,
-        onSelect: id => void update($, queueSelRef, () => id),
-        onFilter: next => void update($, queueFilterRef, () => next),
+        onSelect: id => {
+          void $.state.set(markErrorRef, '')
+          void update($, queueSelRef, () => id)
+        },
+        onFilter: next => {
+          void $.state.set(markErrorRef, '')
+          void update($, queueFilterRef, () => next)
+        },
         onMark: (item, decision) =>
           void writeMark($, stamps, item, decision).then(message => $.state.set(markErrorRef, message)),
-        onCopy: (item, press) => {
+        onCopy: (item, decision, press) => {
           if (!isId(item.id)) return
-          void $.ui.copy({ text: copyCommand(item.id), surface: press?.surface })
+          void $.ui.copy({ text: copyCommand(item.id, decision), surface: press?.surface })
         },
       },
     })

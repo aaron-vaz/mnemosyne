@@ -223,6 +223,16 @@ class KbTest(Base):
         self.assertEqual(6, kb["active"])
         self.assertEqual({"feedback": 3, "project": 3, "reference": 1}, kb["by_type"])
 
+    def test_counts_public_and_private_entries(self):
+        # Given
+        # index written in setUp
+        # When
+        kb = self.measures()["kb"]
+
+        # Then
+        self.assertEqual(5, kb["public"])
+        self.assertEqual(2, kb["private"])
+
     def test_added_per_week_uses_the_date_column_then_the_file_name(self):
         # Given
         # index written in setUp

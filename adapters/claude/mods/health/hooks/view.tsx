@@ -9,7 +9,7 @@ import { kbTab } from './tabs/kb'
 import { proposalsTab } from './tabs/proposals'
 import { reviewerTab } from './tabs/reviewer'
 import { usageTab } from './tabs/usage'
-import { LEVEL_COLOR, REFRESH_HINT, TABS, age, badge, cut } from './ui'
+import { LEVEL_COLOR, REFRESH_HINT, TABS, age, badge, cut, reasonText } from './ui'
 import type { PaneOptions, Tab, Ui } from './ui'
 
 export { CARD_TITLES, REASON_FIX, fixFor, investigateText } from './tabs/health'
@@ -19,7 +19,7 @@ export { REFRESH_HINT, TABS, age, cut, percent, sparkline } from './ui'
 export type { PaneOptions, ProposalsOptions, QueueFilter, Tab, Ui } from './ui'
 
 function reason(snap: Snapshot, code: string): string {
-  return snap.reason_text[code] ?? code
+  return reasonText(snap, code)
 }
 
 function flagged(snap: Snapshot): Card[] {
@@ -67,7 +67,7 @@ function content(ui: Ui, snap: Snapshot, insights: Insights | null, tab: Tab, op
   if (tab === 'proposals') return proposalsTab(ui, opts.proposals)
   if (tab === 'usage') return usageTab(ui, snap, insights)
   if (tab === 'kb') return kbTab(ui, snap, insights, opts)
-  if (tab === 'reviewer') return reviewerTab(ui, snap, opts.proposals?.queue ? opts.proposals.queue.items.length : null)
+  if (tab === 'reviewer') return reviewerTab(ui, snap, opts.proposals?.queue ? opts.proposals.queue.waiting : null)
 
   return healthTab(ui, snap, opts.onInvestigate)
 }
@@ -93,13 +93,19 @@ function icon(ui: Ui) {
 
 // One segment for each card, in the snapshot's order, coloured by level.
 function strip(ui: Ui, snap: Snapshot) {
-  const { Box } = ui
+  const { Box, Text } = ui
 
   return (
     <Box>
-      {snap.cards.map(card => (
-        <Box key={`seg-${card.id}`} flexGrow={1} height={1} marginRight={1} backgroundColor={LEVEL_COLOR[card.level] ?? 'inactive'} />
-      ))}
+      {snap.cards.map(card =>
+        ui.Svg ? (
+          <Box key={`seg-${card.id}`} flexGrow={1} height={1} marginRight={1} backgroundColor={LEVEL_COLOR[card.level] ?? 'inactive'} />
+        ) : (
+          <Text key={`seg-${card.id}`} color={LEVEL_COLOR[card.level]} dimColor={LEVEL_COLOR[card.level] === undefined} mono>
+            {'███ '}
+          </Text>
+        ),
+      )}
     </Box>
   )
 }
@@ -137,7 +143,7 @@ export function pane(
   opts: PaneOptions,
 ) {
   const { Box, Text } = ui
-  const waiting = opts.proposals?.queue ? opts.proposals.queue.items.length : null
+  const waiting = opts.proposals?.queue ? opts.proposals.queue.waiting : null
 
   return (
     <Box flexDirection="column" gap="sm">

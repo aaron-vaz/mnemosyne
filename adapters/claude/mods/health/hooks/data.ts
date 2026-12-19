@@ -52,6 +52,8 @@ export type KbStats = {
   never_surfaced_30d?: number
   never_surfaced_90d?: number
   log_coverage_days?: number
+  public?: number
+  private?: number
 }
 
 export type ReviewerRun = {
@@ -108,7 +110,7 @@ const MAX_TOP = 20
 const MAX_NEVER = 500
 
 const LEVELS: readonly string[] = ['neutral', 'ok', 'warn', 'bad']
-const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g
+const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/gu
 
 type Obj = Record<string, unknown>
 
@@ -119,7 +121,10 @@ function isObj(value: unknown): value is Obj {
 export function clean(value: string, cap: number): string {
   const text = value.replace(UNSAFE, '')
 
-  return text.length > cap ? text.slice(0, cap) : text
+  if (text.length <= cap) return text
+  const end = /[\ud800-\udbff]/.test(text.charAt(cap - 1)) ? cap - 1 : cap
+
+  return text.slice(0, Math.max(0, end))
 }
 
 function str(value: unknown, cap: number): string | undefined {
@@ -244,6 +249,10 @@ function parseKb(value: unknown): KbStats | undefined {
   out.never_surfaced_90d = int(value.never_surfaced_90d)
   const coverage = int(value.log_coverage_days)
   if (coverage !== undefined && coverage >= 0) out.log_coverage_days = coverage
+  const open = int(value.public)
+  if (open !== undefined) out.public = open
+  const hidden = int(value.private)
+  if (hidden !== undefined) out.private = hidden
 
   return out
 }
@@ -476,6 +485,8 @@ export type Queue = {
   coverage_days: number | null
   upkeep_ready_on: string | null
   marks_watcher: boolean
+  waiting: number
+  invalid: number
   items: QueueItem[]
 }
 
@@ -598,6 +609,8 @@ export function parseQueue(text: string): Queue | null {
     coverage_days: intOrNull(data.coverage_days) ?? null,
     upkeep_ready_on: ready,
     marks_watcher: data.marks_watcher === true,
+    waiting: Math.max(items.length, int(data.waiting) ?? 0),
+    invalid: Math.max(0, int(data.invalid) ?? 0),
     items,
   }
 }

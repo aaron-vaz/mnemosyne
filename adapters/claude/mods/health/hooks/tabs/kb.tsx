@@ -24,15 +24,12 @@ const REACH_WINDOWS: readonly (readonly [string, number])[] = [
 ]
 const NEVER_SHOWN = 50
 
-// The snapshot may carry the log coverage and the store split; parseKb passes
-// them on only once data.ts knows them, so each is read as optional.
-type KbReading = KbStats & { log_coverage_days?: number; public?: number; private?: number }
 
 function count(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
-function storeTiles(ui: Ui, kb: KbReading) {
+function storeTiles(ui: Ui, kb: KbStats) {
   const { Box } = ui
   const total = count(kb.total)
   const active = count(kb.active)
@@ -53,7 +50,7 @@ function storeTiles(ui: Ui, kb: KbReading) {
   )
 }
 
-function types(ui: Ui, kb: KbReading) {
+function types(ui: Ui, kb: KbStats) {
   const { Box } = ui
   const byType = kb.by_type ?? {}
   const names = Object.keys(byType).sort((a, b) => (byType[b] ?? 0) - (byType[a] ?? 0) || a.localeCompare(b))
@@ -81,7 +78,7 @@ function types(ui: Ui, kb: KbReading) {
   )
 }
 
-function growth(ui: Ui, snap: Snapshot, kb: KbReading) {
+function growth(ui: Ui, snap: Snapshot, kb: KbStats) {
   const { Box } = ui
   const weeks = kb.added_per_week
   const unknown = count(kb.added_unknown_date)
@@ -98,7 +95,7 @@ function growth(ui: Ui, snap: Snapshot, kb: KbReading) {
   )
 }
 
-function reach(ui: Ui, kb: KbReading, insights: Insights | null, opts: PaneOptions) {
+function reach(ui: Ui, kb: KbStats, insights: Insights | null, opts: PaneOptions) {
   const { Box, Button } = ui
   const coverage = count(kb.log_coverage_days)
   const widest = REACH_WINDOWS[REACH_WINDOWS.length - 1]?.[1] ?? 90
@@ -162,7 +159,7 @@ function quality(ui: Ui, snap: Snapshot) {
 
 export function kbTab(ui: Ui, snap: Snapshot, insights: Insights | null, opts: PaneOptions) {
   const { Box } = ui
-  const kb: KbReading | undefined = snap.kb
+  const kb: KbStats | undefined = snap.kb
   if (!kb || !kb.available) {
     return (
       <Box flexDirection="column" gap="sm">

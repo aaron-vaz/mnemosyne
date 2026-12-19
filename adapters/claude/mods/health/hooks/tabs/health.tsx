@@ -2,7 +2,7 @@
 // an Investigate button, and the healthy cards in a compact grid. The prompt the
 // button sends is built here from fixed tables only (see investigateText).
 import type { Card, Level, Snapshot } from '../data'
-import { LEVEL_COLOR, badge, line } from '../ui'
+import { LEVEL_COLOR, badge, line, reasonText } from '../ui'
 import type { Ui } from '../ui'
 
 const DEFAULT_FIX = 'kb/mnemosyne status'
@@ -71,6 +71,12 @@ export const REASON_FIX: Readonly<Record<string, string>> = {
   'backup-not-tracked': 'kb/mnemosyne status',
   'backup-uncommitted': 'git status',
   'backup-unpushed': 'git status',
+  'sync-install-needed': 'up',
+  'sync-diverged': 'kb/mnemosyne sync --dry-run',
+  'sync-failing': 'kb/mnemosyne sync --force --json',
+  'sync-never': 'kb/mnemosyne sync --force',
+  'sync-stuck': 'kb/mnemosyne sync --dry-run',
+  'in-progress': 'kb/mnemosyne sync --dry-run',
 }
 
 const CODE_SHAPE = /^[a-z0-9-]{1,40}$/
@@ -165,7 +171,7 @@ function attention(ui: Ui, snap: Snapshot, card: Card, onInvestigate: ((cards: r
           <Text weight="bold">{card.title}</Text>
         </Box>
         {card.reasons.length > 0
-          ? line(ui, card.reasons.map(code => `${snap.reason_text[code] ?? code}.`).join(' '))
+          ? line(ui, card.reasons.map(code => `${reasonText(snap, code)}.`).join(' '))
           : line(ui, 'No findings.', { dimColor: true })}
         {figureChips(ui, card)}
         {line(ui, `Fix: ${fixFor(card)}`, { dimColor: true })}

@@ -12,7 +12,7 @@ type Found = { findAll: (q: object) => Promise<Node[]>; unmount: () => Promise<v
 
 const run = (started: string, status: string, extra: object = {}) => ({ started, duration_s: 12, sessions: 2, proposals: 1, failed: 0, status, ...extra })
 
-const snapOf = (extra: object = {}, daysLeft: number | null = 359): Snapshot => {
+const snapOf = (extra: object = {}, daysLeft: number | null = 27): Snapshot => {
   const parsed = parseSnapshot(
     JSON.stringify({
       version: 1,
@@ -29,9 +29,11 @@ const snapOf = (extra: object = {}, daysLeft: number | null = 359): Snapshot => 
   return parsed
 }
 
-async function draw($: never, on: never, snap: Snapshot, waiting?: number | null) {
-  ;(on as (event: string, fn: never) => void)('ui.render', (($: { ui: { resolve: (e: never) => unknown } }, e: unknown) => reviewerTab($.ui.resolve(e as never) as Ui, snap, waiting)) as never)
-  const mounted = (await ($ as { ui: { mount: (e: unknown) => Promise<Found> } }).ui.mount({ ...PANE })) as Found
+const forSurface = (ui: Ui, surface: string): Ui => (surface === 'terminal' ? { Box: ui.Box, Text: ui.Text, Button: ui.Button } : ui)
+
+async function draw($: never, on: never, snap: Snapshot, waiting?: number | null, surface: string = 'desktop') {
+  ;(on as (event: string, fn: never) => void)('ui.render', (($: { ui: { resolve: (e: never) => unknown } }, e: unknown) => reviewerTab(forSurface($.ui.resolve(e as never) as Ui, surface), snap, waiting)) as never)
+  const mounted = (await ($ as { ui: { mount: (e: unknown) => Promise<Found> } }).ui.mount({ ...PANE, surface })) as Found
   const nodes = await mounted.findAll({ type: 'Text' })
 
   return { mounted, nodes, text: nodes.map(item => item.text).join('\n') }
@@ -42,10 +44,10 @@ test('the gauge keeps the share of token life inside 0 to 100', async () => {
   // pure function, no setup
 
   // When
-  const shares = [gaugePercent(359), gaugePercent(0), gaugePercent(-5), gaugePercent(9999), gaugePercent(null), gaugePercent(Number.NaN)]
+  const shares = [gaugePercent(27), gaugePercent(0), gaugePercent(-5), gaugePercent(9999), gaugePercent(null), gaugePercent(Number.NaN)]
 
   // Then
-  expect(shares).toEqual([98, 0, 0, 100, 0, 0])
+  expect(shares).toEqual([90, 0, 0, 100, 0, 0])
 })
 
 test('result colour, text and times follow the run', async () => {
@@ -69,16 +71,16 @@ test('the tiles show the last run with its age, the token gauge and the proposal
   const snap = snapOf({ reviewer_runs: [run('2026-01-02T02:59:05Z', 'ok'), run('2026-01-01T00:00:00Z', 'failed')] })
 
   // When
-  const { mounted, text } = await draw($ as never, on as never, snap, 21)
+  const { mounted, text } = await draw($ as never, on as never, snap, 21, 'desktop')
   const boxes = await mounted.findAll({ type: 'Box' })
 
   // Then
   expect(text).toContain('last run · 5 min ago')
-  expect(text).toContain('359 d')
+  expect(text).toContain('27 d')
   expect(text).toContain('token left')
   expect(text).toContain('21')
   expect(text).toContain('proposals waiting')
-  expect(boxes.some(box => box.props.width === '98%')).toBe(true)
+  expect(boxes.some(box => box.props.width === '90%')).toBe(true)
   await mounted.unmount()
 })
 
@@ -103,12 +105,28 @@ test('the timeline has one block for each of the last 20 runs, oldest first, col
   const snap = snapOf({ reviewer_runs: runs })
 
   // When
-  const { mounted, text } = await draw($ as never, on as never, snap, 0)
+  const { mounted, text } = await draw($ as never, on as never, snap, 0, 'desktop')
   const blocks = (await mounted.findAll({ type: 'Box' })).filter(box => box.props.height === 1 && box.props.marginRight === 1)
 
   // Then
   expect(text).toContain('Last 20 runs')
   expect(blocks.map(box => box.props.backgroundColor)).toEqual([...Array(18).fill('success'), 'warning', 'error'])
+  await mounted.unmount()
+})
+
+test('on the terminal the timeline and the token gauge draw block characters, not background boxes', async ($, on) => {
+  // Given
+  const runs = [run('2026-01-02T01:00:00Z', 'ok'), run('2026-01-01T00:00:00Z', 'failed')]
+  const snap = snapOf({ reviewer_runs: runs })
+
+  // When
+  const { mounted, nodes } = await draw($ as never, on as never, snap, 0, 'terminal')
+  const boxes = await mounted.findAll({ type: 'Box' })
+
+  // Then
+  expect(nodes.filter(item => item.text === '██ ').map(item => item.props.color)).toEqual(['error', 'success'])
+  expect(nodes.filter(item => /^[█░]{20}$/.test(item.text)).map(item => item.text)).toEqual(['█'.repeat(18) + '░'.repeat(2)])
+  expect(boxes.filter(box => box.props.height === 1)).toEqual([])
   await mounted.unmount()
 })
 

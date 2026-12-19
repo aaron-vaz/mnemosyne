@@ -10,6 +10,7 @@ import {
   buildMarks,
   canMark,
   changed,
+  clean,
   marksPath,
   monitorDir,
   parseInsights,
@@ -108,6 +109,28 @@ test('control, escape and C1 characters are stripped', async () => {
   expect(insights?.top_queries[0]?.query).toBe('a[31mbcde')
 })
 
+test('bidi marks, invisible operators and the tag block are stripped', async () => {
+  // Given
+  const dirty = 'a\u061cb\u2060c\u2064d\u180ee\u{e0041}f\u{e007f}g\u2065h'
+
+  // When
+  const cleaned = clean(dirty, 100)
+
+  // Then
+  expect(cleaned).toBe('abcdefg\u2065h')
+})
+
+test('a cut at the cap never leaves half a surrogate pair', async () => {
+  // Given
+  const text = 'ab\u{1f600}cd'
+
+  // When
+  const cuts = [clean(text, 2), clean(text, 3), clean(text, 4), clean(text, 5), clean('\u{1f600}', 1)]
+
+  // Then
+  expect(cuts).toEqual(['ab', 'ab', 'ab\u{1f600}', 'ab\u{1f600}c', ''])
+})
+
 test('string lengths and arrays are capped', async () => {
   // Given
   const long = 'y'.repeat(500)
@@ -204,6 +227,19 @@ test('kb log coverage keeps only non-negative finite numbers', async () => {
   expect(negative?.kb?.log_coverage_days).toBeUndefined()
   expect(notNumber?.kb?.log_coverage_days).toBeUndefined()
   expect(text?.kb?.log_coverage_days).toBeUndefined()
+})
+
+test('kb store counts keep only finite numbers', async () => {
+  // Given
+  const kbWith = (extra: object) => parseSnapshot(JSON.stringify(base({ kb: { available: true, ...extra } })))
+
+  // When
+  const valid = kbWith({ public: 40, private: 12 })
+  const wrong = kbWith({ public: '40', private: null })
+
+  // Then
+  expect([valid?.kb?.public, valid?.kb?.private]).toEqual([40, 12])
+  expect([wrong?.kb?.public, wrong?.kb?.private]).toEqual([undefined, undefined])
 })
 
 test('insights parse and tolerate missing lists', async () => {

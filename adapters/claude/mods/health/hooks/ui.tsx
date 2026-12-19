@@ -31,7 +31,7 @@ export type ProposalsOptions = {
   onSelect: (id: string) => void
   onFilter: (filter: QueueFilter) => void
   onMark: (item: QueueItem, decision: Decision | null) => void
-  onCopy: (item: QueueItem, press?: { surface?: unknown }) => void
+  onCopy: (item: QueueItem, decision: 'accept' | 'reject', press?: { surface?: unknown }) => void
 }
 
 export type PaneOptions = {
@@ -105,14 +105,19 @@ export function missing(ui: Ui, what: string) {
   return line(ui, `${what}: ${NOT_YET}`, { dimColor: true })
 }
 
+// The sentence for a reason code, or the code itself: an inherited key such as `constructor` is not a sentence.
+export function reasonText(snap: { reason_text: Record<string, string> }, code: string): string {
+  return Object.prototype.hasOwnProperty.call(snap.reason_text, code) ? (snap.reason_text[code] ?? code) : code
+}
+
 export function rangeText(values: readonly number[]): string {
   const total = values.reduce((sum, value) => sum + value, 0)
 
   return `min ${Math.min(...values)}, max ${Math.max(...values)}, total ${total}`
 }
 
-// ---- Pane v2 helpers: tiles, gauges, bars, chips. Percent values are clamped
-// to 0..100 here, so a hostile number can never size an element out of range.
+// ---- Tiles, gauges, bars, chips. Percent values are clamped to 0..100 here,
+// so a hostile number can never size an element out of range.
 
 export const TYPE_PALETTE: readonly string[] = ['permission', 'suggestion', 'remember', 'claude', 'planMode', 'autoAccept']
 const BLOCK_WIDTH = 20

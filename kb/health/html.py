@@ -12,6 +12,8 @@ from health import health
 
 CLASSES = ("neutral", "ok", "warn", "bad")
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+CONTROL_KEEP_NEWLINE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]")
+INVISIBLE = re.compile("[\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\U000e0000-\U000e007f]")
 PROTOCOL = re.compile(r"http", re.IGNORECASE)
 REFRESH_SECONDS = 300
 ICON_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))), "docs", "assets", "mnemosyne.svg")
@@ -24,7 +26,9 @@ TYPE_COLORS = 6
 RUN_CLASS = {"ok": "ok", "running": "neutral", "busy": "neutral", "interrupted": "neutral",
              "time-cap": "warn", "spend-cap": "warn", "failed": "bad", "auth-failed": "bad"}
 DEFAULT_FIX = "kb/mnemosyne status"
-ICON_FORBIDDEN = ("<script", "href", "url(", "<foreignobject", "<style", "<iframe", "<image", "javascript:")
+ICON_FORBIDDEN = ("href", "url(", "javascript:")
+ICON_TAGS = ("svg", "rect", "polyline", "circle")
+ICON_TAG = re.compile(r"<\s*/?\s*([^\s/>]*)")
 ICON_HANDLER = re.compile(r"\bon[a-z]+\s*=", re.IGNORECASE)
 FIX = {
     "card-error": "kb/mnemosyne status",
@@ -76,6 +80,12 @@ FIX = {
     "backup-not-tracked": "kb/mnemosyne status",
     "backup-uncommitted": "git status",
     "backup-unpushed": "git status",
+    "sync-install-needed": "up",
+    "sync-diverged": "kb/mnemosyne sync --dry-run",
+    "sync-failing": "kb/mnemosyne sync --force --json",
+    "sync-never": "kb/mnemosyne sync --force",
+    "sync-stuck": "kb/mnemosyne sync --dry-run",
+    "in-progress": "kb/mnemosyne sync --dry-run",
 }
 
 STYLE = """
@@ -133,9 +143,9 @@ code { font: 0.9em ui-monospace, monospace; }
 """.strip()
 
 
-def esc(value):
-    """Escape any value for HTML text or attributes. The text 'http' is written as an entity so no URL can form."""
-    text = CONTROL.sub(" ", str(value))
+def esc(value, keep_newlines=False):
+    """Escape any value for HTML text or attributes. Control characters become spaces (newlines stay when asked), bidi and zero-width characters are dropped. The text 'http' is written as an entity so no URL can form."""
+    text = INVISIBLE.sub("", (CONTROL_KEEP_NEWLINE if keep_newlines else CONTROL).sub(" ", str(value)))
     text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;").replace("'", "&#x27;")
     return PROTOCOL.sub(lambda match: "&#%d;%s" % (ord(match.group(0)[0]), match.group(0)[1:]), text)
 
@@ -187,7 +197,7 @@ def _fmt(value, suffix=""):
 
 def _percent(value):
     number = _num(value)
-    return "n/a" if number is None else "%d%%" % round(number * 100)
+    return "n/a" if number is None else "%d%%" % _share(number, 1)
 
 
 _icon_cache = []
@@ -203,7 +213,8 @@ def _icon():
             text = handle.read(ICON_MAX_BYTES + 1).strip()
         plain = len(text) <= ICON_MAX_BYTES and text.startswith("<svg") and text.endswith("</svg>")
         lowered = text.lower()
-        clean = not any(bad in lowered for bad in ICON_FORBIDDEN) and not ICON_HANDLER.search(text)
+        tags_ok = all(name.lower() in ICON_TAGS for name in ICON_TAG.findall(text))
+        clean = tags_ok and not any(bad in lowered for bad in ICON_FORBIDDEN) and not ICON_HANDLER.search(text)
         namespace_only = text.lower().count("http") == 1 and SVG_NAMESPACE in text
         svg = text if plain and clean and namespace_only and not CONTROL.search(text) else ""
     except (OSError, UnicodeError):
@@ -224,11 +235,32 @@ def icon_inline():
     return '<span class="icon">%s</span>' % svg if svg else ""
 
 
+def _share(number, top):
+    """The whole percent of number in top, clamped to 0..100. A huge, infinite or negative figure never raises."""
+    if not top or top < 0 or number <= 0:
+        return 0
+    try:
+        ratio = number / top
+    except OverflowError:
+        return 100 if number >= top else 0
+    if ratio != ratio:
+        return 0
+    return round(100 * min(ratio, 1))
+
+
+def _total(values):
+    """The sum of the values; infinity when a huge int and a float cannot be added."""
+    try:
+        return sum(values)
+    except OverflowError:
+        return float("inf")
+
+
 def _pct(value, whole=1.0):
     number, top = _num(value), _num(whole)
     if number is None or not top:
         return 0
-    return max(0, min(100, round(100 * number / top)))
+    return _share(number, top)
 
 
 def _gauge(value, whole=1.0, level="ok"):
@@ -310,8 +342,8 @@ def _activity(usage):
     parts = [("search with results", "ok", _num(usage.get("search_hits"))), ("empty search", "warn", _num(usage.get("search_empty"))),
              ("opens", "neutral", _num(usage.get("opens")))]
     parts = [(label, level, n if n is not None and n > 0 else 0) for label, level, n in parts]
-    total = sum(n for _, _, n in parts)
-    segments = "".join('<span class="%s" style="width:%d%%"></span>' % (level, round(100 * n / total)) for _, level, n in parts if total and n)
+    total = _total(n for _, _, n in parts)
+    segments = "".join('<span class="%s" style="width:%d%%"></span>' % (level, _share(n, total)) for _, level, n in parts if total and n)
     legend = "".join('<span class="%s"><b>%s %s</b></span>' % (level, esc(label), esc(_fmt(n))) for label, level, n in parts)
     return '<div class="stack">%s</div><div class="legend">%s</div>' % (segments, legend)
 
@@ -339,16 +371,17 @@ def _bars(raw, label, span=("oldest", "newest")):
     values = [v if v is not None and v > 0 else 0 for v in values]
     top = max(values) if values else 0
     cols = "".join('<span class="bar" style="height:%d%%" title="%s"></span>' % (
-        round(100 * v / top) if top else 0, esc(_fmt(v))) for v in values)
+        _share(v, top), esc(_fmt(v))) for v in values)
     return '<div class="card"><p>%s (oldest first, peak %s)</p><div class="bars">%s</div><div class="axis"><span>%s</span><span>%s</span></div></div>' % (
         esc(label), esc(_fmt(top)), cols, esc(span[0]), esc(span[1]))
 
 
 def _hbars(rows):
     """Rows of (name, count) with a width bar."""
+    rows = [(name, max(n, 0)) for name, n in rows]
     top = max([n for _, n in rows] or [0])
     body = "".join('<tr><th>%s</th><td>%s</td><td><span class="hbar" style="width:%d%%"></span></td></tr>' % (
-        esc(name), esc(_fmt(n)), round(100 * n / top) if top else 0) for name, n in rows)
+        esc(name), esc(_fmt(n)), _share(n, top)) for name, n in rows)
     return "<table>%s</table>" % body if body else '<p class="muted">none</p>'
 
 
@@ -392,7 +425,7 @@ def _top_list(raw, field, heading, private_mark):
         rows.append((name, entry.get("private") is True and private_mark, count if count is not None and count > 0 else 0, _fmt(entry.get("n"))))
     top = max([r[2] for r in rows] or [0])
     body = "".join('<tr><td>%s%s</td><td>%s</td><td><span class="hbar" style="width:%d%%"></span></td></tr>' % (
-        esc(name), ' <span class="tag">private</span>' if private else "", esc(shown), round(100 * n / top) if top else 0)
+        esc(name), ' <span class="tag">private</span>' if private else "", esc(shown), _share(n, top))
         for name, private, n, shown in rows)
     return '<h3>%s</h3><div class="card">%s</div>' % (esc(heading), "<table>%s</table>" % body if body else '<p class="muted">none</p>')
 
@@ -456,13 +489,13 @@ def _kb_section(snap, insights):
         body = UNAVAILABLE
     else:
         by_type = [(str(k), n) for k, v in _dict(kb.get("by_type")).items() for n in [_num(v)] if n is not None]
-        total = sum(n for _, n in by_type if n > 0)
+        total = _total(n for _, n in by_type if n > 0)
         by_type = sorted(by_type)
         weeks = _bars(kb.get("added_per_week"), "Entries added per week, last 12 weeks", ("12 weeks ago", "this week"))
         body = '<div class="grid">%s%s</div>' % (
             _tile("Total entries", _fmt(kb.get("total")), "%s without a date" % _fmt(kb.get("added_unknown_date"))),
             _tile("Active entries", _fmt(kb.get("active")), "", _gauge(kb.get("active"), kb.get("total"))))
-        stack = "".join('<span class="t%d" style="width:%d%%"></span>' % (i % TYPE_COLORS, round(100 * n / total))
+        stack = "".join('<span class="t%d" style="width:%d%%"></span>' % (i % TYPE_COLORS, _share(n, total))
                         for i, (_, n) in enumerate(by_type) if total and n > 0)
         legend = "".join('<span class="t%d"><b>%s %s</b></span>' % (i % TYPE_COLORS, esc(k), esc(_fmt(n))) for i, (k, n) in enumerate(by_type))
         body += '<h3>By type</h3><div class="card"><div class="stack">%s</div><div class="legend">%s</div>%s</div>' % (stack, legend, _hbars(by_type))
@@ -493,7 +526,7 @@ def _reviewer_section(snap, queue=None):
         rows.append("<tr>%s<td>%s</td></tr>" % ("".join("<td>%s</td>" % esc(v) for v in (
             started, _fmt(run.get("duration_s"), " s"), _fmt(run.get("sessions")), _fmt(run.get("proposals")), _fmt(run.get("failed")))),
             '<span class="badge %s">%s</span>' % (level, esc(status))))
-    last = items[-1] if items else {}
+    last = items[0] if items else {}
     days = _token_days(snap.get("cards"))
     waiting = _num(_dict(queue).get("waiting"))
     tiles = '<div class="grid">%s%s%s</div>' % (
@@ -505,7 +538,7 @@ def _reviewer_section(snap, queue=None):
     timeline = '<div class="timeline">%s</div>' % "".join(blocks) if blocks else ""
     repeats = snap.get("reviewer_repeat_failures")
     line = "<p>Sessions that failed more than once: %s</p>" % esc(_fmt(repeats)) if _num(repeats) is not None else ""
-    return '<section id="reviewer"><h2>Reviewer</h2>%s<div class="card"><h3>Last 20 runs</h3>%s%s%s</div></section>' % (tiles, timeline, table, line)
+    return '<section id="reviewer"><h2>Reviewer</h2>%s<div class="card"><h3>Last 20 runs (newest first)</h3>%s%s%s</div></section>' % (tiles, timeline, table, line)
 
 
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,7}-[1-9][0-9]{0,5}$")
@@ -524,9 +557,9 @@ def _text(value, limit=2000):
     return value[:limit] if isinstance(value, str) else ""
 
 
-def _diff_line(line):
+def _diff_line(line, header):
     text = _text(line, MAX_LINE)
-    if text.startswith(("---", "+++", "@@", "rename ")):
+    if header or text.startswith("@@"):
         kind = "hdr"
     elif text.startswith("+"):
         kind = "add"
@@ -561,10 +594,14 @@ def _proposal(raw):
     for raw_field in _list(change.get("fields"))[:MAX_FIELDS]:
         field = _dict(raw_field)
         parts.append("<p><strong>%s</strong></p><p class=\"muted\">before:</p><pre class=\"diff\">%s</pre><p class=\"muted\">after:</p><pre class=\"diff\">%s</pre>" % (
-            esc(_text(field.get("name"), 80)), esc(_text(field.get("before"))), esc(_text(field.get("after")))))
+            esc(_text(field.get("name"), 80)), esc(_text(field.get("before")), True), esc(_text(field.get("after")), True)))
     diff = [l for l in _list(change.get("diff")) if isinstance(l, str)][:MAX_DIFF_LINES]
     if diff:
-        parts.append('<pre class="diff">%s</pre>' % "\n".join(_diff_line(l) for l in diff))
+        first_hunk = next((i for i, l in enumerate(diff) if l.startswith("@@")), 0)
+        leading = 0
+        while leading < first_hunk and diff[leading].startswith(("---", "+++", "rename ")):
+            leading += 1
+        parts.append('<pre class="diff">%s</pre>' % "\n".join(_diff_line(l, i < leading) for i, l in enumerate(diff)))
     quotes = [_dict(q) for q in _list(item.get("evidence"))[:MAX_QUOTES]]
     quotes = [q for q in quotes if isinstance(q.get("quote"), str)]
     if quotes:
@@ -578,7 +615,7 @@ def _proposal(raw):
 def _proposals_section(queue):
     """The Proposals section. An untrusted or missing queue gives 'not available yet'; bad items are skipped."""
     head = '<section id="proposals"><h2>Proposals</h2>%s</section>'
-    if not isinstance(queue, dict) or queue.get("version") != 1 or not isinstance(queue.get("items"), list):
+    if not isinstance(queue, dict) or type(queue.get("version")) is not int or queue["version"] != 1 or not isinstance(queue.get("items"), list):
         return head % '<p class="muted">Proposals: not available yet</p>'
     items = [i for i in queue["items"][:MAX_ITEMS] if isinstance(i, dict)]
     upkeep = sum(1 for i in items if i.get("source") == "monitor")

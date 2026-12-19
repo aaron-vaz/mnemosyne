@@ -426,6 +426,27 @@ class QueueLoadTests(CliBase):
         # Then
         self.assertIsNone(loaded)
 
+    def test_a_fifo_at_the_queue_path_gives_none_without_blocking(self):
+        # Given
+        os.makedirs(self.monitor, mode=0o700, exist_ok=True)
+        os.mkfifo(os.path.join(self.monitor, "review-queue.json"))
+        # When
+        loaded = cli._load_queue(self.env)
+        # Then
+        self.assertIsNone(loaded)
+
+    def test_a_symlink_at_the_queue_path_gives_none(self):
+        # Given
+        os.makedirs(self.monitor, mode=0o700, exist_ok=True)
+        target = os.path.join(self.monitor, "elsewhere.json")
+        with open(target, "w") as handle:
+            handle.write(json.dumps({"version": 1, "items": []}))
+        os.symlink(target, os.path.join(self.monitor, "review-queue.json"))
+        # When
+        loaded = cli._load_queue(self.env)
+        # Then
+        self.assertIsNone(loaded)
+
     def test_missing_or_corrupt_queue_gives_none(self):
         # Given
         self.assertIsNone(cli._load_queue(self.env))

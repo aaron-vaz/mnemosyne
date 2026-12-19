@@ -34,8 +34,8 @@ const NOTE_TEXT: Record<string, string> = {
 }
 
 // Commands never come from the file: only the validated id is spliced in.
-export function copyCommand(id: string): string {
-  return `~/.config/mnemosyne/home/kb/kb-learn review accept -- ${id}`
+export function copyCommand(id: string, decision: 'accept' | 'reject' = 'accept'): string {
+  return `~/.config/mnemosyne/home/kb/kb-learn review ${decision} -- ${id}`
 }
 
 function numbersText(item: QueueItem, max: number): string {
@@ -90,9 +90,29 @@ export function stateBadge(item: QueueItem, queue: Queue, marks: readonly Mark[]
   return null
 }
 
-function diffRow(ui: Ui, text: string, key: string) {
+// A header is decided by position, not by prefix: the leading `---` and `+++` lines
+// before the first hunk, the `@@` lines and the `rename ` line. Inside a hunk a
+// removed `---` line or an added `++ x` line keeps its sign.
+function headerFlags(lines: readonly string[]): boolean[] {
+  let isLeading = true
+  let expects = '---'
+
+  return lines.map(text => {
+    if (isLeading && text.startsWith(expects)) {
+      expects = '+++'
+      if (text.startsWith('+++')) isLeading = false
+
+      return true
+    }
+    isLeading = false
+
+    return text.startsWith('@@') || text.startsWith('rename ')
+  })
+}
+
+function diffRow(ui: Ui, text: string, key: string, isHeader: boolean) {
   const { Box } = ui
-  if (/^(---|\+\+\+|@@|rename )/.test(text)) {
+  if (isHeader) {
     return (
       <Box key={key} backgroundColor="userMessageBackground" paddingX={1}>
         {line(ui, text, { weight: 'bold', mono: true })}
@@ -119,8 +139,8 @@ function fieldRows(ui: Ui, item: QueueItem) {
       <Box backgroundColor="userMessageBackground" paddingX={1}>
         {line(ui, field.name, { weight: 'bold', mono: true })}
       </Box>
-      {field.before !== '' && field.before.split('\n').map((text, at) => diffRow(ui, `-${text}`, `b-${index}-${at}`))}
-      {field.after.split('\n').map((text, at) => diffRow(ui, `+${text}`, `a-${index}-${at}`))}
+      {field.before !== '' && field.before.split('\n').map((text, at) => diffRow(ui, `-${text}`, `b-${index}-${at}`, false))}
+      {field.after.split('\n').map((text, at) => diffRow(ui, `+${text}`, `a-${index}-${at}`, false))}
     </Box>
   ))
 }
@@ -169,8 +189,11 @@ function actions(ui: Ui, item: QueueItem, queue: Queue, mark: Mark | null, opts:
   return (
     <Box gap="sm" alignItems="center">
       <Box flexGrow={1}>{hint !== '' && line(ui, hint, { dimColor: true })}</Box>
-      <Button key="copy" label="Copy command" onPress={(press: { surface?: unknown }) => opts.onCopy(item, press)}>
-        Copy command
+      <Button key="copy-accept" label="Copy accept" onPress={(press: { surface?: unknown }) => opts.onCopy(item, 'accept', press)}>
+        Copy accept
+      </Button>
+      <Button key="copy-reject" label="Copy reject" onPress={(press: { surface?: unknown }) => opts.onCopy(item, 'reject', press)}>
+        Copy reject
       </Button>
       {markable && !mark && (
         <Button key="reject" label="Reject" onPress={() => opts.onMark(item, 'reject')}>
@@ -195,6 +218,7 @@ function detail(ui: Ui, item: QueueItem, queue: Queue, opts: ProposalsOptions) {
   const { Box } = ui
   const { mark, isStale } = markState(item, opts.marks)
   const warning = warningText(item, isStale)
+  const headers = headerFlags(item.change.diff)
 
   return (
     <Box flexDirection="column" gap="sm" paddingX={1}>
@@ -202,7 +226,7 @@ function detail(ui: Ui, item: QueueItem, queue: Queue, opts: ProposalsOptions) {
       {chips(ui, item)}
       {item.change.diff.length > 0 && (
         <Box flexDirection="column" borderStyle="round" borderColor="promptBorder">
-          {item.change.diff.map((text, index) => diffRow(ui, text, `diff-${index}`))}
+          {item.change.diff.map((text, index) => diffRow(ui, text, `diff-${index}`, headers[index] === true))}
         </Box>
       )}
       {item.change.diff_truncated && line(ui, 'The diff is cut. Review the whole change in a terminal.', { dimColor: true })}
@@ -233,7 +257,7 @@ function rowButton(ui: Ui, item: QueueItem, queue: Queue, opts: ProposalsOptions
   return (
     <Button
       key={`row-${item.id}`}
-      label={`${item.kind} ${rowTitle(item)}`}
+      label="Open"
       variant={isSelected ? 'primary' : 'secondary'}
       onPress={() => opts.onSelect(item.id)}
     >
@@ -322,6 +346,7 @@ export function proposalsTab(ui: Ui, opts: ProposalsOptions | undefined) {
   }
   const fromSessions = queue.items.filter(item => item.source === 'session').length
   const upkeep = queue.items.length - fromSessions
+  const unreadable = queue.invalid > 0 ? ` · ${queue.invalid} unreadable` : ""
   const shown = queue.items.filter(item => opts.filter === 'all' || item.source === opts.filter)
   const selected = shown.find(item => item.id === opts.selected) ?? shown[0]
   const coverage = coverageLine(queue)
@@ -330,7 +355,7 @@ export function proposalsTab(ui: Ui, opts: ProposalsOptions | undefined) {
     <Box flexDirection="column" gap="sm">
       {heading(
         ui,
-        `${queue.items.length} waiting · ${fromSessions} from sessions · ${upkeep} upkeep · ${queue.filtered} dropped by the judge`,
+        `${queue.waiting} waiting · ${fromSessions} from sessions · ${upkeep} upkeep · ${queue.filtered} dropped by the judge${unreadable}`,
       )}
       {queue.truncated && line(ui, 'The list was cut to fit its size cap.', { dimColor: true })}
       {segmented(ui, queue, opts)}

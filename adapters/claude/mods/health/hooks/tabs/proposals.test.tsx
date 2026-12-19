@@ -58,7 +58,7 @@ function options(queue: Queue | null, extra: Partial<ProposalsOptions> = {}): { 
     onSelect: id => taps.selects.push(id),
     onFilter: next => taps.filters.push(next),
     onMark: (found: QueueItem, decision) => taps.marks.push([found.id, decision]),
-    onCopy: found => taps.copies.push(copyCommand(found.id)),
+    onCopy: (found, decision) => taps.copies.push(copyCommand(found.id, decision)),
     ...extra,
   }
 
@@ -145,6 +145,66 @@ test('the selected item opens in place and the others stay one row', async ($, o
   await mounted.unmount()
 })
 
+test('a row button has the fixed label Open and the file title stays a Text outside it', async ($, on) => {
+  // Given
+  const { opts } = options(queueOf(MIXED))
+
+  // When
+  const { mounted, nodes } = await board($ as never, on as never)(opts)
+  const buttons = (await mounted.findAll({ type: 'Button' })).filter(one => String(one.props.key).startsWith('row-'))
+
+  // Then
+  expect(buttons.map(one => one.props.label)).toEqual(['Open', 'Open', 'Open', 'Open'])
+  expect(nodes.find(one => one.text === 'Prefer stat-first polling')?.props.weight).toBe('bold')
+  await mounted.unmount()
+})
+
+test('a removed --- line and an added +++ line inside a hunk keep their sign and are not headers', async ($, on) => {
+  // Given
+  const diff = ['--- a.md', '+++ b.md', '@@ body @@', '----', '+++ evil', ' same']
+  const { opts } = options(queueOf([item({ change: { fields: [], diff, diff_truncated: false } })]))
+
+  // When
+  const { mounted, nodes } = await board($ as never, on as never)(opts)
+  const found = (needle: string) => nodes.filter(one => one.text === needle)
+
+  // Then
+  expect(found('--- a.md')[0]?.props.weight).toBe('bold')
+  expect(found('+++ b.md')[0]?.props.weight).toBe('bold')
+  expect(found('@@ body @@')[0]?.props.weight).toBe('bold')
+  expect(found('---')[0]?.props.color).toBe('error')
+  expect(found('-').map(one => one.props.color)).toEqual(['error'])
+  expect(found('++ evil')[0]?.props.color).toBe('success')
+  expect(found('+').map(one => one.props.color)).toEqual(['success'])
+  await mounted.unmount()
+})
+
+test('field text that starts with dashes or plusses keeps its sign', async ($, on) => {
+  // Given
+  const change = { fields: [{ name: 'body', before: '---\ntitle', after: '+++ x' }], diff: [], diff_truncated: false }
+  const { opts } = options(queueOf([item({ change })]))
+
+  // When
+  const { mounted, nodes } = await board($ as never, on as never)(opts)
+
+  // Then
+  expect(nodes.filter(one => one.text === '---').map(one => one.props.color)).toEqual(['error'])
+  expect(nodes.filter(one => one.text === '+++ x').map(one => one.props.color)).toEqual(['success'])
+  await mounted.unmount()
+})
+
+test('the heading shows the waiting and unreadable counts from the file when items were dropped', async ($, on) => {
+  // Given
+  const { opts } = options(queueOf(MIXED, { waiting: 9, invalid: 2 }))
+
+  // When
+  const { mounted, text } = await board($ as never, on as never)(opts)
+
+  // Then
+  expect(text).toContain('9 waiting · 3 from sessions · 1 upkeep · 2 dropped by the judge · 2 unreadable')
+  await mounted.unmount()
+})
+
 test('the expanded diff has a sign gutter, bold section bars, chips, quotes and the archive line', async ($, on) => {
   // Given
   const { opts } = options(queueOf(MIXED))
@@ -182,7 +242,7 @@ test('a diff-less item shows its fields with the same gutter', async ($, on) => 
   await mounted.unmount()
 })
 
-test('a private item offers Copy, Reject and Approve and each calls back', async ($, on) => {
+test('a private item offers both Copy buttons, Reject and Approve and each calls back', async ($, on) => {
   // Given
   const { opts, taps } = options(queueOf(MIXED))
 
@@ -190,12 +250,16 @@ test('a private item offers Copy, Reject and Approve and each calls back', async
   const { mounted, tree } = await board($ as never, on as never)(opts)
   handlers(tree).approve?.()
   handlers(tree).reject?.()
-  handlers(tree).copy?.()
+  handlers(tree)['copy-accept']?.()
+  handlers(tree)['copy-reject']?.()
 
   // Then
-  expect(actionKeys(tree)).toEqual(['copy', 'reject', 'approve'])
+  expect(actionKeys(tree)).toEqual(['copy-accept', 'copy-reject', 'reject', 'approve'])
   expect(taps.marks).toEqual([['b724e008-1', 'accept'], ['b724e008-1', 'reject']])
-  expect(taps.copies).toEqual(['~/.config/mnemosyne/home/kb/kb-learn review accept -- b724e008-1'])
+  expect(taps.copies).toEqual([
+    '~/.config/mnemosyne/home/kb/kb-learn review accept -- b724e008-1',
+    '~/.config/mnemosyne/home/kb/kb-learn review reject -- b724e008-1',
+  ])
   await mounted.unmount()
 })
 
@@ -213,7 +277,7 @@ test('a public and a leak item offer Copy only, say why and carry their badge', 
     const { mounted, text, tree } = await show(opts)
 
     // Then
-    expect(actionKeys(tree)).toEqual(['copy'])
+    expect(actionKeys(tree)).toEqual(['copy-accept', 'copy-reject'])
     expect(text).toContain(one.warning)
     expect(text).toContain(one.badge)
     expect(text).not.toContain('Approve applies')
@@ -267,7 +331,7 @@ test('a marked row shows its badge, the state line and Undo mark instead of Appr
   // Then
   expect(first.text).toContain('● approved · next run')
   expect(first.text).toContain('approved, applies at the next run')
-  expect(actionKeys(first.tree)).toEqual(['copy', 'undo'])
+  expect(actionKeys(first.tree)).toEqual(['copy-accept', 'copy-reject', 'undo'])
   expect(waiting.taps.marks).toEqual([['b724e008-1', null]])
   expect(second.text).toContain('● rejected · applying')
   expect(second.text).toContain('rejected: applying…')
@@ -307,7 +371,7 @@ test('a stale mark shows the stale badge and text and offers the buttons again',
   for (const shown of [first, second]) {
     expect(shown.text).toContain('● stale')
     expect(shown.text).toContain('The proposal changed after the mark: mark it again.')
-    expect(actionKeys(shown.tree)).toEqual(['copy', 'reject', 'approve'])
+    expect(actionKeys(shown.tree)).toEqual(['copy-accept', 'copy-reject', 'reject', 'approve'])
   }
   expect(second.text).toContain('Could not save the mark.')
   await second.mounted.unmount()
