@@ -101,6 +101,22 @@ test('an ok snapshot draws nothing of its own', async ($, on) => {
   await ui.unmount()
 })
 
+test('a survey on screen draws no health row', async ($, on) => {
+  // Given
+  mock.clock(on, { now: NOW })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  stub(on, { [HEALTH]: file(snapshot('warn')) })
+  await start($)
+
+  // When
+  const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, hasSurvey: true } })
+
+  // Then
+  expect(await ui.find({ type: 'Button', key: 'details' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Hooks/ })).toBeUndefined()
+  await ui.unmount()
+})
+
 for (const [name, files] of [
   ['a missing file', {}],
   ['an invalid file', { [HEALTH]: file('{not json') }],

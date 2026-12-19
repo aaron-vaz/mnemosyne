@@ -89,6 +89,8 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (e.props.hasSurvey) return next(e)
+
     try {
       const { value } = await $.state.get(snapshotRef)
       const ui = $.ui.resolve(e)
