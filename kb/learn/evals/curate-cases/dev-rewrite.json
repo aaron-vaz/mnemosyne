@@ -1,0 +1,7 @@
+{
+  "split": "dev",
+  "kb": "main",
+  "kind": "rewrite",
+  "payload": {"entry": "log-errors-with-request-ids", "pushes": 14, "opens": 0},
+  "expect": {"outcome": "write", "anchors": ["request_id", "14 days", "payload"], "max_description": 300, "max_body_chars": 650}
+}

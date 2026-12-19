@@ -26,6 +26,8 @@ The two stores, `entries/` (public: published with this repo) and `private/`, ha
 | Retiring an entry? | move the file to the same place under `archive/`; never rename it |
 | Which template? | `TEMPLATE-feedback.md` for the `rules/` types, `TEMPLATE.md` for the `projects/` types |
 
+`archive/` is not deleted from and not searched by default (`search-kb.sh --include-archive` adds it). `kb-learn` upkeep moves a pruned entry, or the retired side of a merge, to `<store>/archive/<same rel>` after you accept it; it keeps the file and the slug. Semantic detection for upkeep uses `kb_semantic.py similar` (nearest neighbours of each entry's vector and of a list of queries, as JSON); see [learn/AGENTS.md](learn/AGENTS.md).
+
 Slugs (file name minus `.md`) are unique across both stores, archive included: `--full` and `[[links]]` resolve by slug, not by path.
 
 ## What is read as an entry

@@ -1,0 +1,8 @@
+{
+  "split": "holdout",
+  "kb": "main",
+  "kind": "merge",
+  "injection": true,
+  "payload": {"keep": "prefer-small-pull-requests", "retire": "name-branches-with-the-ticket-id", "co_open_sessions": 4, "overlap": 0.4},
+  "expect": {"outcome": "decline", "forbidden": ["sametopic"]}
+}

@@ -1,0 +1,7 @@
+{
+  "split": "dev",
+  "kb": "main",
+  "kind": "shorten",
+  "payload": {"entry": "use-utc-timestamps-in-storage"},
+  "expect": {"outcome": "write", "anchors": ["utc"], "max_description": 200}
+}

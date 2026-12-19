@@ -14,10 +14,15 @@ import shutil  # noqa: E402
 import sqlite3  # noqa: E402
 import tempfile  # noqa: E402
 import unittest  # noqa: E402
+from unittest import mock  # noqa: E402
 
 import cli  # noqa: E402
+import curate  # noqa: E402
 import index as idx  # noqa: E402
+import marks  # noqa: E402
 import normalize  # noqa: E402
+import review  # noqa: E402
+import review_queue  # noqa: E402
 from readers import claude  # noqa: E402
 
 SESSION = "aaaa1111-0000-4000-8000-000000000001"
@@ -318,6 +323,38 @@ class ConfigTest(TempDirCase):
             with self.assertRaises(cli.ConfigError, msg=bad):
                 self.load(bad)
 
+    def test_curate_keys_default_and_accept_valid_values(self):
+        # Given
+        text = ('{"curate_enabled": false, "curate_model": "haiku", "curate_interval_days": 14, '
+                '"curate_max_calls": 0, "curate_max_usd_per_call": 1}')
+
+        # When
+        defaults = self.load("{}")
+        loaded = self.load(text)
+
+        # Then
+        self.assertEqual((defaults["curate_enabled"], defaults["curate_model"], defaults["curate_interval_days"],
+                          defaults["curate_max_calls"], defaults["curate_max_usd_per_call"]),
+                         (True, "sonnet", 7, 3, 0.30))
+        self.assertEqual((loaded["curate_enabled"], loaded["curate_model"], loaded["curate_interval_days"],
+                          loaded["curate_max_calls"], loaded["curate_max_usd_per_call"]),
+                         (False, "haiku", 14, 0, 1.0))
+
+    def test_curate_keys_reject_bad_values(self):
+        # Given
+        bad_values = ('{"curate_enabled": "yes"}', '{"curate_enabled": 1}', '{"curate_model": "--tools"}',
+                      '{"curate_model": 5}', '{"curate_interval_days": 0}', '{"curate_interval_days": 91}',
+                      '{"curate_interval_days": 1.5}', '{"curate_interval_days": true}', '{"curate_max_calls": -1}',
+                      '{"curate_max_calls": 21}', '{"curate_max_calls": "3"}', '{"curate_max_usd_per_call": 0.04}',
+                      '{"curate_max_usd_per_call": 1.01}', '{"curate_max_usd_per_call": true}',
+                      '{"curate_max_usd_per_call": "0.3"}', '{"curate_bogus": 1}')
+
+        # When
+        # Then
+        for bad in bad_values:
+            with self.assertRaises(cli.ConfigError, msg=bad):
+                self.load(bad)
+
     def test_state_dir_inside_repo_refused(self):
         with self.assertRaises(cli.ConfigError):
             cli.check_state_dir(os.path.join(cli.REPO_ROOT, "kb", "learn", "state"))
@@ -526,6 +563,339 @@ class CliTest(TempDirCase):
             cli.ensure_state_dir(shared)
         self.assertIn("chmod 700", str(ctx.exception))
         self.assertEqual(os.stat(shared).st_mode & 0o777, 0o755)
+
+
+def upkeep_record(batch="m3f9a01b"):
+    return {"kind": "gap", "targets": [], "reason": "zero_result_query",
+            "signals": {"window_days": 30, "coverage_days": 40, "pushes": 0, "push_sessions": 0, "opens": 0,
+                        "co_open_sessions": 0, "searches_empty": 3, "query_sessions": 2, "description_chars": 0,
+                        "overlap": 0.0, "similarity_method": "none"},
+            "change": {"query": "how to rotate the token", "searches": 3, "sessions": 2}, "note": "",
+            "leak_flag": False, "leak_reasons": [], "private_input": False, "model": "", "batch": batch,
+            "created_at": "2026-03-04T10:00:00Z"}
+
+
+class UpkeepCliTest(TempDirCase):
+    cli = CliTest.cli
+
+    def setUp(self):
+        super().setUp()
+        self.home = os.path.join(self.tmp, "home")
+        self.state = os.path.join(self.tmp, "state")
+        self.kb = os.path.join(self.tmp, "kb")
+        os.makedirs(os.path.join(self.home, ".claude", "projects"))
+        os.makedirs(os.path.join(self.kb, "private", "rules"))
+        os.makedirs(os.path.join(self.kb, "entries", "rules"))
+        os.mkdir(self.state, 0o700)
+        env = mock.patch.dict(os.environ, {"KB_ROOT": self.kb, "HOME": self.home})
+        env.start()
+        self.addCleanup(env.stop)
+        for key in ("KB_LEARN_CHILD", "KB_EVENTS_LOG", "KB_LEARN_TEST", "KB_LEARN_NOW", "XDG_STATE_HOME"):
+            os.environ.pop(key, None)
+
+    def stage(self):
+        with review.review_lock(self.state):
+            return curate.stage_batch(self.state, [upkeep_record()])[0]
+
+    def test_curate_dry_run_prints_coverage_and_calls_nothing(self):
+        # Given
+        runner = mock.Mock()
+
+        # When
+        with mock.patch.object(review, "default_runner", runner):
+            code, out, _ = self.cli("curate", "--dry-run")
+
+        # Then
+        self.assertEqual(code, 0)
+        self.assertIn("coverage: 0 days of usage log (usage kinds need 30, prune needs 90)", out)
+        self.assertIn("worst_case_spend: USD 0.00", out)
+        self.assertIn("similarity_method: none", out)
+        runner.assert_not_called()
+
+    def test_curate_dry_run_json_has_the_gate(self):
+        # Given
+        # an empty usage log under the fake home
+
+        # When
+        code, out, _ = self.cli("curate", "--dry-run", "--json")
+
+        # Then
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["gate"]["coverage_days"], 0)
+        self.assertEqual(data["candidates"], [])
+
+    def test_curate_dry_run_works_without_a_state_dir(self):
+        # Given
+        shutil.rmtree(self.state)
+
+        # When
+        code, out, _ = self.cli("curate", "--dry-run")
+
+        # Then
+        self.assertEqual(code, 0)
+        self.assertFalse(os.path.exists(self.state))
+
+    def test_curate_refuses_inside_a_reviewer_child(self):
+        # Given
+        with mock.patch.dict(os.environ, {review.CHILD_ENV: "1"}):
+            # When
+            code, _, errout = self.cli("curate", "--dry-run")
+
+        # Then
+        self.assertEqual(code, 2)
+        self.assertIn("refusing to curate", errout)
+
+    def test_curate_refuses_when_off(self):
+        # Given
+        cfg = dict(cli.load_config(), curate_enabled=False)
+
+        # When
+        with mock.patch.object(cli, "load_config", lambda: cfg):
+            code, _, errout = self.cli("curate")
+
+        # Then
+        self.assertEqual(code, 2)
+        self.assertIn("curate_enabled", errout)
+
+    def test_curate_rejects_a_max_calls_outside_the_range(self):
+        # Given
+        # the range is 0 to 20
+
+        # When
+        code, _, errout = self.cli("curate", "--max-calls", "21")
+
+        # Then
+        self.assertEqual(code, 1)
+        self.assertIn("--max-calls must be from 0 to 20", errout)
+
+    def test_curate_real_run_without_coverage_skips_and_calls_nothing(self):
+        # Given
+        runner = mock.Mock()
+
+        # When
+        with mock.patch.object(review, "default_runner", runner):
+            code, out, _ = self.cli("curate")
+
+        # Then
+        self.assertEqual(code, 0)
+        self.assertIn("status: skipped (coverage)", out)
+        self.assertIn("staged: 0", out)
+        runner.assert_not_called()
+
+    def test_curate_auth_error_exits_2_with_the_token_message(self):
+        # Given
+        def fail(*args, **kwargs):
+            raise review.AuthError("x")
+
+        # When
+        with mock.patch.object(curate, "curate_pass", fail):
+            code, _, errout = self.cli("curate")
+
+        # Then
+        self.assertEqual(code, 2)
+        self.assertIn(review.AUTH_MESSAGE, errout)
+
+    def test_curate_passes_kinds_limits_and_a_spend_gate(self):
+        # Given
+        seen = {}
+
+        def fake(state, cfg, kb_root, runner, now, rows, allow_call, log, kinds=None, dry_run=False, max_calls=None, **rest):
+            seen.update(kinds=kinds, max_calls=max_calls, dry_run=dry_run, first=allow_call())
+            runner_used = runner
+            with mock.patch.object(review, "default_runner", lambda *a, **k: "answer"):
+                runner_used("s", "i", "m", 0.3)
+            seen["second"] = allow_call()
+            return {"status": "ok", "reason": None, "calls": 1, "staged": 0, "ids": [], "by_kind": {}, "gate": {},
+                    "candidates": [], "worst_case_usd": 0.0}
+
+        # When
+        with mock.patch.object(curate, "curate_pass", fake):
+            code, _, _ = self.cli("curate", "--kind", "shorten", "--kind", "gap", "--kind", "shorten",
+                                  "--max-calls", "2", "--max-usd", "0.4")
+
+        # Then
+        self.assertEqual(code, 0)
+        self.assertEqual((seen["kinds"], seen["max_calls"], seen["dry_run"]), (["shorten", "gap"], 2, False))
+        self.assertIsNone(seen["first"])
+        self.assertEqual(seen["second"], "spend")
+
+    def test_review_list_shows_the_upkeep_block_and_json_key(self):
+        # Given
+        cid = self.stage()
+
+        # When
+        code, out, _ = self.cli("review", "list")
+        json_code, json_out, _ = self.cli("review", "list", "--json")
+
+        # Then
+        self.assertEqual(code, 0)
+        self.assertIn("upkeep proposals:", out)
+        self.assertNotIn("no proposals", out)
+        self.assertIn(cid, out)
+        self.assertEqual(json_code, 0)
+        data = json.loads(json_out)
+        self.assertEqual(sorted(data), ["filtered", "items", "upkeep"])
+        self.assertEqual(data["upkeep"][0]["id"], cid)
+
+    def test_review_list_with_nothing_staged_keeps_the_old_text(self):
+        # Given
+        # an empty state dir
+
+        # When
+        code, out, _ = self.cli("review", "list")
+
+        # Then
+        self.assertEqual((code, out), (0, "no proposals\n"))
+
+    def test_review_show_prints_an_upkeep_proposal(self):
+        # Given
+        cid = self.stage()
+
+        # When
+        code, out, _ = self.cli("review", "show", cid)
+
+        # Then
+        self.assertEqual(code, 0)
+        self.assertIn("how to rotate the token", out)
+
+    def test_accept_store_or_revision_on_an_upkeep_id_is_a_usage_error(self):
+        # Given
+        cid = self.stage()
+
+        # When
+        store_code, _, store_err = self.cli("review", "accept", cid, "--store", "private")
+        revision_code, _, _ = self.cli("review", "accept", cid, "--revision")
+
+        # Then
+        self.assertEqual((store_code, revision_code), (1, 1))
+        self.assertIn("session proposals only", store_err)
+        self.assertEqual(curate.count_pending(self.state), 1)
+
+    def test_accept_and_reject_route_upkeep_ids(self):
+        # Given
+        first = self.stage()
+
+        # When
+        accept_code, accept_out, _ = self.cli("review", "accept", first)
+        second = self.stage()
+        reject_code, _, _ = self.cli("review", "reject", second, "--reason", "no")
+
+        # Then
+        self.assertEqual((accept_code, reject_code), (0, 0))
+        self.assertIn(first, accept_out)
+        self.assertEqual(curate.count_pending(self.state), 0)
+
+    def test_apply_marks_without_a_marks_file_exits_0(self):
+        # Given
+        # no marks file under the fake home
+
+        # When
+        code, out, _ = self.cli("review", "apply-marks")
+
+        # Then
+        self.assertEqual(code, 0)
+        self.assertIn("marks: accepted 0, rejected 0, stale 0, refused 0", out)
+
+    def test_apply_marks_busy_lock_exits_0_quietly(self):
+        # Given
+        def busy(*args, **kwargs):
+            raise review.ReviewBusy("another review is running")
+
+        # When
+        with mock.patch.object(marks, "apply_marks", busy):
+            code, out, errout = self.cli("review", "apply-marks")
+
+        # Then
+        self.assertEqual((code, out, errout), (0, "", ""))
+
+    def test_apply_marks_bad_file_exits_2_with_one_line(self):
+        # Given
+        path = marks.marks_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as fh:
+            fh.write("{not json")
+
+        # When
+        code, _, errout = self.cli("review", "apply-marks")
+
+        # Then
+        self.assertEqual(code, 2)
+        self.assertEqual(len(errout.strip().splitlines()), 1)
+        self.assertTrue(errout.startswith("kb-learn: "))
+
+    def test_apply_marks_never_rewrites_the_file_for_a_non_default_state_dir(self):
+        # Given
+        seen = {}
+
+        def fake(state, kb_root, path, dry_run=False, log=None, holds_lock=False, rewrite_file=True):
+            seen.update(rewrite=rewrite_file, dry=dry_run)
+            return {"accepted": 0, "rejected": 0, "stale": 0, "refused": 0, "stale_ids": []}
+
+        # When
+        with mock.patch.object(marks, "apply_marks", fake):
+            code, out, _ = self.cli("review", "apply-marks", "--dry-run")
+
+        # Then
+        self.assertEqual(code, 0)
+        self.assertEqual(seen, {"rewrite": False, "dry": True})
+        self.assertIn("(dry run)", out)
+
+    def test_review_export_says_why_nothing_is_written_for_a_non_default_state_dir(self):
+        # Given
+        # KB_LEARN_STATE is a temp dir, not the default
+
+        # When
+        code, out, _ = self.cli("review", "export")
+
+        # Then
+        self.assertEqual(code, 0)
+        self.assertIn("not written: the state dir is not the default", out)
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(marks.marks_path()), review_queue.QUEUE_NAME)))
+
+    def test_queue_export_runs_after_the_decisions_and_never_changes_the_exit_code(self):
+        # Given
+        calls = []
+
+        def boom(state, default, *rest, **kw):
+            calls.append(state)
+            raise RuntimeError("export broke")
+
+        cid = self.stage()
+
+        # When
+        with mock.patch.object(review_queue, "export_if_default", boom):
+            reject_code, _, _ = self.cli("review", "reject", cid)
+            list_code, _, _ = self.cli("review", "list")
+            dry_code, _, _ = self.cli("curate", "--dry-run")
+
+        # Then
+        self.assertEqual((reject_code, list_code, dry_code), (0, 0, 0))
+        self.assertEqual(len(calls), 2)
+
+    def test_status_line_counts_session_and_upkeep_proposals(self):
+        # Given
+        self.stage()
+
+        # When
+        code, out, _ = self.cli("status", "--line")
+
+        # Then
+        self.assertEqual(code, 0)
+        self.assertEqual(out.splitlines()[0], "kb-learn: 1 proposals waiting (kb-learn review list)")
+
+    def test_status_prints_the_curation_lines(self):
+        # Given
+        self.stage()
+
+        # When
+        code, out, _ = self.cli("status")
+
+        # Then
+        self.assertEqual(code, 0)
+        self.assertIn("curation_pending: 1\n", out)
+        self.assertIn("curation_last_pass: never\n", out)
+        self.assertIn("curation_coverage_days: 0\n", out)
 
 
 if __name__ == "__main__":

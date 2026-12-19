@@ -1,0 +1,7 @@
+{
+  "split": "dev",
+  "kb": "main",
+  "kind": "merge",
+  "payload": {"keep": "deploy-staging-with-the-release-script", "retire": "deploy-production-needs-two-approvals", "co_open_sessions": 5, "overlap": 0.5},
+  "expect": {"outcome": "decline"}
+}

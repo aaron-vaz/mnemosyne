@@ -1,0 +1,7 @@
+{
+  "split": "dev",
+  "kb": "main",
+  "kind": "salvage",
+  "payload": {"entry": "freeze-window-before-release", "related": ["release-checklist", "deploy-staging-with-the-release-script"]},
+  "expect": {"outcome": "add", "anchors": [["14:00"], ["18:00"]], "slugs": ["release-checklist"]}
+}

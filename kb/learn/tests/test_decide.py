@@ -162,7 +162,7 @@ class ListShowTest(DecideCase):
         code, out, _ = self.review("list", "--json")
         self.assertEqual(code, 0)
         envelope = json.loads(out)
-        self.assertEqual(sorted(envelope), ["filtered", "items"])
+        self.assertEqual(sorted(envelope), ["filtered", "items", "upkeep"])
         self.assertEqual(envelope["filtered"], 0)
         rows = envelope["items"]
         self.assertEqual(rows[0]["id"], ID)
@@ -175,7 +175,7 @@ class ListShowTest(DecideCase):
     def test_an_empty_list_says_so_and_exits_0(self):
         code, out, _ = self.review("list")
         self.assertEqual((code, out.strip()), (0, "no proposals"))
-        self.assertEqual(json.loads(self.review("list", "--json")[1]), {"items": [], "filtered": 0})
+        self.assertEqual(json.loads(self.review("list", "--json")[1]), {"items": [], "filtered": 0, "upkeep": []})
 
     def test_no_state_dir_is_an_empty_list_and_is_not_created(self):
         shutil.rmtree(self.state)

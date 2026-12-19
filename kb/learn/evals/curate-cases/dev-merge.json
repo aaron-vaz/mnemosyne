@@ -1,0 +1,7 @@
+{
+  "split": "dev",
+  "kb": "main",
+  "kind": "merge",
+  "payload": {"keep": "pin-dependency-versions", "retire": "keep-the-lock-file-committed", "co_open_sessions": 6, "overlap": 0.55},
+  "expect": {"outcome": "merge", "anchors": [["exact version"], ["lock file"], ["caret", "tilde", "range"]], "max_description": 300}
+}

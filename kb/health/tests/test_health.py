@@ -460,6 +460,21 @@ class ScheduleCard(Base):
     def test_systemd_not_enabled_warn(self):
         self.assertEqual(("warn", ["schedule-not-loaded"]), self.sched(self.SYSTEMD % ("installed", "no"))[:2])
 
+    def test_marks_watcher_figure_follows_the_status_line(self):
+        # Given
+        text = self.LAUNCHD % ("installed", "yes")
+
+        # When
+        installed = self.sched(text + "marks_watcher: yes\n")
+        missing = self.sched(text + "marks_watcher: no\n")
+        old_status = self.sched(text)
+
+        # Then
+        self.assertEqual("yes", installed[2]["marks_watcher"])
+        self.assertEqual("no", missing[2]["marks_watcher"])
+        self.assertEqual("unknown", old_status[2]["marks_watcher"])
+        self.assertEqual("ok", missing[0])
+
     def test_no_scheduler_neutral(self):
         self.assertEqual(("neutral", ["no-scheduler"]), self.sched("schedule_platform: none (no launchctl or systemctl)\n")[:2])
 

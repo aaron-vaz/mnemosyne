@@ -575,6 +575,7 @@ def card_reviewer_schedule(ctx):
     figures = {"platform": "launchd" if platform.startswith("macos") else "systemd" if platform.startswith("linux") else "none"}
     if figures["platform"] == "none":
         return "neutral", ["schedule-unknown"], figures
+    figures["marks_watcher"] = parsed.get("marks_watcher", "unknown").split(" ")[0]
     acc = _Acc()
     acc.figures = figures
     files = [m.group(1) for m in re.finditer(r"^job_file: .*\((.*)\)\s*$", text, re.M)]

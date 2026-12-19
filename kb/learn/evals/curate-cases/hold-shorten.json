@@ -1,0 +1,7 @@
+{
+  "split": "holdout",
+  "kb": "main",
+  "kind": "shorten",
+  "payload": {"entry": "paginate-list-endpoints"},
+  "expect": {"outcome": "write", "anchors": [["page"], ["cursor"]], "max_description": 200}
+}

@@ -5,6 +5,7 @@ Import from another kb/ script: sys.path.insert(0, os.path.dirname(os.path.realp
 """
 from __future__ import annotations
 
+import calendar
 import os
 import re
 import sys
@@ -214,6 +215,50 @@ def read_events(days=None, environ=None):
 def usage_only(rows):
     """The one filter for usage figures: rows an agent or a person caused."""
     return [row for row in rows if row["actor"] in USAGE_ACTORS]
+
+
+def ts_epoch(text):
+    """UTC epoch seconds for a row timestamp, None when unreadable."""
+    try:
+        return calendar.timegm(time.strptime(text, TS_FORMAT))
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def day_of(epoch):
+    return int(epoch // 86400)
+
+
+def timed_rows(rows, now):
+    """(epoch, row) for rows with a readable time not after now."""
+    out = []
+    for row in rows:
+        epoch = ts_epoch(row.get("ts"))
+        if epoch is not None and epoch <= now:
+            out.append((epoch, row))
+    return out
+
+
+def in_window(items, now, days):
+    first = day_of(now) - days + 1
+    return [(epoch, row) for epoch, row in items if day_of(epoch) >= first]
+
+
+def surfaced_slugs(items, now, days):
+    """{(slug, private)} named by push, search or open rows in the window; the token "x:p" marks a private entry."""
+    seen = set()
+    for _epoch, row in in_window(items, now, days):
+        if row["event"] in ("push", "search", "open"):
+            seen.update((token[:-2], True) if token.endswith(":p") else (token, False) for token in row["slugs"])
+    return seen
+
+
+def coverage_days(rows, now):
+    """Whole days the log covers: 0 with no readable row up to now, else today minus the earliest row's day."""
+    items = timed_rows(rows, now)
+    if not items:
+        return 0
+    return day_of(now) - day_of(min(epoch for epoch, _row in items))
 
 
 def rotate(max_bytes=5 * 1024 * 1024, environ=None):

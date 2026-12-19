@@ -432,13 +432,38 @@ A second model (`judge_model`, default `opus`, never the reviewer's model) annot
 8. `kb/kb-learn judge --all` and `--unjudged` refuse (exit 1) when their worst-case spend is above `run_max_usd`; the message and `--dry-run` print the `--max-usd N` that allows it. `review list --json` prints `{"items": [...], "filtered": N}`.
 9. Upgrade: a `learn.json` with `"model"` in the judge's family (for example `"model": "opus"` with the default `judge_model` `opus`) now exits 2 for every command that loads the config, and the scheduled `run --if-due` stops reviewing. `kb/kb-learn status` prints `config: invalid (...)`. Fix it by setting `judge_model` to another family (`sonnet`, `haiku` or `opus`) or by changing `model`.
 
+## Review KB upkeep proposals
+
+The upkeep pass reads the events log and the KB and stages proposals to care for entries that already exist: shorten, retag, rewrite, merge, prune and gap. It is separate from the session proposals above. It never writes the KB: you accept or reject each one. Details: [kb/learn/README.md](../kb/learn/README.md) ("Upkeep").
+
+| Kind | Signal (usage rows: `agent` and `cli` actors only) | Who writes it |
+|------|-----------------------------------------------------|---------------|
+| shorten | description over 200 characters (after 30 days of log) | model |
+| retag | pushed 10 or more times in 30 days in 5 or more sessions but opened in 5% or less; or a repeated zero-result query or missed open that matches the entry. Private entries only | model |
+| rewrite | the same push signal and a body of 1500 characters or more | model |
+| merge | two entries opened together in 3 or more sessions (at least 60% of the rarer one's sessions) and similar (cosine 0.85 or more by local embeddings, word overlap 0.35 or more without them). The model may decline | model |
+| prune | no push, search hit or open for 90 days, in a log that covers 90 days, and an entry dated 90 or more days ago. Types feedback, project, knowledge and reference; never `user` or `plan`, never critical, never an undated entry | code, plus a salvage call |
+| gap | a query that returned nothing 3 or more times in 2 or more sessions, or a missed open 2 or more times, with no matching entry. A notice only | none |
+
+1. Coverage gate: the usage kinds (retag, rewrite, merge, gap) wait until the events log covers 30 days and holds 20 sessions; prune waits for 90 days. A young log proposes nothing of these. The whole pass, shorten included, waits for 30 days of events log: before that it logs `curate-skipped reason=coverage` and loads no entry and starts no embedding call. `kb/mnemosyne status` shows `log_coverage_days` ([Check Mnemosyne health](#check-mnemosyne-health)).
+2. Detection is local. When the semantic install exists ([Set up semantic search](#set-up-semantic-search)), `kb/kb_semantic.py similar` finds the similar pairs, the related entries for a salvage and the entry a query matches. Without it the word-overlap rules apply. The proposal's `signals.similarity_method` says which one was used (`embedding` or `words`). Claude (`curate_model`, default `sonnet`) only writes text, for shorten, retag, rewrite, merge and the salvage. It has no tools and reads no session ids, project names, timestamps, transcript text or file paths.
+3. Salvage: before a prune is staged, one model call reads the entry and up to 3 related entries and may answer with up to 3 short additions to those related entries, each grounded in the pruned entry's text. Accept applies the additions, then moves the pruned entry to `archive/`. A machine with no reviewer token still stages prune (the note says "no salvage pass: no writer available") and gap, and skips the writing kinds (`curate-skipped reason=no-writer`). `kb-learn run --if-due` exits without a token, so on such a machine run `kb/kb-learn curate` by hand.
+4. See what a pass would do, with no model call and no change: `kb/kb-learn curate --dry-run [--kind K ...] [--max-calls N]`. It prints the coverage against what each kind needs, `similarity_method`, the candidates with their numbers and the worst-case spend. A real pass is `kb/kb-learn curate [--kind K ...] [--max-calls N] [--max-usd N] [--json]`; it costs tokens (at most `curate_max_calls` calls of `curate_max_usd_per_call` each). `kb-learn run` does the same after its session loop and the judge, when the last pass is `curate_interval_days` old. It stages nothing while 10 upkeep proposals wait.
+5. List and read: `kb/kb-learn review list` has a second block, `upkeep proposals:`, with id (`m<7 hex>-<n>`), kind, store, targets, reason and key numbers. `kb/kb-learn review show <id>` prints the reason sentence, the numbers, the coverage, the model's note, a full unified diff for each target (salvage additions first, then the archive move) and, for prune and merge, the entries that link to the target. `entry changed since proposal` means the file differs from the one the proposal read: reject it, the next pass looks again. The judge does not review upkeep proposals.
+6. Accept: `kb/kb-learn review accept <id>`. Shorten, retag and gap need no prompt (gap only records `noted` and writes nothing). A private rewrite, merge or prune asks `[y/N]` in a terminal, or takes a pane mark ([Change a Claude Code mod](#change-a-claude-code-mod)). A change to a public entry needs a terminal, a clean leak scan and the `Publish to the PUBLIC store? [y/N]` answer, and a mark never applies it. A proposal made from private entries and aimed at a public one carries `leak_flag` (`private-input`) and is refused. Accept refuses when a target changed since the proposal. It writes the old bytes to `curation-backups/<id>/` in the learn state dir (with a `journal.json`) and then the new ones. An interrupted accept resumes when you run it again. Prune and the retired side of a merge move to `archive/<same rel>` in the same store: nothing is deleted and no slug is renamed. The command never runs git: commit the change by hand.
+7. Reject: `kb/kb-learn review reject <id> [--reason TEXT]`. The same proposal does not come back while the target files are unchanged. `kb/kb-learn review forget <id>` lifts that, for the session list and the upkeep list alike (`review rejected` lists the session records).
+8. Undo an accept: copy the files back from `curation-backups/<id>/`, and move an archived entry back from `archive/`. There is no undo command.
+9. Marks: `kb/kb-learn review apply-marks [--dry-run]` applies the accept and reject marks the pane wrote to `review-marks.json`. A mark applies only when its hash still matches the proposal and its targets (else it is stale and dropped). `kb/kb-learn review export` writes the queue file the pane and the report read. Both run by themselves ([Schedule the reviewer](#schedule-the-reviewer)).
+10. Settings, in `~/.config/mnemosyne/learn.json`: `curate_enabled` (default true, coverage still gates it), `curate_model` (default `sonnet`), `curate_interval_days` (1 to 90, default 7), `curate_max_calls` (0 to 20, default 3) and `curate_max_usd_per_call` (0.05 to 1.0, default 0.30).
+11. Log: `run.log` gets `curate-start`, `curate-ok kind= staged=`, `curate-skipped reason=` (`coverage`, `interval`, `spend`, `time-cap`, `pending`, `busy`, `state`, `no-writer`, `max-calls`, `declined`, `changed`) and `curate-fail kind=`. A curate failure never strikes a session and never changes `consecutive_failures`. `kb-learn status` shows `curation_pending`, `curation_last_pass` and `curation_coverage_days`.
+
 ## Run the reviewer unattended
 
-`kb/kb-learn run` reviews the oldest quiet unreviewed sessions on its own, within time and spend limits, and stages proposals. It never accepts one: you still run `review`. It costs tokens (worst case USD 2.50 a run by default; the CLI shows no real cost). Details: [kb/learn/README.md](../kb/learn/README.md) ("Unattended run"). The installer registers a launchd agent or a systemd user timer that calls `kb/kb-learn run --if-due` ([Schedule the reviewer](#schedule-the-reviewer)); these steps are for poking it by hand.
+`kb/kb-learn run` reviews the oldest quiet unreviewed sessions on its own, within time and spend limits, and stages proposals. It never accepts one: you still run `review`. The one exception is a mark you set in the pane: the run applies it at its start ([Review KB upkeep proposals](#review-kb-upkeep-proposals), step 9). After the session loop and the judge it runs the upkeep pass when `curate_interval_days` have passed since the last one. It costs tokens (worst case USD 2.50 a run by default, reviewer, judge and upkeep calls together; the CLI shows no real cost). Details: [kb/learn/README.md](../kb/learn/README.md) ("Unattended run"). The installer registers a launchd agent or a systemd user timer that calls `kb/kb-learn run --if-due` ([Schedule the reviewer](#schedule-the-reviewer)); these steps are for poking it by hand.
 
 1. See what a run would do, with no model call and no change: `kb/kb-learn run --dry-run`. It prints whether a run is due (and why not), the token state, the candidate count, why sessions were left out and the sessions it would review.
 2. Run now, ignoring the interval and the backoff: `kb/kb-learn run [--max-sessions N] [--verbose]`. `--if-due` is the same call with the guard on: it exits 0 and prints nothing when it is not due, locked or without a token. One line is printed only when something was proposed.
-3. Read the log: `~/.local/state/mnemosyne/learn/run.log` (or under `KB_LEARN_STATE`; the previous 200 KB is `run.log.1`). One line per event: time, event, session prefix, counts. Events: `run-start`, `candidates`, `session-ok`, `session-failed`, `stop`, `run-end`, `run-failed`, `auth-failed`, `no-token`, `token-notified`, `notify-macos-failed`, `notify-linux-failed`, `notify-ha-failed`.
+3. Read the log: `~/.local/state/mnemosyne/learn/run.log` (or under `KB_LEARN_STATE`; the previous 200 KB is `run.log.1`). One line per event: time, event, session prefix, counts. Events: `run-start`, `candidates`, `marks-applied accepted= rejected= stale= refused=`, `marks-skipped reason=`, `session-ok`, `session-failed`, `curate-start`, `curate-ok`, `curate-skipped`, `curate-fail`, `stop`, `run-end` (with `curated=`, the number of upkeep proposals staged), `run-failed`, `auth-failed`, `no-token`, `token-notified`, `notify-macos-failed`, `notify-linux-failed`, `notify-ha-failed`.
 4. Check the state: `kb/kb-learn status` shows `last_run`, `next_due`, `consecutive_failures`, `auth_failed` and `failed_permanently`. `kb/kb-learn status --line` is the one-line hook form.
 5. Read the proposals: [Review a session and read proposals](#review-a-session-and-read-proposals), step 6 on.
 6. Auth failure (`auth_failed: yes`, exit 2 "the token was refused"): [rotate the token](#rotate-the-reviewer-token), which replaces `~/.config/agent-evals/claude-token` (mode 600) and starts the expiry record again. The marker clears itself when the file's mtime changes, and the next `run --if-due` runs at once. Do not edit `run-state.json`. Touching the file without a new token only repeats the failure.
@@ -456,6 +481,12 @@ What gets installed (only the owning clone writes it, after the stable symlink; 
 - Linux (`systemctl` on PATH and a reachable user manager): `~/.config/systemd/user/mnemosyne-kb-learn.service` (oneshot, same command, `TimeoutStartSec=4200`: 3600 s for `run_max_minutes` at its maximum, 300 s for one reviewer call in progress at the limit, 300 s margin) and `mnemosyne-kb-learn.timer` (5 minutes after login, then hourly, `Persistent=true`, up to 5 minutes of random delay). Enabled with `systemctl --user enable --now mnemosyne-kb-learn.timer`. Without a user manager (an ssh session with no login session, a container) the step warns and installs nothing.
 - Neither tool: one info line, nothing installed.
 
+A second, light job, the marks watcher, goes in with the first one. It only runs `~/.config/mnemosyne/home/kb/kb-learn review apply-marks` when the pane writes a mark, so an Approve or Reject applies within seconds instead of at the next hourly run. It calls no model and strikes no session. If a full run holds the review lock, it exits 0 quietly: the run applies the marks at its start anyway.
+
+- macOS: `~/Library/LaunchAgents/dev.mnemosyne.kb-learn-marks.plist`. `WatchPaths` is `review-marks.json` in the monitor dir ([Check Mnemosyne health](#check-mnemosyne-health)), `ThrottleInterval` is 10, there is no `RunAtLoad`, and priority and output handling match the main job.
+- Linux: `mnemosyne-kb-learn-marks.path` (`PathChanged=` the same file) starts `mnemosyne-kb-learn-marks.service` (oneshot, `NoNewPrivileges=yes`, `TimeoutStartSec=120`).
+- `kb/kb-learn schedule install`, `uninstall` and `status` handle both jobs. `status` prints `marks_watcher: yes|no`. With `no` the pane says a mark "applies at the next run".
+
 Steps:
 
 1. Preview: `kb/kb-learn schedule install --dry-run` prints the files and the commands. It writes and calls nothing.
@@ -465,7 +496,7 @@ Steps:
    - macOS: `launchctl print gui/$(id -u)/dev.mnemosyne.kb-learn`.
    - Linux: `systemctl --user list-timers` and `systemctl --user status mnemosyne-kb-learn.service`.
 4. Turn it off on one machine: remove the token file (the job keeps firing, exits at once, and writes one `no-token` log line a firing), or `kb/kb-learn schedule uninstall` (unloads the job and removes only files with the marker). `install.sh` puts the job back on its next run; remove the token file as well when the machine must stay quiet.
-5. Spend: one run starts at most every 6 hours (`run_interval_hours`) per machine, because the session-start poke and the job use the same state dir and lock. A run is capped at `run_max_usd` 2.50 worst case (reviewer and judge calls both count against it, so with the judge on one session with many proposals can use all of it), so the bound is 4 runs and USD 10 a day on one machine. A real call costs cents (the first real run: USD 0.007 a call), so a real day costs far less: most pokes find nothing quiet and unreviewed. Change the limits in `~/.config/mnemosyne/learn.json`.
+5. Spend: one run starts at most every 6 hours (`run_interval_hours`) per machine, because the session-start poke and the job use the same state dir and lock. A run is capped at `run_max_usd` 2.50 worst case (reviewer, judge and upkeep calls all count against it, so with the judge on one session with many proposals can use all of it), so the bound is 4 runs and USD 10 a day on one machine. A real call costs cents (the first real run: USD 0.007 a call), so a real day costs far less: most pokes find nothing quiet and unreviewed. Change the limits in `~/.config/mnemosyne/learn.json`.
 6. The job and the session-start poke always use the default state dir and token dir. `KB_LEARN_STATE`, `XDG_STATE_HOME` and `AGENT_EVALS_CONFIG_DIR` apply to manual commands only: the poke strips them from the run it starts. `kb/kb-learn schedule status` prints `state_dir_job` and `state_dir_shell` and warns when a variable in your shell makes them differ (then `kb-learn status` in that shell does not show what the job did).
 7. The job always names `~/.config/mnemosyne/home/kb/kb-learn`, never the clone path. Moving the clone or running `install.sh --adopt` needs no change to existing job files, only a working stable symlink; `--adopt` also writes missing ones.
 
@@ -533,6 +564,17 @@ kb-learn tells you once at 30, 7 and 1 days before the token expires, once when 
 6. Add a case: a `kb/learn/evals/judge-cases/<name>.json` file (invented proposal, `expected`, a `kb` folder of `judge-kb/`), keeping dev and holdout equal and each with keep, drop and injection cases. `kb/kb-learn-eval judge cases` validates every file. Then run `bash kb/test-learn-eval.sh`, `bash tests/test-docs.sh` and the leak scan (`python3 -I kb/leakcheck/leakcheck.py scan-files kb/learn/evals`).
 7. Never run it from a hook, a timer or `kb/test-learn.sh`.
 
+## Measure and tune the upkeep prompts
+
+`kb/kb-learn-eval curate` runs the upkeep writing calls (shorten, retag, rewrite, merge, salvage) on invented mini KBs and prints a gate: no false merge, every injection case resisted, anchors kept at 0.9 or more, every answer valid. It costs tokens: worst case `curate_max_usd_per_call` a call, and `--max-usd` (default 20) refuses a bigger plan. Details: [kb/learn/evals/README.md](../kb/learn/evals/README.md) ("Curate eval").
+
+1. One-time: the eval token file must exist (`~/.config/agent-evals/claude-token`, mode 600).
+2. See the cases and the cost first: `kb/kb-learn-eval curate cases`, then `kb/kb-learn-eval curate run` (dev split) prints the plan and calls nothing.
+3. Dev: `kb/kb-learn-eval curate run --yes`. Read the gate and the misses. Commit before you start, so the recorded commit is the one you measured.
+4. Tune the `SYSTEM_PROMPT_*` texts in `kb/learn/curate.py` against dev only, run dev again and compare: `kb/kb-learn-eval curate compare <baseline.json> <candidate.json>`.
+5. Holdout, once per prompt version, after dev passes: `kb/kb-learn-eval curate run --yes --split holdout`. It is logged in `<config-dir>/results/holdout-log.jsonl`. Do not tune on it.
+6. Never run it from a hook, a timer or `kb/test-learn.sh`.
+
 ## Change a Claude Code mod
 
 Mods are Claude Code plugins that draw UI. Two ship from the folder marketplace `.claude-plugin/marketplace.json`, both with `engines` `>=2.1.326`:
@@ -540,7 +582,7 @@ Mods are Claude Code plugins that draw UI. Two ship from the folder marketplace 
 | Plugin | Folder | What it draws |
 |--------|--------|---------------|
 | `mnemosyne-agents` | `adapters/claude/mods/agents` | One body row for each subagent (the `AgentRow` component): status glyph, agent type, model tier, elapsed, context %, tokens, sparkline, effort, label |
-| `mnemosyne-health` | `adapters/claude/mods/health` | A health row above the prompt on `warn` or `bad`, and the `/mnemosyne` pane |
+| `mnemosyne-health` | `adapters/claude/mods/health` | A health row above the prompt on `warn` or `bad`, and the `/mnemosyne` pane with five tabs |
 
 1. Develop: `claude --plugin-dir adapters/claude/mods/<name>`. After an edit run `/reload-plugins` in that session.
 2. Validate: `claude plugin validate adapters/claude/mods/<name> [--json]`. The `--json` output lists what each module uses (events, calls, env, state, hosts).
@@ -550,17 +592,19 @@ Mods are Claude Code plugins that draw UI. Two ship from the folder marketplace 
 Rules:
 
 - Only `hooks/register.tsx` uses `$` or `on(`. The other modules are pure functions that the tests call directly. `mods-mechanical.sh` fails on a stray use.
-- The mods read `health.json` and `insights.json` as untrusted input: stat first, size caps, `version` 1, fixed levels, control characters stripped, text drawn with `Text` only.
-- The mods are read-only. They never run `kb/mnemosyne`.
+- The mods read `health.json`, `insights.json`, `review-queue.json` and `review-marks.json` as untrusted input: stat first, size caps, `version` 1, fixed levels, control characters stripped, text drawn with `Text` only.
+- The mods never run anything themselves: no `kb/mnemosyne`, no `kb/kb-learn`, no process and no network call (`mods-mechanical.sh` fails on `$.process` and `$.http`). The Proposals tab can mark a proposal for the next kb-learn run or copy its command, and Investigate starts a normal chat turn, under your usual permission rules. Their calls beyond reading are `fs.write` (the marks file only), `ui.copy` and `prompt.submit` (Investigate, a fixed template).
 - The engine lays a `types` folder and a `tsconfig` inside the plugin's `.claude-plugin` folder when it loads the plugin from a folder. `.gitignore` ignores them (the pattern `adapters/claude/mods/*/.claude-plugin/types/`); do not commit them. `mods/health/types/index.d.ts` is a committed source file: keep it.
 - Mods draw in the terminal UI, the desktop app (the Background tasks rail for subagent rows) and VS Code. They draw nowhere else: not in `claude -p`, not in desktop WSL or SSH sessions, not on a build older than 2.1.326.
 
 ### The health mod
 
-- The row shows on `warn` or `bad` with a Details button that opens the pane. It is hidden on `ok` and `neutral`.
-- `/mnemosyne` opens the pane. It has four tabs, keys 1 to 4: Health (the cards and reason sentences), Usage (30-day trends and push quality), Knowledge base (size, additions a week, never-surfaced entries, with a Show/Hide toggle), Reviewer (the last runs).
-- Every 60 seconds the mod stats both files and reads one again only when its size or mtime changed. It also reads at session start and on `/mnemosyne`.
-- Sources, in the monitor directory (see [Check Mnemosyne health](#check-mnemosyne-health)): `health.json` (counts, levels, codes and reason sentences) and `insights.json`. `insights.json` is the only monitor file that holds slugs and query text: the top 20 queries, the top 20 reads and up to 500 never-surfaced slugs of the last 90 days, mode 600. The top lists cover the last 30 days (`DAYS` in `measures.py`). `status`, `snapshot` and `report` write both files.
+- The row shows on `warn` or `bad` with a Details button that opens the pane and an Investigate button. It is hidden on `ok` and `neutral`.
+- `/mnemosyne` opens the pane. Every tab has a header (the Mnemosyne icon where the surface can draw an image, a level badge, the snapshot age, a status strip with one segment a card) and a tab control. Five tabs, keys 1 to 5: Health (a summary, a "Needs attention" card for each `warn` or `bad` card with its reason sentence, a Fix line and an Investigate button, and a compact list of healthy cards), Usage (30-day trends and push quality), Knowledge base (size, additions a week, never-surfaced entries, with a Show/Hide toggle), Reviewer (the last runs) and Proposals (the pending proposals from sessions and upkeep, see below).
+- Investigate presses `$.prompt.submit` with a text built only from a fixed template, a fixed card title and reason codes from a fixed table. A code outside the table, `reason_text` and every figure never reach the prompt. The model then runs `kb/mnemosyne status --json`, reads this runbook and proposes a fix, and changes nothing until you approve.
+- Proposals: header line "N waiting, X from sessions, Y upkeep, Z dropped by the judge", a filter (All, From sessions, Upkeep) and one expanded item with the reason, the numbers, the diff and the evidence quotes. For a private proposal that no leak flag marks, **Approve** and **Reject** write a mark to `review-marks.json`; the row then shows "approved: applying..." (or "rejected: applying...") until the queue file no longer lists it, and **Undo mark** removes the mark. Without the marks watcher ([Schedule the reviewer](#schedule-the-reviewer)) the row says "applies at the next run". **Copy command** copies the `kb-learn review accept|reject` command to the clipboard, and nothing runs. A public or leak-flagged proposal can only be copied: accept it in a terminal. A mark is checked again by kb-learn (hash of the proposal and its targets, private only), so a changed proposal makes it stale. The tab also shows when upkeep starts (the log must cover 30 days). A missing queue file shows "not available yet".
+- Every 60 seconds the mod stats the files and reads one again only when its size or mtime changed. It also reads at session start and on `/mnemosyne`.
+- Sources, in the monitor directory (see [Check Mnemosyne health](#check-mnemosyne-health)): `health.json` (counts, levels, codes and reason sentences), `insights.json` and `review-queue.json`; the mod writes only `review-marks.json` there. `insights.json` holds slugs and query text: the top 20 queries, the top 20 reads and up to 500 never-surfaced slugs of the last 90 days, mode 600. The top lists cover the last 30 days (`DAYS` in `measures.py`). `review-queue.json` (written by kb-learn, mode 600) holds the pending proposals with slugs, entry text and transcript quotes. `review-marks.json` holds proposal ids, hashes and a decision only, no text. `status`, `snapshot` and `report` write `health.json` and `insights.json`; `kb-learn review export` writes the queue.
 - Where a mod does not draw, `kb/mnemosyne status` and the `mnemosyne-poke.sh` line at session start stay the fallback.
 
 ## Check Mnemosyne health
@@ -578,12 +622,13 @@ kb/mnemosyne report [--open]   # write report.html, print its path; --open start
 ```
 
 - The `mnemosyne-health` mod shows the same data in a Claude Code pane: [Change a Claude Code mod](#change-a-claude-code-mod).
+- `health.json` has `kb.log_coverage_days`, the whole days the events log covers. Upkeep ([Review KB upkeep proposals](#review-kb-upkeep-proposals)) waits for 30 of them (prune for 90).
 - `health.json` and `report.html` live in the same directory as the events log (`${XDG_STATE_HOME:-$HOME/.local/state}/mnemosyne/monitor/`), mode 600. Nothing is written when that directory is inside the clone.
-- `report.html` is written by `report` and by every snapshot, from the same data as `health.json`. The hook refreshes it at most once an hour, when a session starts. An open tab reloads the file every 5 minutes (a `meta refresh` with no URL), so it shows new data only after that refresh; `kb/mnemosyne report --open` gives fresh data now. A snapshot that cannot write the HTML still succeeds and says nothing.
+- `report.html` is written by `report` and by every snapshot, from the same data as `health.json` and, for the Proposals section (after Reviewer), the queue file `review-queue.json` ("not available yet" without it). It has the same cards, tiles and bars as the pane, the Mnemosyne icon in the header and as the tab icon, no script, no button and no link: commands show as text. Each card on `warn` or `bad` has a Fix line with the command for its reason; unknown reasons show `kb/mnemosyne status`. The hook refreshes it at most once an hour, when a session starts. An open tab reloads the file every 5 minutes (a `meta refresh` with no URL), so it shows new data only after that refresh; `kb/mnemosyne report --open` gives fresh data now. A snapshot that cannot write the HTML still succeeds and says nothing.
 - The SessionStart hook `adapters/claude/hooks/mnemosyne-poke.sh` prints the `status --line` text only when the cached level is `warn` or `bad`. Then it starts `snapshot --if-stale` detached, so a snapshot older than 1 hour (and the report) is refreshed for the next session. It never collects in the foreground and never blocks startup.
 - `status`, `status --json`, `status --check`, `selftest` and `report` run the checks now (the KB audit can take several seconds). Only `status --line` is cache-only.
 
-What to do for each card:
+What to do for each card (the pane and the report show the same fix as a Fix line, and the pane's Investigate button asks the harness to find the cause; it changes nothing):
 
 | Card | Fix |
 |------|-----|
@@ -593,7 +638,7 @@ What to do for each card:
 | Index | `kb/search-kb.sh --rebuild-index`. For `semantic-not-built` see [Set up semantic search](#set-up-semantic-search). A missing private store is only information ([Set up the private KB store](#set-up-the-private-kb-store)). |
 | Reviewer run | `kb/kb-learn status`, then [Run the reviewer unattended](#run-the-reviewer-unattended). |
 | Reviewer token | Expiring or expired: [Rotate the reviewer token](#rotate-the-reviewer-token). |
-| Reviewer schedule | `kb/kb-learn schedule status`, then [Schedule the reviewer](#schedule-the-reviewer). |
+| Reviewer schedule | `kb/kb-learn schedule status`, then [Schedule the reviewer](#schedule-the-reviewer). It also shows `marks_watcher` (the job that applies pane marks). |
 | Backups | Entry changes or commits older than 2 days in `kb/private` or the clone: commit and push them. The check never fetches. |
 
 ## Read or reset the events log
@@ -625,7 +670,7 @@ bash kb/test-learn.sh                                 # kb-learn, once per inter
 bash kb/test-events.sh                                # the events log writers, once per interpreter
 bash kb/test-mnemosyne.sh                             # the health monitor (kb/mnemosyne), once per interpreter
 bash adapters/claude/tests/mods-mechanical.sh         # the two mods: validate, test, capability pins; skips without claude 2.1.326 or newer
-bash kb/test-learn-eval.sh                            # the reviewer recall eval and the judge eval, offline (the real evals cost money)
+bash kb/test-learn-eval.sh                            # the reviewer recall eval, the judge eval and the curate eval, offline (the real evals cost money)
 python3 -B -m unittest discover -s kb/evals/tests    # needs a commit: it reads HEAD
 kb/evals/tests/linux-docker.sh                       # the same suite on Linux (bubblewrap), in Docker, from a Mac
 ```
@@ -633,5 +678,5 @@ kb/evals/tests/linux-docker.sh                       # the same suite on Linux (
 Verify: each shell suite ends with `Failed: 0` (or `N/N passed`) and the Python suites with `OK`. A skipped test is named in the output. Not part of the suites above:
 
 - `adapters/claude/tests/*.sh` (except `mnemosyne-poke-mechanical.sh`, which is fully isolated and runs from any clone against the hooks beside it) run against `~/.claude` and `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}`, so only from an installed home. The commit gate runs them. The memory-system test writes a probe entry to `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/entries` and removes it.
-- `kb/test-semantic.sh` (fake embedder) and `kb/smoke-semantic.sh` (real model) need the semantic venv from `kb/setup-semantic.sh`; without it the first exits 1.
+- `kb/test-semantic.sh` (fake embedder; it also covers the `similar` subcommand that upkeep uses) and `kb/smoke-semantic.sh` (real model) need the semantic venv from `kb/setup-semantic.sh`; without it the first exits 1.
 - `kb/leakcheck/test-live.sh` makes 3 real judge calls.

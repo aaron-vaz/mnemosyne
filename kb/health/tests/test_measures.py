@@ -252,6 +252,17 @@ class KbTest(Base):
         self.assertEqual(3, kb["never_surfaced_30d"])
         self.assertEqual(2, kb["never_surfaced_90d"])
 
+    def test_log_coverage_days_is_the_span_to_the_earliest_row(self):
+        # Given
+        # events written in setUp, the earliest is 60 days old
+
+        # When
+        kb = self.measures()["kb"]
+
+        # Then
+        self.assertEqual(60, kb["log_coverage_days"])
+        self.assertIsInstance(kb["log_coverage_days"], int)
+
     def test_unknown_type_values_are_counted_as_other_and_never_copied(self):
         # Given
         hostile = "secret-description-pasted-here"

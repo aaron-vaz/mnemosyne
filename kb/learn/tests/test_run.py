@@ -26,10 +26,15 @@ sys.path.insert(0, LEARN)
 sys.path.insert(0, HERE)
 
 import cli  # noqa: E402
+import curate  # noqa: E402
+import decide  # noqa: E402
+import marks  # noqa: E402
 import notify  # noqa: E402
 import review  # noqa: E402
+import review_queue  # noqa: E402
 import run  # noqa: E402
 import judge  # noqa: E402
+from test_decide_upkeep import BATCH, entry_bytes, signals_for  # noqa: E402
 from test_judge import keep, drop  # noqa: E402
 from test_review import (  # noqa: E402
     QUOTE_ONE, QUOTE_TWO, QUOTE_THREE, FakeRunner, ReviewCase, proposal, session_records, write_jsonl)
@@ -48,15 +53,29 @@ def session_id(n):
 class RunCase(ReviewCase):
     # The judge is off unless a test class turns it on, so the reviewer-only tests keep their call counts.
     JUDGE = False
+    CURATE = False
 
     def setUp(self):
         super().setUp()
         if not self.JUDGE:
             self.write_config("{}")
-        patcher = mock.patch.dict(os.environ, {"KB_LEARN_TEST": "1", "KB_LEARN_NOW": NOW})
+        patcher = mock.patch.dict(os.environ, {"KB_LEARN_TEST": "1", "KB_LEARN_NOW": NOW,
+                                               "KB_EVENTS_LOG": os.path.join(self.tmp, "monitor", "events.log")})
         patcher.start()
         self.addCleanup(patcher.stop)
         os.environ.pop(review.CHILD_ENV, None)
+        # Curation is off unless a test class turns it on, so the reviewer-only tests keep their call counts.
+        self.curate_config = {"curate_enabled": self.CURATE}
+        real_load_config = cli.load_config
+
+        def load_config_with_curate():
+            cfg = real_load_config()
+            cfg.update(self.curate_config)
+            return cfg
+
+        patcher = mock.patch.object(cli, "load_config", load_config_with_curate)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         # No test here may reach a real notification channel: the recorder stands in for notify.send.
         self.notified = []
 
@@ -1523,6 +1542,458 @@ class JudgeFailureTest(JudgeRunCase):
         fd = os.open(os.path.join(state, review.LOCK_NAME), os.O_RDWR | os.O_CREAT, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return fd
+
+
+LONG_WORDS = " ".join("tidy%s%s" % (a, b) for a in "abcdefg" for b in "hijklmn")
+SHORT_WORDS = " ".join(LONG_WORDS.split()[:12])
+
+
+class CurateRunner(object):
+    """Answers a reviewer call with one proposal and a shorten call with the first words of the description."""
+
+    def __init__(self, on_review=None, on_curate=None):
+        self.calls = []
+        self.on_review = on_review
+        self.on_curate = on_curate
+
+    @property
+    def roles(self):
+        return [c["role"] for c in self.calls]
+
+    def __call__(self, system_prompt, input_text, model, max_budget):
+        role = "curate" if system_prompt == curate.SYSTEM_PROMPT_SHORTEN else "review"
+        self.calls.append({"role": role, "model": model, "budget": max_budget})
+        hook = self.on_curate if role == "curate" else self.on_review
+        if hook is not None:
+            hook()
+        if role == "curate":
+            return json.dumps({"description": SHORT_WORDS})
+        return json.dumps([proposal(slug="run-formatter-%d" % len(self.calls))])
+
+
+class CurateRunCase(RunCase):
+    CURATE = True
+    LOG_DAYS = 40
+
+    def setUp(self):
+        super().setUp()
+        self.write_events_log(self.LOG_DAYS)
+
+    def write_events_log(self, days):
+        path = os.environ["KB_EVENTS_LOG"]
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW_TS - days * 86400))
+        columns = [stamp, "1", "search", "list", "agent", "", "s99", "-", "", "ok", "0", "0", "-", ""]
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\t".join(columns) + "\n")
+
+    def add_long_entry(self, slug="one"):
+        path = os.path.join(self.kb, "private", "rules", slug + ".md")
+        with open(path, "wb") as fh:
+            fh.write(entry_bytes(slug, description=LONG_WORDS))
+        return path
+
+    def events(self, name):
+        return [line for line in self.log_lines() if " %s " % name in line]
+
+    def curate_state(self):
+        return curate.load_state(self.state)
+
+
+class CurateRunTest(CurateRunCase):
+    def test_curate_runs_after_the_session_loop_and_stages(self):
+        # Given
+        self.add_session(1)
+        self.add_long_entry()
+
+        # When
+        runner, code, out, errout = self.run_cmd("--json", runner=CurateRunner())
+
+        # Then
+        self.assertEqual((code, errout), (0, ""))
+        self.assertEqual(runner.roles, ["review", "curate"])
+        self.assertEqual(curate.count_pending(self.state), 1)
+        summary = json.loads(out)
+        self.assertEqual((summary["calls"], summary["curate_calls"], summary["curated"], summary["worst_case_usd"]),
+                         (2, 1, 1, 0.8))
+        self.assertEqual(len(self.events("curate-start")), 1)
+        self.assertIn("kind=shorten", self.events("curate-ok")[0])
+        self.assertIn("curated=1", self.events("run-end")[0])
+        self.assertEqual(self.curate_state()["last_pass"], NOW)
+        for line in self.log_lines():
+            self.assertRegex(line, LINE_RE)
+
+    def test_a_young_log_skips_the_whole_pass_for_coverage(self):
+        # Given
+        self.write_events_log(1)
+        self.add_long_entry()
+
+        # When
+        runner, code, _, _ = self.run_cmd(runner=CurateRunner())
+
+        # Then
+        self.assertEqual((code, runner.calls), (0, []))
+        self.assertIn("reason=coverage", self.events("curate-skipped")[0])
+        self.assertEqual(curate.count_pending(self.state), 0)
+
+    def test_a_pass_that_is_not_due_is_skipped_and_logged(self):
+        # Given
+        self.add_long_entry()
+        self.make_state_dir()
+        curate.save_state(self.state, {"last_pass": run.iso(NOW_TS - 2 * 86400), "last_result": "ok"})
+
+        # When
+        runner, code, _, _ = self.run_cmd(runner=CurateRunner())
+
+        # Then
+        self.assertEqual((code, runner.calls), (0, []))
+        self.assertIn("reason=interval", self.events("curate-skipped")[0])
+        self.assertEqual(self.events("curate-start"), [])
+        self.assertEqual(self.curate_state()["last_pass"], run.iso(NOW_TS - 2 * 86400))
+
+    def test_a_pass_is_due_once_the_interval_has_passed(self):
+        # Given
+        self.add_long_entry()
+        self.make_state_dir()
+        curate.save_state(self.state, {"last_pass": run.iso(NOW_TS - 8 * 86400), "last_result": "ok"})
+        self.curate_config["curate_interval_days"] = 7
+
+        # When
+        runner, code, _, _ = self.run_cmd(runner=CurateRunner())
+
+        # Then
+        self.assertEqual((code, runner.roles), (0, ["curate"]))
+        self.assertEqual(self.curate_state()["last_pass"], NOW)
+
+    def test_the_declined_key_of_the_state_survives_a_pass(self):
+        # Given
+        self.add_long_entry()
+        self.make_state_dir()
+        declined = [{"signature_sha256": "a" * 64, "targets_sha256": "b" * 64, "time": NOW}]
+        curate.save_state(self.state, {"last_pass": None, "last_result": None, "declined": declined})
+
+        # When
+        self.run_cmd(runner=CurateRunner())
+
+        # Then
+        self.assertEqual(self.curate_state()["declined"], declined)
+
+    def test_curate_calls_count_against_the_spend_cap(self):
+        # Given
+        self.add_session(1)
+        self.add_long_entry("one")
+        self.add_long_entry("two")
+        self.curate_config["run_max_usd"] = 0.9
+
+        # When
+        runner, code, out, _ = self.run_cmd("--json", runner=CurateRunner())
+
+        # Then
+        summary = json.loads(out)
+        self.assertEqual((code, runner.roles), (0, ["review", "curate"]))
+        self.assertEqual((summary["curate_calls"], summary["worst_case_usd"]), (1, 0.8))
+        self.assertIn("reason=spend", self.events("curate-skipped")[0])
+
+    def test_a_reviewer_call_that_uses_the_cap_leaves_no_room_for_curate(self):
+        # Given
+        self.add_session(1)
+        self.add_long_entry()
+        self.curate_config["run_max_usd"] = 0.5
+
+        # When
+        runner, code, _, _ = self.run_cmd(runner=CurateRunner())
+
+        # Then
+        self.assertEqual((code, runner.roles), (0, ["review"]))
+        self.assertIn("reason=spend", self.events("curate-skipped")[0])
+        self.assertEqual(curate.count_pending(self.state), 0)
+
+    def test_the_time_cap_stops_curate_before_a_call(self):
+        # Given
+        self.add_session(1)
+        self.add_long_entry()
+        self.curate_config["run_max_minutes"] = 1
+
+        def two_minutes_pass():
+            os.environ["KB_LEARN_NOW"] = run.iso(NOW_TS + 120)
+
+        # When
+        runner, code, _, _ = self.run_cmd(runner=CurateRunner(on_review=two_minutes_pass))
+
+        # Then
+        self.assertEqual((code, runner.roles), (0, ["review"]))
+        self.assertIn("reason=time-cap", self.events("curate-skipped")[0])
+
+    def test_a_token_refusal_in_curate_ends_the_run_as_auth_failed(self):
+        # Given
+        self.add_long_entry()
+
+        def refused():
+            raise review.AuthError(review.AUTH_MESSAGE)
+
+        # When
+        runner, code, out, _ = self.run_cmd("--json", runner=CurateRunner(on_curate=refused))
+
+        # Then
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out)["status"], "auth-failed")
+        self.assertIsNotNone(self.run_state()["auth_failed"])
+        self.assertEqual(self.run_state()["last_run_result"], "auth-failed")
+
+    def test_a_curate_exception_changes_nothing_about_failures(self):
+        # Given
+        self.add_session(1)
+        self.write_run_state(consecutive_failures=0)
+
+        # When
+        with mock.patch.object(curate, "curate_pass", side_effect=RuntimeError("boom")):
+            runner, code, _, _ = self.run_cmd(runner=CurateRunner())
+
+        # Then
+        state = self.run_state()
+        self.assertEqual((code, runner.roles), (0, ["review"]))
+        self.assertEqual((state["consecutive_failures"], state["sessions"], state["last_run_result"]), (0, {}, "ok"))
+        self.assertIn("kind=error", self.events("curate-fail")[0])
+        self.assertEqual(self.curate_state()["last_pass"], None)
+
+    def test_curate_off_does_nothing(self):
+        # Given
+        self.add_long_entry()
+        self.curate_config["curate_enabled"] = False
+
+        # When
+        runner, code, out, _ = self.run_cmd("--json", runner=CurateRunner())
+
+        # Then
+        self.assertEqual((code, runner.calls), (0, []))
+        self.assertEqual(json.loads(out)["curate_calls"], 0)
+        self.assertEqual([line for line in self.log_lines() if " curate-" in line], [])
+
+    def test_the_worst_case_counts_curate_calls(self):
+        # Given
+        cfg = {"run_max_sessions": 2, "run_max_usd": 5.0, "curate_enabled": True, "curate_max_calls": 3,
+               "curate_max_usd_per_call": 0.3}
+
+        # When
+        # Then
+        self.assertEqual(run.worst_case_usd(1, 0, 0.0, 2, 0.3), 1.1)
+        self.assertEqual(run.worst_case_bound(cfg), 1.9)
+        self.assertEqual(run.worst_case_bound(dict(cfg, curate_enabled=False)), 1.0)
+
+
+class MarksRunTest(CurateRunCase):
+    def setUp(self):
+        super().setUp()
+        self.curate_config["curate_enabled"] = False
+        self.default_state = os.path.join(self.home, ".local", "state", "mnemosyne", "learn")
+        os.makedirs(os.path.dirname(self.default_state), exist_ok=True)
+
+    def use_default_state(self):
+        self.state = self.default_state
+        os.environ["KB_LEARN_STATE"] = self.state
+        self.make_state_dir()
+
+    def stage_private_shorten(self):
+        self.make_state_dir()
+        path = self.add_long_entry()
+        record = {"kind": "shorten", "targets": [{"slug": "one", "store": "private", "rel": "rules/one.md",
+                                                  "sha256": curate.file_sha256(path)}],
+                  "reason": "long_description", "signals": signals_for(), "change": {"description": SHORT_WORDS},
+                  "note": "", "leak_flag": False, "leak_reasons": [], "private_input": False, "model": "sonnet",
+                  "batch": BATCH, "created_at": "2026-03-04T10:00:00Z"}
+        with review.review_lock(self.state):
+            cid = curate.stage_batch(self.state, [record])[0]
+        source, item = decide.find_any(self.state, cid)
+        return cid, path, marks.current_hash(self.kb, source, item)
+
+    def write_marks(self, items):
+        path = marks.marks_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"version": 1, "marks": items}))
+        return path
+
+    def test_a_valid_mark_is_applied_at_run_start_and_removed(self):
+        # Given
+        self.use_default_state()
+        cid, entry, digest = self.stage_private_shorten()
+        marks_file = self.write_marks([{"id": cid, "decision": "accept", "hash": digest, "marked_at": NOW}])
+
+        # When
+        runner, code, _, errout = self.run_cmd()
+
+        # Then
+        self.assertEqual((code, errout, runner.calls), (0, "", []))
+        with open(entry, encoding="utf-8") as fh:
+            self.assertIn("description: " + SHORT_WORDS + "\n", fh.read())
+        with open(marks_file, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["marks"], [])
+        self.assertEqual(curate.count_pending(self.state), 0)
+        self.assertIn("accepted=1", self.events("marks-applied")[0])
+
+    def test_a_state_that_is_not_the_default_leaves_the_marks_file_alone(self):
+        # Given
+        cid, entry, digest = self.stage_private_shorten()
+        item = {"id": cid, "decision": "accept", "hash": digest, "marked_at": NOW}
+        marks_file = self.write_marks([item])
+
+        # When
+        self.run_cmd()
+
+        # Then
+        with open(marks_file, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["marks"], [item])
+
+    def test_a_broken_marks_file_does_not_fail_the_run(self):
+        # Given
+        self.add_session(1)
+        path = marks.marks_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("{not json")
+
+        # When
+        runner, code, _, _ = self.run_cmd(runner=CurateRunner())
+
+        # Then
+        state = self.run_state()
+        self.assertEqual((code, runner.roles), (0, ["review"]))
+        self.assertEqual((state["consecutive_failures"], state["last_run_result"], state["sessions"]), (0, "ok", {}))
+        self.assertIn("reason=file", self.events("marks-skipped")[0])
+
+    def test_any_other_marks_error_is_logged_and_the_run_goes_on(self):
+        # Given
+        self.add_session(1)
+
+        # When
+        with mock.patch.object(marks, "apply_marks", side_effect=RuntimeError("boom")):
+            runner, code, _, _ = self.run_cmd(runner=CurateRunner())
+
+        # Then
+        self.assertEqual((code, runner.roles), (0, ["review"]))
+        self.assertIn("reason=error", self.events("marks-skipped")[0])
+        self.assertEqual(self.run_state()["consecutive_failures"], 0)
+
+    def test_marks_are_applied_without_holding_the_review_lock(self):
+        # Given
+        seen = []
+
+        def probe(state, kb_root, path, **kwargs):
+            fd = os.open(os.path.join(state, review.LOCK_NAME), os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                seen.append(kwargs["rewrite_file"])
+            finally:
+                os.close(fd)
+            return {}
+
+        # When
+        with mock.patch.object(marks, "apply_marks", probe):
+            self.run_cmd()
+
+        # Then
+        self.assertEqual(seen, [False])
+
+    def test_the_queue_is_exported_after_a_run_for_the_default_state(self):
+        # Given
+        self.use_default_state()
+
+        # When
+        with mock.patch.object(review_queue, "export_if_default") as export:
+            _, code, _, _ = self.run_cmd()
+
+        # Then
+        self.assertEqual(code, 0)
+        export.assert_called_once_with(os.path.realpath(self.state), os.path.realpath(self.default_state))
+
+    def test_a_failing_export_does_not_change_the_exit_code(self):
+        # Given
+        self.add_session(1)
+
+        # When
+        with mock.patch.object(review_queue, "export_if_default", side_effect=RuntimeError("boom")):
+            _, code, _, _ = self.run_cmd(runner=CurateRunner())
+
+        # Then
+        self.assertEqual(code, 0)
+
+    def test_a_poke_that_is_not_due_exports_nothing(self):
+        # Given
+        self.write_run_state(last_run_started=run.iso(NOW_TS - HOUR), last_run_result="ok")
+
+        # When
+        with mock.patch.object(review_queue, "export_if_default") as export:
+            _, code, _, _ = self.run_cmd("--if-due")
+
+        # Then
+        self.assertEqual(code, 0)
+        export.assert_not_called()
+
+
+class CurateDryRunTest(CurateRunCase):
+    def test_dry_run_shows_curate_due_the_gate_and_the_worst_case_and_calls_nothing(self):
+        # Given
+        self.add_long_entry()
+        before = self.state_snapshot()
+
+        # When
+        runner, code, out, _ = self.run_cmd("--dry-run", "--json")
+
+        # Then
+        report = json.loads(out)["curate"]
+        self.assertEqual((code, runner.calls), (0, []))
+        self.assertTrue(report["due"])
+        self.assertEqual(report["gate"]["coverage_days"], 40)
+        self.assertEqual((report["candidates"], report["max_calls"], report["worst_case_usd"]), (1, 3, 0.3))
+        self.assertEqual(self.state_snapshot(), before)
+
+    def test_dry_run_text_has_a_curate_line(self):
+        # Given
+        self.add_long_entry()
+
+        # When
+        _, code, out, _ = self.run_cmd("--dry-run")
+
+        # Then
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"curate: due, coverage 40 days, usage not ready, prune not ready, 1 candidates, "
+                              r"up to 3 calls, USD 0.30 worst case")
+
+    def test_dry_run_on_a_young_log_shows_the_gate_and_no_candidates(self):
+        # Given
+        self.write_events_log(1)
+        self.add_long_entry()
+
+        # When
+        runner, code, out, _ = self.run_cmd("--dry-run", "--json")
+
+        # Then
+        report = json.loads(out)["curate"]
+        self.assertEqual((code, runner.calls), (0, []))
+        self.assertEqual((report["gate"]["coverage_days"], report["candidates"], report["worst_case_usd"]),
+                         (1, 0, 0.0))
+
+    def test_dry_run_with_curate_off_has_no_curate_report(self):
+        # Given
+        self.curate_config["curate_enabled"] = False
+
+        # When
+        _, code, out, _ = self.run_cmd("--dry-run", "--json")
+
+        # Then
+        self.assertNotIn("curate", json.loads(out))
+
+    def test_status_shows_the_curation_lines(self):
+        # Given
+        # no state: the lines come from the cli
+
+        # When
+        code, out, _ = self.cli("status")
+
+        # Then
+        self.assertIn("curation_pending: 0", out)
+        self.assertIn("curation_last_pass: never", out)
+        self.assertIn("curation_coverage_days: 40", out)
 
 
 if __name__ == "__main__":

@@ -70,17 +70,6 @@ def _root(environ):
     return _env(environ).get("KB_HEALTH_ROOT") or os.path.dirname(_KB)
 
 
-def _epoch(text):
-    try:
-        return calendar.timegm(time.strptime(text, _TIME))
-    except (ValueError, TypeError):
-        return None
-
-
-def _day(epoch):
-    return int(epoch // 86400)
-
-
 def _slug(token):
     return token[:-2] if token.endswith(":p") else token
 
@@ -89,26 +78,11 @@ def _is_private(token):
     return token.endswith(":p")
 
 
-def _timed(rows, now):
-    """(epoch, row) for rows with a readable time not after now."""
-    out = []
-    for row in rows:
-        epoch = _epoch(row.get("ts"))
-        if epoch is not None and epoch <= now:
-            out.append((epoch, row))
-    return out
-
-
-def _in_window(items, now, days):
-    first = _day(now) - days + 1
-    return [(epoch, row) for epoch, row in items if _day(epoch) >= first]
-
-
 def _per_day(items, now):
-    today = _day(now)
+    today = kb_events.day_of(now)
     counts = [0] * DAYS
     for epoch, _row in items:
-        age = today - _day(epoch)
+        age = today - kb_events.day_of(epoch)
         if 0 <= age < DAYS:
             counts[DAYS - 1 - age] += 1
     return counts
@@ -121,9 +95,9 @@ def _ratio(part, whole, places=3):
 # ---------------------------------------------------------------- usage
 
 def _usage30(rows, now):
-    items = _in_window(_timed(rows, now), now, DAYS)
+    items = kb_events.in_window(kb_events.timed_rows(rows, now), now, DAYS)
     pushes = [(e, r) for e, r in items if r["event"] == "push"]
-    usage = _in_window(_timed(kb_events.usage_only(rows), now), now, DAYS)
+    usage = kb_events.in_window(kb_events.timed_rows(kb_events.usage_only(rows), now), now, DAYS)
     searches = [(e, r) for e, r in usage if r["event"] == "search"]
 
     session_pushes = [(e, r) for e, r in pushes if r["kind"] == "session"]
@@ -134,7 +108,7 @@ def _usage30(rows, now):
         latency["median"] = times[middle] if len(times) % 2 else (times[middle - 1] + times[middle]) // 2
         latency["p95"] = times[-(-95 * len(times) // 100) - 1]
 
-    all_usage = _timed(kb_events.usage_only(rows), now)
+    all_usage = kb_events.timed_rows(kb_events.usage_only(rows), now)
     opens = {}
     searched = {}
     for epoch, row in all_usage:
@@ -220,26 +194,18 @@ def _added_day(entry):
         if not found:
             continue
         try:
-            return _day(calendar.timegm((int(found.group(1)), int(found.group(2)), int(found.group(3)), 0, 0, 0)))
+            return kb_events.day_of(calendar.timegm((int(found.group(1)), int(found.group(2)), int(found.group(3)), 0, 0, 0)))
         except (ValueError, OverflowError):
             continue
     return None
-
-
-def _surfaced(items, now, days):
-    seen = set()
-    for _epoch_, row in _in_window(items, now, days):
-        if row["event"] in ("push", "search", "open"):
-            seen.update((_slug(token), _is_private(token)) for token in row["slugs"])
-    return seen
 
 
 KNOWN_TYPES = ("feedback", "user", "reference", "preference", "project", "knowledge", "plan")
 
 
 def _kb(entries, rows, now):
-    today = _day(now)
-    items = _timed(rows, now)
+    today = kb_events.day_of(now)
+    items = kb_events.timed_rows(rows, now)
     weeks = [0] * WEEKS
     unknown = 0
     by_type = {}
@@ -256,12 +222,13 @@ def _kb(entries, rows, now):
     active = [entry for entry in entries if entry["status"] == "active"]
     figures = {}
     for days in (30, 90):
-        seen = _surfaced(items, now, days)
+        seen = kb_events.surfaced_slugs(items, now, days)
         figures[days] = sum(1 for entry in active if (entry["slug"], entry["private"]) not in seen)
     return {
         "available": True, "total": len(entries), "active": len(active), "by_type": by_type,
         "added_per_week": weeks, "added_unknown_date": unknown,
         "never_surfaced_30d": figures[30], "never_surfaced_90d": figures[90],
+        "log_coverage_days": kb_events.coverage_days(rows, now),
     }
 
 
@@ -300,7 +267,7 @@ def _runs(directory):
             found = _KV.match(token)
             if found:
                 fields[found.group(1)] = found.group(2)
-        epoch = _epoch(stamp)
+        epoch = kb_events.ts_epoch(stamp)
         if epoch is None:
             continue
         if event == "run-start":
@@ -383,7 +350,7 @@ def collect_insights(environ=None, now=None):
 
     def build():
         rows, _skipped = kb_events.read_events(days=None, environ=env)
-        usage = _in_window(_timed(kb_events.usage_only(rows), now), now, DAYS)
+        usage = kb_events.in_window(kb_events.timed_rows(kb_events.usage_only(rows), now), now, DAYS)
         entries = _read_index(os.path.join(_root(env), "kb")) or []
         queries = {}
         reads = {}
@@ -401,7 +368,7 @@ def collect_insights(environ=None, now=None):
                     reads[key] = reads.get(key, 0) + 1
         out["top_queries"] = [{"query": query, "n": n} for query, n in _tally(queries)]
         out["top_reads"] = [{"slug": slug, "private": hidden, "n": n} for (slug, hidden), n in _tally(reads)]
-        seen = _surfaced(_timed(rows, now), now, 90)
+        seen = kb_events.surfaced_slugs(kb_events.timed_rows(rows, now), now, 90)
         silent = sorted({(entry["slug"], entry["private"]) for entry in entries
                          if entry["status"] == "active" and (entry["slug"], entry["private"]) not in seen})
         out["never_surfaced_90d"] = [{"slug": slug, "private": hidden} for slug, hidden in silent[:NEVER_MAX]]

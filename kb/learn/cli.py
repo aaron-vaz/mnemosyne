@@ -15,15 +15,20 @@ import math  # noqa: E402
 import re  # noqa: E402
 import sqlite3  # noqa: E402
 
+import curate  # noqa: E402
 import decide  # noqa: E402
 import index as idx  # noqa: E402
 import judge  # noqa: E402
+import kb_events  # noqa: E402
+import marks  # noqa: E402
 import notify  # noqa: E402
 import paths  # noqa: E402
 import notify_setup  # noqa: E402
 import review  # noqa: E402
+import review_queue  # noqa: E402
 import run  # noqa: E402
 import schedule  # noqa: E402
+import signals  # noqa: E402
 import tokenmeta  # noqa: E402
 from normalize import clean_text  # noqa: E402
 
@@ -71,6 +76,9 @@ def load_config():
         cfg[key] = limits[0]
     cfg.update({"judge_enabled": judge.DEFAULT_ENABLED, "judge_model": judge.DEFAULT_MODEL})
     for key, limits in judge.JUDGE_LIMITS.items():
+        cfg[key] = limits[0]
+    cfg.update({"curate_enabled": curate.DEFAULT_ENABLED, "curate_model": curate.DEFAULT_MODEL})
+    for key, limits in curate.CURATE_LIMITS.items():
         cfg[key] = limits[0]
     try:
         with open(path, "rb") as fh:
@@ -128,6 +136,7 @@ def load_config():
             raise ConfigError("config %s must be an integer from %d to %d" % (key, low, high))
         cfg[key] = value
     load_judge_config(obj, cfg)
+    load_curate_config(obj, cfg)
     return cfg
 
 
@@ -160,6 +169,31 @@ def load_judge_config(obj, cfg):
                           "the judge reviews the reviewer with another model. Set judge_model or model to another family")
 
 
+def load_curate_config(obj, cfg):
+    """The curate_* keys: upkeep proposals for the KB. No family rule: the curator writes, the judge does not review it."""
+    if "curate_enabled" in obj:
+        if not isinstance(obj["curate_enabled"], bool):
+            raise ConfigError("config curate_enabled must be true or false")
+        cfg["curate_enabled"] = obj["curate_enabled"]
+    if "curate_model" in obj:
+        model = obj["curate_model"]
+        if not isinstance(model, str) or not review.MODEL_RE.fullmatch(model):
+            raise ConfigError("config curate_model must be a model name or alias")
+        cfg["curate_model"] = model
+    for key, (_, low, high) in curate.CURATE_LIMITS.items():
+        if key not in obj:
+            continue
+        value = obj[key]
+        if key == "curate_max_usd_per_call":
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+                raise ConfigError("config %s must be a number from %s to %s" % (key, low, high))
+            cfg[key] = float(value)
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+            raise ConfigError("config %s must be an integer from %d to %d" % (key, low, high))
+        cfg[key] = value
+
+
 def state_dir_path(environ=None):
     """The state dir a run in this environment uses. environ={} gives the default the job and the poke use."""
     environ = os.environ if environ is None else environ
@@ -169,6 +203,14 @@ def state_dir_path(environ=None):
     else:
         base = os.path.join(paths.state_dir(environ), "learn")
     return os.path.realpath(os.path.expanduser(base))
+
+
+def export_queue(state):
+    """Best effort: refresh the review queue file. Never raises and never changes an exit code."""
+    try:
+        review_queue.export_if_default(state, state_dir_path({}))
+    except Exception:
+        pass
 
 
 def _identity(path):
@@ -395,6 +437,10 @@ def status_line(state):
             pending -= decide.count_filtered(state)
         except Exception:
             pass
+        try:
+            pending += curate.count_pending(state)
+        except Exception:
+            pass
         if pending > 0:
             print(one_line("kb-learn: %d proposals waiting (kb-learn review list)" % pending))
     except Exception:
@@ -443,6 +489,24 @@ def cmd_run(args, cfg, state):
         return 2
 
 
+def curation_status_lines(state):
+    """The upkeep lines of status. Each one reports its own problem and never raises."""
+    lines = []
+    try:
+        lines.append("curation_pending: %d" % curate.count_pending(state))
+    except (review.ReviewError, OSError, ValueError) as exc:
+        lines.append("curation_pending: unreadable (%s)" % one_line(exc))
+    try:
+        lines.append("curation_last_pass: " + (curate.load_state(state)["last_pass"] or "never"))
+    except (review.ReviewError, OSError, ValueError) as exc:
+        lines.append("curation_last_pass: unreadable (%s)" % one_line(exc))
+    try:
+        lines.append("curation_coverage_days: %d" % kb_events.coverage_days(kb_events.read_events()[0], int(run.clock())))
+    except Exception:
+        lines.append("curation_coverage_days: 0")
+    return lines
+
+
 def cmd_status(args, cfg, state):
     print("state_dir: " + one_line(state))
     try:
@@ -475,6 +539,8 @@ def cmd_status(args, cfg, state):
     except review.ReviewError as exc:
         err("kb-learn: " + one_line(exc))
         return 2
+    for line in curation_status_lines(state):
+        print(line)
     try:
         for line in tokenmeta.status_lines(tokenmeta.compute(run.clock())):
             print(line)
@@ -641,6 +707,90 @@ def cmd_judge(args, cfg, state):
         return 2
 
 
+def curate_dry_run_lines(result, cfg, limit, cap):
+    gate = result["gate"] or {}
+    lines = ["coverage: %d days of usage log (usage kinds need %d, prune needs %d)"
+             % (gate.get("coverage_days", 0), signals.USAGE_MIN_COVERAGE_DAYS, signals.NEVER_SURFACED_DAYS),
+             "usage_ready: %s (usage sessions %d, need %d)"
+             % ("yes" if gate.get("usage_ready") else "no", gate.get("usage_sessions", 0), signals.MIN_USAGE_SESSIONS),
+             "prune_ready: " + ("yes" if gate.get("prune_ready") else "no")]
+    if result["status"] == "skipped":
+        lines.append("would skip: " + one_line(result["reason"]))
+    methods = sorted(set(c["signals"]["similarity_method"] for c in result["candidates"]))
+    lines.append("similarity_method: " + (",".join(methods) if methods else "none"))
+    for cand in result["candidates"]:
+        targets = ",".join("%s(%s)" % (t["slug"], t["store"]) for t in cand["targets"]) or one_line(cand["query"])[:60]
+        numbers = " ".join("%s=%s" % (key, cand["signals"][key]) for key in signals.SIGNAL_KEYS if key in cand["signals"])
+        lines.append("candidate: %s  %s  %s  %s" % (cand["kind"], one_line(targets), cand["reason"], numbers))
+    if not result["candidates"]:
+        lines.append("no candidates")
+    lines.append("worst_case_spend: USD %.2f (up to %d calls, cap USD %g per call)"
+                 % (result["worst_case_usd"], limit, cap))
+    return lines
+
+
+def cmd_curate(args, cfg, state):
+    if review.CHILD_ENV in os.environ:
+        err("kb-learn: refusing to curate inside a reviewer child (%s is set)" % review.CHILD_ENV)
+        return 2
+    if not cfg["curate_enabled"]:
+        err("kb-learn: curation is off (curate_enabled is false in the config)")
+        return 2
+    low, high = curate.CURATE_LIMITS["curate_max_calls"][1:]
+    if args.max_calls is not None and not low <= args.max_calls <= high:
+        err("kb-learn: --max-calls must be from %d to %d" % (low, high))
+        return 1
+    cap = cfg["curate_max_usd_per_call"]
+    limit = cfg["curate_max_calls"] if args.max_calls is None else args.max_calls
+    kinds = list(dict.fromkeys(args.kind)) if args.kind else None
+    now = int(run.clock())
+    try:
+        if args.dry_run:
+            result = curate.curate_pass(
+                state, cfg, review.kb_root(), review.default_runner, now, None, lambda: None,
+                lambda event, **fields: None, kinds=kinds, dry_run=True, max_calls=args.max_calls)
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False))
+                return 0
+            for line in curate_dry_run_lines(result, cfg, limit, cap):
+                print(line)
+            return 0
+        ensure_state_dir(state)
+        spent = [0]
+
+        def counting_runner(system_prompt, input_text, model, max_budget, *rest, **extra):
+            spent[0] += 1
+            return review.default_runner(system_prompt, input_text, model, max_budget, *rest, **extra)
+
+        def allow_call():
+            if args.max_usd is not None and round((spent[0] + 1) * cap, 6) > args.max_usd + 1e-9:
+                return "spend"
+            return None
+
+        result = curate.curate_pass(
+            state, cfg, review.kb_root(), counting_runner, now, None, allow_call,
+            run.RunLog(state, False).event, kinds=kinds, max_calls=args.max_calls)
+    except review.AuthError:
+        err("kb-learn: " + review.AUTH_MESSAGE)
+        return 2
+    except review.ReviewError as exc:
+        err("kb-learn: " + one_line(exc))
+        return 2
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        detail = exc.strerror if isinstance(exc, OSError) and exc.strerror else type(exc).__name__
+        err("kb-learn: curate failed (%s)" % one_line(detail))
+        return 2
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
+    print("status: " + result["status"] + (" (%s)" % one_line(result["reason"]) if result["reason"] else ""))
+    print("calls: %d" % result["calls"])
+    print("staged: %d" % result["staged"])
+    for proposal_id in result["ids"]:
+        print("staged_id: " + one_line(proposal_id))
+    return 0
+
+
 def review_state(state, must_exist):
     """False when there is no state dir (nothing staged). An existing one must be private (mode 700)."""
     if not os.path.isdir(state):
@@ -652,12 +802,17 @@ def review_state(state, must_exist):
 
 
 def cmd_review_list(args, state):
-    items, problems = decide.list_proposals(state) if review_state(state, False) else ([], [])
+    exists = review_state(state, False)
+    items, problems = decide.list_proposals(state) if exists else ([], [])
+    upkeep = decide.list_upkeep(state) if exists else []
     for label, reason in problems:
         if label == decide.JUDGMENTS_LABEL:
             err("kb-learn: %s is unreadable (%s): every proposal shows as unjudged" % (one_line(label), one_line(reason)))
         else:
             err("kb-learn: invalid staged file %s (%s)" % (one_line(label), one_line(reason)))
+    upkeep_bad = [row for row in upkeep if row["problem"] is not None]
+    for row in upkeep_bad:
+        err("kb-learn: invalid staged upkeep file %s (%s)" % (one_line(row["id"]), one_line(row["problem"])))
     dropped = [item for item in items if item["verdict"] == "drop"]
     visible = [item for item in items if item["verdict"] != "drop"]
     if getattr(args, "filtered", False):
@@ -665,31 +820,40 @@ def cmd_review_list(args, state):
     else:
         shown = visible
     if getattr(args, "json", False):
-        print(json.dumps({"items": shown, "filtered": len(dropped)}, ensure_ascii=False))
+        print(json.dumps({"items": shown, "filtered": len(dropped), "upkeep": upkeep}, ensure_ascii=False))
     elif getattr(args, "filtered", False):
         if not dropped:
             print("no filtered proposals")
         for item in dropped:
             print(decide.format_filtered_line(item))
     else:
-        if not items:
+        if not items and not upkeep:
             print("no proposals")
         for item in visible:
             print(decide.format_summary_line(item))
         if dropped:
             print("%d filtered (review list --filtered)" % len(dropped))
-    return 2 if problems else 0
+        if upkeep:
+            print("upkeep proposals:")
+            for row in upkeep:
+                print(decide.format_upkeep_line(row))
+    return 2 if problems or upkeep_bad else 0
 
 
 def cmd_review_show(args, state):
     review_state(state, True)
-    staged = decide.find_staged(state, args.id)
-    print(decide.format_show(staged, decide.judgment_lines(state, staged)))
+    kind, found = decide.find_any(state, args.id)
+    if kind == "upkeep":
+        print(decide.format_upkeep_show(review.kb_root(), found))
+        return 0
+    print(decide.format_show(found, decide.judgment_lines(state, found)))
     return 0
 
 
 def cmd_review_accept(args, state):
     review_state(state, True)
+    if (args.store is not None or args.revision) and decide.upkeep_item(state, args.id) is not None:
+        raise decide.UsageError("--store and --revision apply to session proposals only")
     for line in decide.accept(state, review.kb_root(), args.id, args.store, args.revision):
         print(line)
     return 0
@@ -719,13 +883,52 @@ def cmd_review_forget(args, state):
     return 0
 
 
+def cmd_review_export(args, state):
+    """Write the queue file now. Exit 0 whatever happens: the file is a convenience for the health pane."""
+    default = state_dir_path({})
+    if os.path.realpath(state) != os.path.realpath(default):
+        print("not written: the state dir is not the default (%s)" % one_line(default))
+        return 0
+    if review_queue.export_if_default(state, default, review.kb_root()):
+        print("written: " + one_line(os.path.join(os.path.dirname(marks.marks_path()), review_queue.QUEUE_NAME)))
+    else:
+        print("not written: the monitor dir is not writable here")
+    return 0
+
+
+def cmd_review_apply_marks(args, state):
+    """Apply the accept and reject marks the health pane wrote. A busy review lock exits 0: the next change retries."""
+    if not review_state(state, False):
+        print("marks: accepted 0, rejected 0, stale 0, refused 0")
+        return 0
+    rewrite_file = os.path.realpath(state) == os.path.realpath(state_dir_path({}))
+    try:
+        result = marks.apply_marks(state, review.kb_root(), marks.marks_path(), dry_run=args.dry_run,
+                                   log=run.RunLog(state, False).event, rewrite_file=rewrite_file)
+    except review.ReviewBusy:
+        return 0
+    except marks.MarksError as exc:
+        err("kb-learn: " + one_line(exc))
+        return 2
+    print("marks: accepted %d, rejected %d, stale %d, refused %d%s" % (
+        result["accepted"], result["rejected"], result["stale"], result["refused"],
+        " (dry run)" if args.dry_run else ""))
+    return 0
+
+
 REVIEW_COMMANDS = {"list": cmd_review_list, "show": cmd_review_show, "accept": cmd_review_accept,
-                   "reject": cmd_review_reject, "rejected": cmd_review_rejected, "forget": cmd_review_forget}
+                   "reject": cmd_review_reject, "rejected": cmd_review_rejected, "forget": cmd_review_forget,
+                   "export": cmd_review_export, "apply-marks": cmd_review_apply_marks}
+EXPORTS_QUEUE = ("accept", "reject", "forget", "apply-marks")
 
 
 def cmd_review(args, cfg, state):
     try:
-        return REVIEW_COMMANDS[args.review_command or "list"](args, state)
+        name = args.review_command or "list"
+        code = REVIEW_COMMANDS[name](args, state)
+        if name in EXPORTS_QUEUE:
+            export_queue(state)
+        return code
     except decide.UsageError as exc:
         err("kb-learn: " + one_line(exc))
         return 1
@@ -975,6 +1178,15 @@ def build_parser():
     q = review_sub.add_parser("forget", help="remove one rejected record so propose can bring the idea back")
     q.add_argument("id")
     q.add_argument("--time", help="the record time, when two records share the id")
+    review_sub.add_parser("export", help="write the review queue file for the health pane now")
+    q = review_sub.add_parser("apply-marks", help="apply the accept and reject marks the health pane wrote")
+    q.add_argument("--dry-run", action="store_true", help="count what would apply; change nothing")
+    p = sub.add_parser("curate", help="propose KB upkeep (shorten, retag, rewrite, merge, prune, gap) from usage signals")
+    p.add_argument("--dry-run", action="store_true", help="print coverage, candidates and the worst-case spend; call nothing")
+    p.add_argument("--kind", action="append", choices=signals.KINDS, help="only this kind (repeatable)")
+    p.add_argument("--max-calls", type=non_negative_int, metavar="N", help="at most N model calls (0 to 20)")
+    p.add_argument("--max-usd", type=positive_usd, metavar="N", help="stop before a call that could pass N USD in total")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("run", help="index, then review the oldest quiet unreviewed sessions (unattended engine)")
     p.add_argument("--if-due", action="store_true", help="exit 0 quietly unless the interval and backoff allow a run")
     p.add_argument("--max-sessions", type=positive_int, help="at most N sessions this run (1 to 50)")
@@ -1014,7 +1226,8 @@ def build_parser():
 
 
 COMMANDS = {"index": cmd_index, "search": cmd_search, "show": cmd_show, "propose": cmd_propose,
-            "status": cmd_status, "review": cmd_review, "run": cmd_run, "judge": cmd_judge}
+            "status": cmd_status, "review": cmd_review, "run": cmd_run, "judge": cmd_judge, "curate": cmd_curate}
+EXPORTS_QUEUE_COMMANDS = ("propose", "judge", "curate")
 
 
 def main(argv=None):
@@ -1041,7 +1254,10 @@ def main(argv=None):
         return 2
     require_fts5()
     try:
-        return COMMANDS[args.command](args, cfg, state)
+        code = COMMANDS[args.command](args, cfg, state)
+        if args.command in EXPORTS_QUEUE_COMMANDS:
+            export_queue(state)
+        return code
     except (ConfigError, notify.ConfigError) as exc:
         err("kb-learn: " + one_line(exc))
         return 2

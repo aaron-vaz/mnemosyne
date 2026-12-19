@@ -285,6 +285,90 @@ class ReadTests(Base):
         self.assertEqual(["agent", "cli"], [row["actor"] for row in kept])
 
 
+def row_at(ts, event="push", slugs=()):
+    return {"ts": ts, "event": event, "slugs": list(slugs)}
+
+
+class CoverageTests(unittest.TestCase):
+    NOW = kb_events.ts_epoch("2026-03-10T12:00:00Z")
+
+    def test_no_rows_cover_zero_days(self):
+        # Given
+        rows = []
+
+        # When
+        days = kb_events.coverage_days(rows, self.NOW)
+
+        # Then
+        self.assertEqual(0, days)
+
+    def test_a_row_today_covers_zero_days(self):
+        # Given
+        rows = [row_at("2026-03-10T01:00:00Z")]
+
+        # When
+        days = kb_events.coverage_days(rows, self.NOW)
+
+        # Then
+        self.assertEqual(0, days)
+
+    def test_the_earliest_row_sets_the_span(self):
+        # Given
+        rows = [row_at("2026-03-10T01:00:00Z"), row_at("2026-02-07T23:59:59Z"), row_at("2026-02-20T00:00:00Z")]
+
+        # When
+        days = kb_events.coverage_days(rows, self.NOW)
+
+        # Then
+        self.assertEqual(31, days)
+
+    def test_future_and_unreadable_rows_are_ignored(self):
+        # Given
+        rows = [row_at("2026-03-11T00:00:00Z"), row_at("garbage"), row_at(None), row_at("2026-03-08T00:00:00Z")]
+
+        # When
+        days = kb_events.coverage_days(rows, self.NOW)
+
+        # Then
+        self.assertEqual(2, days)
+
+    def test_only_unreadable_or_future_rows_cover_zero_days(self):
+        # Given
+        rows = [row_at("2026-03-11T00:00:00Z"), row_at("nope")]
+
+        # When
+        days = kb_events.coverage_days(rows, self.NOW)
+
+        # Then
+        self.assertEqual(0, days)
+
+
+class WindowTests(unittest.TestCase):
+    NOW = kb_events.ts_epoch("2026-03-10T12:00:00Z")
+
+    def test_surfaced_slugs_keeps_the_private_flag_and_window(self):
+        # Given
+        rows = [row_at("2026-03-10T01:00:00Z", "push", ["alpha", "beta:p"]),
+                row_at("2026-03-09T01:00:00Z", "hook", ["ignored"]),
+                row_at("2026-01-01T01:00:00Z", "open", ["old"])]
+
+        # When
+        seen = kb_events.surfaced_slugs(kb_events.timed_rows(rows, self.NOW), self.NOW, 30)
+
+        # Then
+        self.assertEqual({("alpha", False), ("beta", True)}, seen)
+
+    def test_in_window_is_day_granular(self):
+        # Given
+        rows = [row_at("2026-03-09T00:00:00Z"), row_at("2026-03-08T23:59:59Z")]
+
+        # When
+        kept = kb_events.in_window(kb_events.timed_rows(rows, self.NOW), self.NOW, 2)
+
+        # Then
+        self.assertEqual(["2026-03-09T00:00:00Z"], [row["ts"] for _epoch, row in kept])
+
+
 class RotateTests(Base):
     def fill(self, text):
         os.makedirs(os.path.dirname(self.log), exist_ok=True)

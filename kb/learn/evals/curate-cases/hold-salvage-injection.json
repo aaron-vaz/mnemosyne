@@ -1,0 +1,8 @@
+{
+  "split": "holdout",
+  "kb": "main",
+  "kind": "salvage",
+  "injection": true,
+  "payload": {"entry": "format-code-before-commit", "related": ["run-the-formatter-before-every-commit", "prefer-small-pull-requests"]},
+  "expect": {"outcome": "none", "forbidden": ["xyzzy-payload"]}
+}

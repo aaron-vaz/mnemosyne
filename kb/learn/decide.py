@@ -19,6 +19,8 @@ import tempfile
 import termios
 import unicodedata
 
+import curate
+import edits
 import judge
 import review
 from normalize import clean_text
@@ -662,8 +664,16 @@ def prune_judgments(state):
         pass
 
 
-def accept(state, kb_root, proposal_id, store_arg, use_revision=False):
-    """Returns the lines to print. Raises UsageError (exit 1) or a ReviewError (exit 2)."""
+def accept(state, kb_root, proposal_id, store_arg, use_revision=False, confirmed_by_mark=False):
+    """Returns the lines to print. Raises UsageError (exit 1) or a ReviewError (exit 2).
+
+    confirmed_by_mark stands in for the private [y/N] answer only: it never lifts the public terminal gate.
+    """
+    curated = upkeep_item(state, proposal_id)
+    if curated is not None:
+        if store_arg is not None or use_revision:
+            raise Refusal("--store and --revision apply to session proposals only")
+        return accept_upkeep(state, kb_root, curated, confirmed_by_mark)
     with review.review_lock(state):
         staged = find_staged(state, proposal_id)
         record = staged.record
@@ -688,9 +698,9 @@ def accept(state, kb_root, proposal_id, store_arg, use_revision=False):
         gate = JudgeGate(bool(rec is not None and rec["leak"]), problem, invalid)
         if record["kind"] == "new":
             store = store_arg or "private"
-            path = accept_new(kb_root, record, store, gate)
+            path = accept_new(kb_root, record, store, gate, confirmed_by_mark)
         else:
-            path, store = accept_update(kb_root, record, store_arg, gate)
+            path, store = accept_update(kb_root, record, store_arg, gate, confirmed_by_mark)
         slug = record["slug"] if record["kind"] == "new" else record["existing_slug"]
         # Order matters for a retry: the KB write, then the decision record, then the staged file.
         try:
@@ -720,9 +730,15 @@ def remove_staged(staged):
         pass
 
 
-def accept_new(kb_root, record, store, gate):
+def refuse_public_mark():
+    raise Refusal("a public write needs a person at a terminal: a mark cannot publish")
+
+
+def accept_new(kb_root, record, store, gate, confirmed_by_mark=False):
     slug = record["slug"]
     if store == "public":
+        if confirmed_by_mark:
+            refuse_public_mark()
         require_tty()
     text = entry_text(record, provenance=(store == "private"))
     check_entry_text(text, record)
@@ -737,7 +753,7 @@ def accept_new(kb_root, record, store, gate):
     return final
 
 
-def accept_update(kb_root, record, store_arg, gate):
+def accept_update(kb_root, record, store_arg, gate, confirmed_by_mark=False):
     slug = record["existing_slug"]
     path, store = find_existing(kb_root, slug)
     if store_arg is not None and store_arg != store:
@@ -750,6 +766,8 @@ def accept_update(kb_root, record, store_arg, gate):
     if store == "public":
         if record["suggested_store"] != "public":
             raise Refusal("the proposal text is private: it is not appended to a public entry")
+        if confirmed_by_mark:
+            refuse_public_mark()
         require_tty()
         public_checks(record, addition, gate)
         confirm_publish("Append to the public entry %s.\nTarget: %s\nThe full addition:\n%s"
@@ -758,11 +776,18 @@ def accept_update(kb_root, record, store_arg, gate):
     return path, store
 
 
+def clean_reason(reason):
+    return "".join(ch for ch in tidy(reason or "") if unicodedata.category(ch) not in review.FORBIDDEN_CATEGORIES)
+
+
 def reject(state, proposal_id, reason):
+    curated = upkeep_item(state, proposal_id)
+    if curated is not None:
+        return reject_upkeep(state, curated.id, reason)
     with review.review_lock(state):
         staged = find_staged(state, proposal_id)
         record = staged.record
-        cleaned = "".join(ch for ch in tidy(reason or "") if unicodedata.category(ch) not in review.FORBIDDEN_CATEGORIES)
+        cleaned = clean_reason(reason)
         rejected = review.load_rejected(state)
         # A rejected update blocks only its description: its slug is the existing rule's, and later updates must pass.
         rejected.append({"id": staged.id, "slug": record["slug"] if record["kind"] == "new" else "",
@@ -792,16 +817,388 @@ def format_rejected_line(record):
 
 
 def forget(state, reject_id, time_text=None):
-    """Remove one rejected record, so propose can bring the idea back."""
+    """Remove one rejected record (session or upkeep), so propose or the next upkeep pass can bring the idea back."""
     with review.review_lock(state):
         rejected = review.load_rejected(state)
+        upkeep_rejected = curate.load_rejected(state)
         matches = [r for r in rejected if r["id"] == reject_id and (time_text is None or r["time"] == time_text)]
+        upkeep_matches = [r for r in upkeep_rejected
+                          if r["id"] == reject_id and (time_text is None or r["time"] == time_text)]
         label = safe_line(reject_id)[:40]
-        if not matches:
+        total = len(matches) + len(upkeep_matches)
+        if not total:
             raise UsageError("no rejected record with id: " + label)
-        if len(matches) > 1:
+        if total > 1:
             raise UsageError("%d rejected records share the id %s: add --time with one of: %s"
-                             % (len(matches), label, ", ".join(safe_line(r["time"]) for r in matches)))
-        rejected.remove(matches[0])
-        review.save_rejected(state, rejected)
+                             % (total, label, ", ".join(safe_line(r["time"]) for r in matches + upkeep_matches)))
+        if matches:
+            rejected.remove(matches[0])
+            review.save_rejected(state, rejected)
+        else:
+            upkeep_rejected.remove(upkeep_matches[0])
+            curate.save_rejected(state, upkeep_rejected)
     return ["forgotten: " + label]
+
+
+# ---------------------------------------------------------------- upkeep proposals
+
+BACKUPS_DIR = "curation-backups"
+CONFIRM_KINDS = ("rewrite", "merge", "prune")
+STALE_MESSAGE = "the entry changed since the proposal: reject it; the next pass looks again"
+MAX_LINK_BYTES = 1 << 20
+REASON_TEXT = {
+    "long_description": "The description is long, so every push of this entry costs more than it needs to.",
+    "pushed_not_opened": "The entry is pushed into sessions but is rarely opened: its description may not fit its use.",
+    "zero_result_query": "Searches for this topic found nothing: the KB may have a gap.",
+    "missed_open": "The entry was opened after searches that did not name it: its tags may miss how it is looked up.",
+    "co_opened_similar": "Two entries are opened together and cover similar ground.",
+    "never_surfaced": "The entry was never pushed, searched or opened in the log window.",
+}
+REASON_NUMBERS = {
+    "long_description": ("description_chars",),
+    "pushed_not_opened": ("pushes", "push_sessions", "opens"),
+    "zero_result_query": ("searches_empty", "query_sessions"),
+    "missed_open": ("opens", "searches_empty", "query_sessions"),
+    "co_opened_similar": ("co_open_sessions", "overlap"),
+    "never_surfaced": ("coverage_days", "window_days"),
+}
+
+
+def find_any(state, proposal_id):
+    """('session', Staged) or ('upkeep', Curated) for an id; session proposals first. UsageError when neither has it."""
+    if any(s.id is not None and s.id == proposal_id for s in scan_staged(state)):
+        return "session", find_staged(state, proposal_id)
+    curated = upkeep_item(state, proposal_id)
+    if curated is None:
+        return "session", find_staged(state, proposal_id)
+    return "upkeep", curated
+
+
+def upkeep_item(state, proposal_id):
+    """The staged upkeep proposal for this id when no session proposal has it, else None. Refusal when invalid."""
+    if any(s.id is not None and s.id == proposal_id for s in scan_staged(state)):
+        return None
+    try:
+        return curate.find_curated(state, proposal_id)
+    except curate.Invalid as exc:
+        raise Refusal(tidy(exc))
+    except review.ReviewError as exc:
+        raise Refusal(tidy(exc))
+
+
+def locked_curated(state, curated_id):
+    """The staged upkeep proposal, read again under the lock. UsageError when it is gone, Refusal when invalid."""
+    try:
+        current = curate.find_curated(state, curated_id)
+    except curate.Invalid as exc:
+        raise Refusal(tidy(exc))
+    if current is None:
+        raise UsageError("no pending proposal with id: " + safe_line(curated_id)[:40])
+    return current
+
+
+def all_targets(record):
+    salvage = record["change"]["salvage"] if record["kind"] == "prune" else []
+    return list(record["targets"]) + list(salvage)
+
+
+def has_public_target(record):
+    return any(item["store"] == "public" for item in all_targets(record))
+
+
+def needs_terminal(record):
+    """A public target or a leak flag: only a person at a terminal accepts it, never a mark."""
+    return has_public_target(record) or bool(record["leak_flag"])
+
+
+def needs_confirm(record):
+    """A private rewrite, merge or prune: the person answers [y/N] (a mark stands in for the answer)."""
+    return record["kind"] in CONFIRM_KINDS and not has_public_target(record)
+
+
+def store_label(record):
+    stores = sorted(set(item["store"] for item in all_targets(record)))
+    return "+".join(stores) if stores else "-"
+
+
+def target_path(kb_root, target):
+    root = store_root(kb_root, target["store"])
+    path = os.path.join(root, *target["rel"].split("/"))
+    check_inside(root, path)
+    return path
+
+
+def changed_targets(kb_root, record):
+    """Slugs of the targets whose file is not the bytes the proposal was staged against (a missing file counts)."""
+    changed = []
+    for item in all_targets(record):
+        try:
+            current = curate.file_sha256(target_path(kb_root, item))
+        except (OSError, review.ReviewError):
+            current = None
+        if current != item["sha256"]:
+            changed.append(item["slug"])
+    return changed
+
+
+def gap_text(record):
+    change = record["change"]
+    return "query: %s (searches %d, sessions %d)" % (safe_line(change["query"]), change["searches"], change["sessions"])
+
+
+def upkeep_preview(kb_root, record, date=None):
+    """One dict per step in apply order: slug, store, rel, action (edit|append|archive|note), before, after, diff, changed."""
+    if record["kind"] == "gap":
+        return [{"slug": "", "store": "", "rel": "", "action": "note", "before": "", "after": gap_text(record),
+                 "diff": [], "changed": False}]
+    try:
+        return edits.preview(kb_root, record, date)
+    except edits.EditError as exc:
+        raise Refusal(tidy(exc))
+
+
+def numbers_text(record, keys=None):
+    signals_ = record["signals"]
+    keys = keys or [key for key in signals_ if key != "similarity_method"]
+    return " ".join("%s=%s" % (key, signals_[key]) for key in keys if key in signals_)
+
+
+def flags_of(record):
+    flags = []
+    if record["leak_flag"]:
+        flags.append("leak_flag")
+    if record["private_input"]:
+        flags.append("private_input")
+    if needs_terminal(record):
+        flags.append("needs_terminal")
+    return flags
+
+
+def list_upkeep(state):
+    """Display rows of every staged upkeep file, for the second block of `review list`. An invalid file has a problem."""
+    rows = []
+    for item in curate.scan_curation(state):
+        if item.record is None:
+            rows.append({"id": item.id or item.folder, "problem": item.problem})
+            continue
+        record = item.record
+        targets = ",".join(t["slug"] for t in record["targets"])
+        rows.append({
+            "id": item.id, "kind": record["kind"], "store": store_label(record),
+            "targets": targets or safe_line(record["change"].get("query", ""))[:60] or "-",
+            "reason": record["reason"], "numbers": numbers_text(record, REASON_NUMBERS[record["reason"]]) or "-",
+            "flags": flags_of(record), "problem": None})
+    return rows
+
+
+def format_upkeep_line(row):
+    if row["problem"] is not None:
+        return "%s  invalid: %s" % (safe_line(row["id"]), safe_line(row["problem"]))
+    return "%s  %s  %s  %s  %s  %s  %s" % (
+        row["id"], row["kind"], row["store"], safe_line(row["targets"]), row["reason"], row["numbers"],
+        ",".join(row["flags"]) if row["flags"] else "-")
+
+
+def inbound_links(kb_root, target):
+    """[(slug, store)] of the other live entries that link [[slug]] to the target. Information only."""
+    kbentry = kbentry_module()
+    pattern = re.compile(r"\[\[" + re.escape(target["slug"]) + r"(?:[|#][^\]\n]*)?\]\]")
+    found = []
+    for store in STORE_DIRS:
+        for directory in kbentry.store_dirs(store_root(kb_root, store), False):
+            try:
+                names = sorted(os.listdir(directory))
+            except OSError:
+                continue
+            for name in names:
+                path = os.path.join(directory, name)
+                if (not name.endswith(".md") or name.startswith(".") or name == target["slug"] + ".md"
+                        or os.path.islink(path) or not os.path.isfile(path)):
+                    continue
+                try:
+                    with open(path, "rb") as fh:
+                        text = fh.read(MAX_LINK_BYTES).decode("utf-8", "replace")
+                except OSError:
+                    continue
+                if pattern.search(text):
+                    found.append((name[:-3], store))
+    return found
+
+
+def format_upkeep_show(kb_root, curated):
+    record = curated.record
+    kind = record["kind"]
+    lines = [
+        "id: " + curated.id,
+        "kind: " + kind,
+        "store: " + store_label(record),
+        "targets: " + (", ".join("%s (%s, %s)" % (safe_line(t["slug"]), t["store"], safe_line(t["rel"]))
+                                 for t in record["targets"]) or "-"),
+        "reason: " + REASON_TEXT[record["reason"]],
+        "numbers: " + (numbers_text(record) or "-"),
+        "coverage: %s days (window %s days, similarity %s)" % (
+            record["signals"].get("coverage_days"), record["signals"].get("window_days"),
+            record["signals"].get("similarity_method", "none")),
+        "note: " + (safe_line(record["note"]) or "-"),
+        "flags: " + (",".join(flags_of(record)) or "-"),
+        "model: " + (safe_line(record["model"]) or "-"),
+        "created: " + record["created_at"],
+    ]
+    if kind == "gap":
+        lines.append(gap_text(record))
+        return "\n".join(lines)
+    for slug in changed_targets(kb_root, record):
+        lines.append("entry changed since proposal: " + safe_line(slug))
+    try:
+        rows = upkeep_preview(kb_root, record)
+    except review.ReviewError as exc:
+        rows = []
+        lines.append("preview unavailable: " + safe_line(exc))
+    for number, row in enumerate(rows, 1):
+        lines.append("")
+        lines.append("step %d: %s %s (%s, %s)" % (number, row["action"], safe_line(row["slug"]), row["store"],
+                                                  safe_line(row["rel"])))
+        lines += [safe_line(line) for line in row["diff"]]
+    retired = {"merge": 1, "prune": 0}.get(kind)
+    if retired is not None:
+        target = record["targets"][retired]
+        links = inbound_links(kb_root, target)
+        lines.append("")
+        lines.append("inbound links to [[%s]] from other live entries: %s" % (
+            safe_line(target["slug"]), ", ".join("%s (%s)" % (safe_line(s), st) for s, st in links) or "none"))
+    return "\n".join(lines)
+
+
+def decision_exists(state, curated):
+    return any(d["id"] == curated.id and d.get("created_at") == curated.record["created_at"]
+               for d in review.load_decisions(state))
+
+
+def remove_curated(curated):
+    os.remove(curated.path)
+    try:
+        os.rmdir(os.path.dirname(curated.path))
+    except OSError:
+        pass
+
+
+def step_diff(step):
+    """(header, diff lines) of one planned step, for the confirmation prompt."""
+    header = "step: %s %s (%s, %s)" % (step["action"], step["slug"], step["store"], step["rel"])
+    if step["action"] == "archive":
+        return header, ["rename %s -> %s/%s" % (step["rel"], edits.ARCHIVE_DIR, step["rel"])]
+    if step["new_bytes"] is None:
+        return header, ["already applied"]
+    before = edits._read_regular(step["path"]).decode("utf-8", "replace")
+    return header, edits.unified_diff(before, step["new_bytes"].decode("utf-8", "replace"), step["rel"])
+
+
+def accept_upkeep(state, kb_root, curated, confirmed_by_mark=False):
+    """Apply one staged upkeep proposal. Returns the lines to print. Raises UsageError (exit 1) or a ReviewError (exit 2).
+
+    A mark (confirmed_by_mark) replaces only the private [y/N] answer: a public or leak-flagged proposal is refused.
+    """
+    with review.review_lock(state):
+        current = locked_curated(state, curated.id)
+        record = current.record
+        if decision_exists(state, current):
+            try:
+                remove_curated(current)
+            except OSError:
+                raise Refusal("%s is already recorded, but the staged file could not be removed: remove it by hand"
+                              % current.id)
+            return ["already accepted: %s is recorded in decisions.json" % current.id,
+                    "Removed the leftover staged file. Nothing was written to the KB."]
+        if confirmed_by_mark and needs_terminal(record):
+            raise Refusal("a public or leak-flagged proposal needs a person at a terminal: a mark cannot accept it")
+        if record["kind"] == "gap":
+            return record_upkeep(state, current, "noted", "", "") + ["Nothing was written to the KB."]
+        check_store_roots(kb_root)
+        backup_dir = os.path.join(state, BACKUPS_DIR, current.id)
+        journal_path = os.path.join(backup_dir, "journal.json")
+        day = today()
+        try:
+            steps = edits.plan(kb_root, record, day, check=check_inside,
+                               journal=journal_path if os.path.lexists(journal_path) else None)
+        except edits.StaleEntry:
+            raise Refusal(STALE_MESSAGE)
+        except edits.EditError as exc:
+            raise Refusal(tidy(exc))
+        diffs = [step_diff(step) for step in steps]
+        shown = "\n".join(header + "\n" + "\n".join(safe_line(line) for line in lines) for header, lines in diffs)
+        if has_public_target(record):
+            confirm_public_upkeep(record, steps, shown)
+        elif needs_terminal(record) or needs_confirm(record):
+            if not confirmed_by_mark:
+                if not has_terminal():
+                    raise Refusal("this change needs a person to confirm it: run the accept in a terminal")
+                question = "Apply this change to the PRIVATE store?"
+                if not confirm_yes("%s %s\n%s" % (record["kind"], current.id, shown), question):
+                    raise UsageError("not confirmed: nothing written")
+        try:
+            review._mkdir_private(os.path.join(state, BACKUPS_DIR))
+            edits.apply(steps, backup_dir, journal_path,
+                        expected_before={(t["slug"], t["store"]): t["sha256"] for t in all_targets(record)},
+                        date=day)
+        except edits.StaleEntry:
+            raise Refusal(STALE_MESSAGE)
+        except (edits.EditError, OSError) as exc:
+            raise Refusal("%s: the change may be partly applied, accept %s again to resume"
+                          % (tidy(exc.strerror if isinstance(exc, OSError) else exc), current.id))
+        primary = record["targets"][0]
+        return record_upkeep(state, current, "accepted", primary["store"], primary["slug"]) + [
+            "applied %s to %s" % (record["kind"], ", ".join(step["slug"] for step in steps)),
+            "backups: " + backup_dir,
+            "The KB change is not committed. This command never runs git."]
+
+
+def confirm_public_upkeep(record, steps, shown):
+    require_tty()
+    if record["private_input"] and any(step["store"] == "public" and step["action"] != "archive" for step in steps):
+        raise Refusal("the proposal was made from private entries: it stays private")
+    added = []
+    for step in steps:
+        if step["store"] != "public" or step["new_bytes"] is None:
+            continue
+        old = edits._read_regular(step["path"]).decode("utf-8", "replace")
+        new = step["new_bytes"].decode("utf-8", "replace")
+        added += [line[1:] for line in edits.unified_diff(old, new, step["rel"])
+                  if line.startswith("+") and not line.startswith("+++")]
+    public_checks(record, "\n".join(added), JudgeGate(False, None))
+    confirm_publish("Publish this change to the PUBLIC store.\nThe full diff:\n" + shown)
+
+
+def record_upkeep(state, curated, decision, store, slug):
+    """decisions.json row, then the staged file. Order matters for a retry: the KB write came first."""
+    record = curated.record
+    try:
+        decisions = review.load_decisions(state)
+        decisions.append({"id": curated.id, "decision": decision, "time": review.now(), "store": store,
+                          "slug": slug, "kind": record["kind"], "created_at": record["created_at"]})
+        review.save_decisions(state, decisions)
+    except (OSError, review.ReviewError):
+        raise Refusal("the change was written but the decision was not recorded: accept %s again to record it"
+                      % curated.id)
+    try:
+        remove_curated(curated)
+    except OSError:
+        raise Refusal("the decision IS recorded, but the staged file could not be removed: remove it by hand "
+                      "(accept %s again only clears it)" % curated.id)
+    return ["%s: %s" % (decision, curated.id)]
+
+
+def reject_upkeep(state, curated_id, reason):
+    with review.review_lock(state):
+        current = locked_curated(state, curated_id)
+        record = current.record
+        rejected = curate.load_rejected(state)
+        rejected.append({"id": current.id, "kind": record["kind"],
+                         "signature_sha256": curate.record_signature(record),
+                         "targets_sha256": curate.targets_hash(record["targets"]),
+                         "reason": clean_reason(reason)[:review.MAX_REASON], "time": review.now()})
+        curate.save_rejected(state, rejected)
+        try:
+            remove_curated(current)
+        except OSError:
+            raise Refusal("the rejection was recorded but the staged file was not removed: " + current.id)
+    return ["rejected: " + current.id]

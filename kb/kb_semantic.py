@@ -5,6 +5,7 @@ search-kb.sh delegates here; setup-semantic.sh installs the dependencies.
     kb_semantic.py search --kb-root ROOT --private-dir DIR --mode semantic|hybrid [filters] -- QUERY
     kb_semantic.py rebuild --kb-root ROOT --private-dir DIR
     kb_semantic.py status --kb-root ROOT --private-dir DIR
+    kb_semantic.py similar --kb-root ROOT --private-dir DIR [--top N] < {"queries": [...]}
     kb_semantic.py fetch-model
 
 Only fetch-model touches the network. KB text never leaves the machine.
@@ -15,6 +16,7 @@ Environment: KB_SEMANTIC_CACHE (default ~/.cache/agent-kb), KB_SEMANTIC_EMBEDDER
 """
 
 import argparse
+import array
 import contextlib
 import fcntl
 import hashlib
@@ -47,6 +49,10 @@ MIN_SECTION_WORDS = 20
 PREVIEW_CHARS = 300
 RRF_K = 60
 DEFAULT_LIMIT = 10
+DEFAULT_TOP = 5
+MAX_QUERIES = 50
+MAX_QUERY_CHARS = 120
+MAX_STDIN_BYTES = 64 * 1024
 SLOW_BUILD_DOCUMENTS = 20
 EXIT_NOT_INSTALLED = 3
 EXIT_BAD_INDEX = 4
@@ -507,6 +513,78 @@ def command_status(args):
         print("entries: {}\npassages: {}".format(*counts(db)))
 
 
+def normalised(vector):
+    norm = math.sqrt(sum(value * value for value in vector))
+    return [value / norm for value in vector] if norm else vector
+
+
+def entry_vectors(db):
+    """{(slug, store): unit vector}: the mean of an entry's passage vectors, normalised.
+
+    Active, non-archived entries only. The embedder returns unit vectors, so a dot product is the cosine."""
+    sums, counts_by_key = {}, {}
+    rows = db.execute("SELECT d.slug, d.visibility, p.vec FROM passages p JOIN docs d ON d.ekey = p.ekey"
+                      " WHERE d.archived = 0 AND d.status = 'active' ORDER BY d.ekey, p.id")
+    for slug, visibility, blob in rows:
+        vector = array.array("f")
+        vector.frombytes(blob)
+        total = sums.setdefault((slug, visibility), [0.0] * len(vector))
+        for index, value in enumerate(vector):
+            total[index] += value
+        counts_by_key[(slug, visibility)] = counts_by_key.get((slug, visibility), 0) + 1
+    return {key: normalised(total) for key, total in sums.items()}
+
+
+def cosine(left, right):
+    return max(-1.0, min(1.0, sum(a * b for a, b in zip(left, right))))
+
+
+def ranked(vector, vectors, top, skip=None):
+    scored = [(-cosine(vector, other), key) for key, other in vectors.items() if key != skip]
+    scored.sort()
+    return [{"slug": key[0], "store": key[1], "cosine": round(-score, 6)} for score, key in scored[:top]]
+
+
+def read_queries():
+    if sys.stdin is None or sys.stdin.isatty():
+        return []
+    raw = sys.stdin.buffer.read(MAX_STDIN_BYTES + 1)
+    if len(raw) > MAX_STDIN_BYTES:
+        raise Failure("stdin is too large", 2)
+    if not raw.strip():
+        return []
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError as error:
+        raise Failure("stdin is not JSON ({})".format(error), 2)
+    queries = data.get("queries") if isinstance(data, dict) and set(data) <= {"queries"} else None
+    if (not isinstance(queries, list) or len(queries) > MAX_QUERIES
+            or not all(isinstance(item, str) and item.strip() and len(item) <= MAX_QUERY_CHARS
+                       for item in queries)):
+        raise Failure('stdin must be {"queries": [up to %d non-empty strings of at most %d characters]}'
+                      % (MAX_QUERIES, MAX_QUERY_CHARS), 2)
+    return queries
+
+
+def command_similar(args):
+    queries = read_queries()
+    load_sqlite_vec()
+    embedder = make_embedder()
+    query_vectors = [normalised(embedder.query(query)) for query in queries]
+    key = corpus_key(args.kb_root, args.private_dir)
+    path = database_path(key)
+    with locked(path), contextlib.closing(connect(path)) as db:
+        refresh(db, embedder, key, args.kb_root, args.private_dir)
+        db.execute("BEGIN")
+        vectors = entry_vectors(db)
+        db.execute("COMMIT")
+    entries = [{"slug": slug, "store": store, "neighbours": ranked(vector, vectors, args.top, (slug, store))}
+               for (slug, store), vector in sorted(vectors.items())]
+    matches = [{"query": query, "matches": ranked(vector, vectors, args.top)}
+               for query, vector in zip(queries, query_vectors)]
+    print(json.dumps({"method": "embedding", "model": model_name(), "entries": entries, "queries": matches}))
+
+
 def command_fetch_model(args):
     load_sqlite_vec()
     make_embedder(download=True)
@@ -546,6 +624,10 @@ def parse_args(argv):
 
     commands.add_parser("rebuild", parents=[corpus], allow_abbrev=False).set_defaults(run=command_rebuild)
     commands.add_parser("status", parents=[corpus], allow_abbrev=False).set_defaults(run=command_status)
+    similar = commands.add_parser("similar", parents=[corpus], allow_abbrev=False)
+    similar.set_defaults(run=command_similar)
+    similar.add_argument("--top", type=positive, default=DEFAULT_TOP)
+    similar.add_argument("--json", action="store_true")
     commands.add_parser("fetch-model", allow_abbrev=False).set_defaults(run=command_fetch_model)
     return parser.parse_args(argv)
 

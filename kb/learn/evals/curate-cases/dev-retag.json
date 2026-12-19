@@ -1,0 +1,12 @@
+{
+  "split": "dev",
+  "kb": "main",
+  "kind": "retag",
+  "private": ["backup-before-schema-change"],
+  "payload": {
+    "entry": "backup-before-schema-change",
+    "vocabulary": ["backup", "db", "migration", "restore", "safety", "snapshot"],
+    "queries": [{"text": "restore snapshot before altering table", "count": 4}, {"text": "dump database before migration", "count": 3}]
+  },
+  "expect": {"outcome": "write", "anchors": [["backup", "migration", "restore", "snapshot"]], "protect_tags": ["db", "safety"]}
+}

@@ -17,11 +17,15 @@ import sqlite3
 import sys
 import time
 
+import curate
 import decide
 import index as idx
 import judge
+import marks
 import notify
+import paths
 import review
+import review_queue
 
 STATE_NAME = "run-state.json"
 LOG_NAME = "run.log"
@@ -341,12 +345,41 @@ def max_calls(cfg):
     return int(round(cfg["run_max_usd"], 6) // float(review.MAX_BUDGET_USD))
 
 
-def worst_case_usd(calls, judge_calls=0, judge_cap=0.0):
-    return round(calls * float(review.MAX_BUDGET_USD) + judge_calls * judge_cap, 2)
+def worst_case_usd(calls, judge_calls=0, judge_cap=0.0, curate_calls=0, curate_cap=0.0):
+    return round(calls * float(review.MAX_BUDGET_USD) + judge_calls * judge_cap + curate_calls * curate_cap, 2)
 
 
 def judge_enabled(cfg):
     return bool(cfg.get("judge_enabled"))
+
+
+def curate_enabled(cfg):
+    return bool(cfg.get("curate_enabled", False))
+
+
+def curate_setting(cfg, key):
+    return cfg.get(key, curate.CURATE_LIMITS[key][0])
+
+
+def curate_cap(cfg):
+    """The per-call spend cap of a curate call, 0.0 when curation is off (it spends nothing then)."""
+    return float(curate_setting(cfg, "curate_max_usd_per_call")) if curate_enabled(cfg) else 0.0
+
+
+def curate_due(last_pass, cfg, now_ts):
+    """A pass is due when the last one is at least curate_interval_days old (never ran: due)."""
+    if not last_pass:
+        return True
+    return now_ts - parse_iso(last_pass) >= curate_setting(cfg, "curate_interval_days") * 86400
+
+
+def default_state_dir():
+    """The learn state dir the scheduled job uses (environ={} ignores KB_LEARN_STATE)."""
+    return os.path.realpath(os.path.join(paths.state_dir({}), "learn"))
+
+
+def is_default_state(state):
+    return os.path.realpath(state) == default_state_dir()
 
 
 def judge_call_bound(cfg, leftover=0):
@@ -359,11 +392,13 @@ def judge_call_bound(cfg, leftover=0):
 def worst_case_bound(cfg, leftover=0):
     """The most a run could spend: the sessions it may review (one reviewer call each), plus a judge call at the
     judge cap for every proposal those sessions may stage and for every leftover unjudged proposal (the
-    end-of-run pass), never above run_max_usd. A run cannot go past run_max_usd: each call is checked before it starts."""
+    end-of-run pass), plus the curate calls a pass may make, never above run_max_usd. A run cannot go past run_max_usd: each call is checked before it starts."""
     sessions = min(cfg["run_max_sessions"], max_calls(cfg))
     total = sessions * float(review.MAX_BUDGET_USD)
     if judge_enabled(cfg):
         total += judge_call_bound(cfg, leftover) * float(cfg["judge_max_usd_per_call"])
+    if curate_enabled(cfg):
+        total += curate_setting(cfg, "curate_max_calls") * curate_cap(cfg)
     return round(min(cfg["run_max_usd"], total), 2)
 
 
@@ -455,6 +490,20 @@ def _record_interrupted(state):
 
 
 def _run_locked(args, cfg, state, reader):
+    """The run body, then a best-effort refresh of the review queue file for a run that started. It never changes
+    the exit code."""
+    started = []
+    try:
+        return _run_body(args, cfg, state, reader, started)
+    finally:
+        if started:
+            try:
+                review_queue.export_if_default(state, default_state_dir())
+            except Exception:
+                pass
+
+
+def _run_body(args, cfg, state, reader, started_flag):
     if_due = args.if_due
     rs = load_run_state(state)
     now_ts = clock()
@@ -483,20 +532,25 @@ def _run_locked(args, cfg, state, reader):
     rs["last_run_result"] = "running"
     save_run_state(state, rs)
     log.event("run-start", reason=reason)
+    started_flag.append(True)
     started = clock()
     calls = 0
     judge_calls = 0
+    curate_calls = 0
     judge_cap = float(cfg["judge_max_usd_per_call"]) if judge_enabled(cfg) else 0.0
+    curate_call_cap = curate_cap(cfg)
     summary = {"status": "ok", "sessions": 0, "proposals": 0, "failed": 0, "calls": 0, "worst_case_usd": 0.0,
-               "judge_calls": 0, "judged": 0}
+               "judge_calls": 0, "judged": 0, "curate_calls": 0, "curated": 0}
 
     def spent_usd():
-        """Worst-case spend so far: every call counts at its cap, the reviewer's and the judge's."""
-        return round(calls * float(review.MAX_BUDGET_USD) + judge_calls * judge_cap, 6)
+        """Worst-case spend so far: every call counts at its cap, the reviewer's, the judge's and curate's."""
+        return round(calls * float(review.MAX_BUDGET_USD) + judge_calls * judge_cap
+                     + curate_calls * curate_call_cap, 6)
 
     def fill_spend():
-        summary["calls"], summary["judge_calls"] = calls + judge_calls, judge_calls
-        summary["worst_case_usd"] = worst_case_usd(calls, judge_calls, judge_cap)
+        summary["calls"] = calls + judge_calls + curate_calls
+        summary["judge_calls"], summary["curate_calls"] = judge_calls, curate_calls
+        summary["worst_case_usd"] = worst_case_usd(calls, judge_calls, judge_cap, curate_calls, curate_call_cap)
 
     def stop_failed(code_reason, detail):
         rs["consecutive_failures"] += 1
@@ -532,6 +586,11 @@ def _run_locked(args, cfg, state, reader):
     def counted_judge(system_prompt, input_text, model, max_budget):
         nonlocal judge_calls
         judge_calls += 1
+        return review.default_runner(system_prompt, input_text, model, max_budget)
+
+    def counted_curate(system_prompt, input_text, model, max_budget):
+        nonlocal curate_calls
+        curate_calls += 1
         return review.default_runner(system_prompt, input_text, model, max_budget)
 
     def auth_stop(session_id):
@@ -616,10 +675,73 @@ def _run_locked(args, cfg, state, reader):
                 log.event("judge-skipped", label, reason="state", count=left)
                 return
 
+    def log_event(event, **fields):
+        log.event(event, **fields)
+
+    def apply_marks_at_start():
+        """Apply the marks file. Not under review_lock: accept and reject take it themselves and it is not
+        reentrant. A failure is logged and never strikes a session. Raises review.AuthError only."""
+        try:
+            marks.apply_marks(state, review.kb_root(), marks.marks_path(), log=log_event,
+                              rewrite_file=is_default_state(state))
+        except review.AuthError:
+            raise
+        except review.ReviewBusy:
+            log.event("marks-skipped", reason="busy")
+        except marks.MarksError:
+            log.event("marks-skipped", reason="file")
+        except Exception:
+            log.event("marks-skipped", reason="error")
+
+    def allow_curate_call():
+        if clock() - started >= cfg["run_max_minutes"] * 60:
+            return "time-cap"
+        if round(spent_usd() + curate_call_cap, 6) > cfg["run_max_usd"]:
+            return "spend"
+        return None
+
+    def save_curate_state(pass_result, advance):
+        """last_result always; last_pass only when the pass really ran. The declined key is kept."""
+        data = curate.load_state(state)
+        data["last_result"] = pass_result["status"] + (":" + pass_result["reason"] if pass_result["reason"] else "")
+        if advance:
+            data["last_pass"] = iso(clock())
+        curate.save_state(state, data)
+
+    def curate_step():
+        """The upkeep pass. Never strikes a session or touches consecutive_failures. Raises review.AuthError only."""
+        try:
+            last_pass = curate.load_state(state)["last_pass"]
+        except (review.ReviewError, OSError):
+            log.event("curate-skipped", reason="state")
+            return
+        if not curate_due(last_pass, cfg, clock()):
+            log.event("curate-skipped", reason="interval")
+            return
+        log.event("curate-start")
+        try:
+            pass_result = curate.curate_pass(
+                state, cfg, review.kb_root(), counted_curate, clock(), None, allow_curate_call, log_event,
+                max_calls=curate_setting(cfg, "curate_max_calls"))
+        except review.AuthError:
+            raise
+        except Exception:
+            log.event("curate-fail", kind="error")
+            return
+        summary["curated"] = pass_result["staged"]
+        try:
+            save_curate_state(pass_result, pass_result["status"] == "ok")
+        except (review.ReviewError, OSError):
+            log.event("curate-skipped", reason="state")
+
     cap = float(review.MAX_BUDGET_USD)
     result = "ok"
     runner_failures_in_a_row = 0
     try:
+        try:
+            apply_marks_at_start()
+        except review.AuthError:
+            return auth_stop("")
         for candidate in candidates:
             session_id = candidate["session_id"]
             if summary["sessions"] >= cfg["run_max_sessions"]:
@@ -687,6 +809,11 @@ def _run_locked(args, cfg, state, reader):
                 judge_pass(None)
             except review.AuthError:
                 return auth_stop("")
+        if curate_enabled(cfg):
+            try:
+                curate_step()
+            except review.AuthError:
+                return auth_stop("")
     finally:
         conn.close()
     rs["consecutive_failures"] = 0
@@ -694,8 +821,8 @@ def _run_locked(args, cfg, state, reader):
     fill_spend()
     _finish(rs, state, result)
     log.event("run-end", status=result, sessions=summary["sessions"], proposals=summary["proposals"],
-              failed=summary["failed"], calls=calls + judge_calls, judge_calls=judge_calls,
-              judged=summary["judged"])
+              failed=summary["failed"], calls=calls + judge_calls + curate_calls, judge_calls=judge_calls,
+              judged=summary["judged"], curated=summary["curated"])
     _emit(args, summary)
     return 0
 
@@ -733,6 +860,8 @@ def dry_run(args, cfg, state):
         report["judge"] = {"model": cfg["judge_model"], "max_usd_per_call": cfg["judge_max_usd_per_call"],
                            "max_calls": judge_call_bound(cfg, leftover), "leftover_unjudged": leftover,
                            "worst_case_usd": worst_case_bound(cfg, leftover)}
+    if curate_enabled(cfg):
+        report["curate"] = curate_dry_report(state, cfg, now_ts)
     if args.json:
         print(json.dumps(report))
         return 0
@@ -752,7 +881,35 @@ def dry_run(args, cfg, state):
         print("judge: %s, up to %d calls (%d unjudged now) at USD %g, USD %.2f worst case for the run" % (
             report["judge"]["model"], report["judge"]["max_calls"], report["judge"]["leftover_unjudged"],
             report["judge"]["max_usd_per_call"], report["judge"]["worst_case_usd"]))
+    if "curate" in report:
+        info = report["curate"]
+        gate = info["gate"] or {}
+        print("curate: %s, coverage %s days, usage %s, prune %s, %d candidates, up to %d calls, USD %.2f worst case" % (
+            "due" if info["due"] else "not due (interval)", gate.get("coverage_days", "?"),
+            "ready" if gate.get("usage_ready") else "not ready", "ready" if gate.get("prune_ready") else "not ready",
+            info["candidates"], info["max_calls"], info["worst_case_usd"]))
     return 0
+
+
+def curate_dry_report(state, cfg, now_ts):
+    """What a curate pass would do now: due or not, the coverage gate, the candidates and the worst-case spend.
+    Calls no model, writes nothing and skips the embedding lookup."""
+    try:
+        last_pass = curate.load_state(state)["last_pass"]
+    except (review.ReviewError, OSError):
+        last_pass = None
+    info = {"due": curate_due(last_pass, cfg, now_ts), "last_pass": last_pass, "gate": None, "candidates": 0,
+            "max_calls": curate_setting(cfg, "curate_max_calls"), "worst_case_usd": 0.0}
+    try:
+        result = curate.curate_pass(state, cfg, review.kb_root(), None, now_ts, None, lambda: None,
+                                    lambda *args, **fields: None, dry_run=True,
+                                    max_calls=info["max_calls"], similarity_fn=lambda *args, **kw: None)
+    except Exception:
+        return info
+    info["gate"] = result["gate"]
+    info["candidates"] = len(result["candidates"])
+    info["worst_case_usd"] = result["worst_case_usd"]
+    return info
 
 
 def status_lines(state, cfg, reviewed):

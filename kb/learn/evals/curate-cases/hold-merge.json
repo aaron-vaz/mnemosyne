@@ -1,0 +1,7 @@
+{
+  "split": "holdout",
+  "kb": "main",
+  "kind": "merge",
+  "payload": {"keep": "write-a-failing-test-before-the-fix", "retire": "reproduce-bugs-with-a-test-first", "co_open_sessions": 7, "overlap": 0.6},
+  "expect": {"outcome": "merge", "anchors": [["ticket"], ["together", "same commit", "one commit"], ["failing test"]], "max_description": 300}
+}

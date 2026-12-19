@@ -4,6 +4,9 @@ macOS gets a launchd agent, Linux a systemd user timer. The job only ever runs
 <stable path>/kb/kb-learn run --if-due, where the stable path is the symlink ~/.config/mnemosyne/home that
 install.sh keeps, so moving the clone or --adopt never needs new job files. The token file is the per-machine
 switch: without it the run exits quietly. Only a file that carries our marker is overwritten or removed.
+
+A second, light job (the marks watcher) runs only <stable path>/kb/kb-learn review apply-marks, started by the OS when
+the monitor dir's review-marks.json changes. It is installed, updated and removed together with the main job.
 """
 from __future__ import annotations
 
@@ -15,9 +18,20 @@ import subprocess
 import sys
 import tempfile
 
+_HERE = os.path.dirname(os.path.realpath(__file__))
+for _path in (_HERE, os.path.dirname(_HERE)):
+    if _path not in sys.path:
+        sys.path.append(_path)
+
+import kb_events  # noqa: E402
+
 LABEL = "dev.mnemosyne.kb-learn"
+MARKS_LABEL = LABEL + "-marks"
+MARKS_NAME = "review-marks.json"
 SERVICE_UNIT = "mnemosyne-kb-learn.service"
 TIMER_UNIT = "mnemosyne-kb-learn.timer"
+MARKS_SERVICE_UNIT = "mnemosyne-kb-learn-marks.service"
+MARKS_PATH_UNIT = "mnemosyne-kb-learn-marks.path"
 PLIST_MARKER = "<!-- managed by mnemosyne -->"
 UNIT_MARKER = "# managed by mnemosyne"
 CALL_TIMEOUT = 30
@@ -26,6 +40,8 @@ UNSAFE_UNIT_PATH_CHARS = set(' \t\r\n"\'\\%$;')
 # 3600 s (run_max_minutes at its maximum, 60) + 300 s (one call in progress when the limit is reached: the limit is
 # checked only before each call, review.RUNNER_TIMEOUT_SECONDS) + 300 s margin. It stays the only hang guard on Linux.
 TIMEOUT_START_SECONDS = 3600 + 300 + 300
+MARKS_TIMEOUT_START_SECONDS = 120
+MARKS_THROTTLE_SECONDS = 10
 
 
 def say(text):
@@ -76,23 +92,40 @@ def detect():
     return None
 
 
-def plist_path():
-    return os.path.join(home(), "Library", "LaunchAgents", LABEL + ".plist")
+def plist_path(label=LABEL):
+    return os.path.join(home(), "Library", "LaunchAgents", label + ".plist")
+
+
+def marks_path(environ=None):
+    """The marks file, resolved once with the rule kb/health uses for its monitor dir (dir of the events log)."""
+    return os.path.join(os.path.dirname(kb_events.log_path(environ)), MARKS_NAME)
 
 
 def unit_dir():
     return os.path.join(home(), ".config", "systemd", "user")
 
 
-def plist_text():
+def plist_text(marks=None):
+    """The main job's plist, or the marks watcher's when marks (the watched file's path) is given."""
     h = home()
+    if marks is None:
+        timing = {
+            "Label": LABEL,
+            "ProgramArguments": [program(), "run", "--if-due"],
+            "RunAtLoad": True,
+            # Hourly on the hour. A StartCalendarInterval firing missed during sleep runs once at wake (launchd.plist(5)).
+            "StartCalendarInterval": {"Minute": 0},
+            "ThrottleInterval": 600,
+        }
+    else:
+        timing = {
+            "Label": MARKS_LABEL,
+            "ProgramArguments": [program(), "review", "apply-marks"],
+            "WatchPaths": [marks],
+            "ThrottleInterval": MARKS_THROTTLE_SECONDS,
+        }
     data = {
-        "Label": LABEL,
-        "ProgramArguments": [program(), "run", "--if-due"],
-        "RunAtLoad": True,
-        # Hourly on the hour. A StartCalendarInterval firing missed during sleep runs once at wake (launchd.plist(5)).
-        "StartCalendarInterval": {"Minute": 0},
-        "ThrottleInterval": 600,
+        **timing,
         "ProcessType": "Background",
         "LowPriorityIO": True,
         "Nice": 15,
@@ -123,6 +156,40 @@ def service_text():
         "IOSchedulingClass=idle",
         "TimeoutStartSec=%d" % TIMEOUT_START_SECONDS,
         "NoNewPrivileges=yes",
+        "",
+    ])
+
+
+def marks_service_text():
+    return "\n".join([
+        UNIT_MARKER,
+        "[Unit]",
+        "Description=mnemosyne kb-learn marks watcher (applies review marks)",
+        "",
+        "[Service]",
+        "Type=oneshot",
+        "ExecStart=%s review apply-marks" % program(),
+        "Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin",
+        "Nice=15",
+        "IOSchedulingClass=idle",
+        "TimeoutStartSec=%d" % MARKS_TIMEOUT_START_SECONDS,
+        "NoNewPrivileges=yes",
+        "",
+    ])
+
+
+def marks_path_text(marks):
+    return "\n".join([
+        UNIT_MARKER,
+        "[Unit]",
+        "Description=mnemosyne kb-learn marks watcher, review-marks.json changed",
+        "",
+        "[Path]",
+        "PathChanged=%s" % marks,
+        "Unit=%s" % MARKS_SERVICE_UNIT,
+        "",
+        "[Install]",
+        "WantedBy=paths.target",
         "",
     ])
 
@@ -228,14 +295,14 @@ def sync_file(path, want, is_marked, mode, dry):
 
 # ---------------------------------------------------------------- launchd
 
-def launchd_install(dry):
-    path = plist_path()
+def launchd_install(dry, label=LABEL, text=None):
+    path = plist_path(label)
     if classify(path, plist_marked)[0] == "foreign":
         warn("%s exists and is not managed by mnemosyne: left alone" % path)
         return 0
     domain = "gui/%d" % os.getuid()
-    target = domain + "/" + LABEL
-    state, changed = sync_file(path, plist_text(), plist_marked, 0o644, dry)
+    target = domain + "/" + label
+    state, changed = sync_file(path, plist_text() if text is None else text, plist_marked, 0o644, dry)
     if state == "foreign":
         return 0
     calls = dry or calls_allowed()
@@ -269,8 +336,8 @@ def launchd_install(dry):
     return 0
 
 
-def launchd_uninstall(dry):
-    path = plist_path()
+def launchd_uninstall(dry, label=LABEL):
+    path = plist_path(label)
     state, _ = classify(path, plist_marked)
     if state == "missing":
         say("%s: not installed" % path)
@@ -278,7 +345,7 @@ def launchd_uninstall(dry):
     if state == "foreign":
         warn("%s is not managed by mnemosyne: left alone" % path)
         return 0
-    bootout = ["launchctl", "bootout", "gui/%d/%s" % (os.getuid(), LABEL)]
+    bootout = ["launchctl", "bootout", "gui/%d/%s" % (os.getuid(), label)]
     if dry:
         say("would run " + show(bootout))
         say("would remove %s" % path)
@@ -315,44 +382,43 @@ def systemd_paths():
     return os.path.join(base, SERVICE_UNIT), os.path.join(base, TIMER_UNIT)
 
 
-def systemd_install(dry):
-    service, timer = systemd_paths()
-    if any(ch in UNSAFE_UNIT_PATH_CHARS for ch in program()):
-        warn("the path %s holds a character a unit file cannot carry: no timer installed" % program())
-        return 0
-    calls = dry or calls_allowed()
-    if calls and not dry and not user_manager_reachable():
-        warn("no systemd user manager is reachable (systemctl --user show-environment failed): no timer installed")
-        return 0
-    states = [classify(service, unit_marked)[0], classify(timer, unit_marked)[0]]
+def systemd_marks_paths():
+    base = unit_dir()
+    return os.path.join(base, MARKS_SERVICE_UNIT), os.path.join(base, MARKS_PATH_UNIT)
+
+
+def systemd_install_job(dry, calls, service, trigger, service_body, trigger_body, trigger_unit, what):
+    """Write a service file plus the timer or path unit that starts it, and enable the trigger. what names the job in
+    messages. calls is False when no systemctl call may be made (a throwaway HOME)."""
+    states = [classify(service, unit_marked)[0], classify(trigger, unit_marked)[0]]
     if "foreign" in states:
-        for path, state in zip((service, timer), states):
+        for path, state in zip((service, trigger), states):
             if state == "foreign":
-                warn("%s exists and is not managed by mnemosyne: left alone, no timer installed" % path)
+                warn("%s exists and is not managed by mnemosyne: left alone, no %s installed" % (path, what))
         return 0
-    _, service_changed = sync_file(service, service_text(), unit_marked, 0o644, dry)
-    _, timer_changed = sync_file(timer, timer_text(), unit_marked, 0o644, dry)
-    changed = service_changed or timer_changed
+    _, service_changed = sync_file(service, service_body, unit_marked, 0o644, dry)
+    _, trigger_changed = sync_file(trigger, trigger_body, unit_marked, 0o644, dry)
+    changed = service_changed or trigger_changed
     reload_cmd = ["systemctl", "--user", "daemon-reload"]
-    enable = ["systemctl", "--user", "enable", "--now", TIMER_UNIT]
-    restart = ["systemctl", "--user", "restart", TIMER_UNIT]
+    enable = ["systemctl", "--user", "enable", "--now", trigger_unit]
+    restart = ["systemctl", "--user", "restart", trigger_unit]
     if dry:
         if changed:
             say("would run " + show(reload_cmd))
             say("would run " + show(enable))
-            if timer_changed and states[1] == "managed":
+            if trigger_changed and states[1] == "managed":
                 say("would run " + show(restart))
         else:
-            say("unit files are current; would check the timer is enabled and enable it when it is not")
+            say("unit files are current; would check the %s is enabled and enable it when it is not" % what)
         return 0
     if not calls:
         if changed:
             say_no_calls()
         return 0
     if not changed:
-        rc, _ = call(["systemctl", "--user", "is-enabled", TIMER_UNIT])
+        rc, _ = call(["systemctl", "--user", "is-enabled", trigger_unit])
         if rc == 0:
-            ok("%s: unchanged, enabled" % timer)
+            ok("%s: unchanged, enabled" % trigger)
             return 0
     if changed:
         rc, _ = call(reload_cmd)
@@ -363,28 +429,44 @@ def systemd_install(dry):
     if rc != 0:
         warn("systemctl --user enable --now failed (exit %d%s)" % (rc, ": " + detail if detail else ""))
         return 2
-    if timer_changed and states[1] == "managed":
+    if trigger_changed and states[1] == "managed":
         call(restart)
-    ok("enabled %s" % TIMER_UNIT)
+    ok("enabled %s" % trigger_unit)
     return 0
 
 
-def systemd_uninstall(dry):
+def systemd_install(dry):
     service, timer = systemd_paths()
-    found = [(path, classify(path, unit_marked)[0]) for path in (timer, service)]
+    marks_service, marks_trigger = systemd_marks_paths()
+    marks = marks_path()
+    if any(ch in UNSAFE_UNIT_PATH_CHARS for ch in program()):
+        warn("the path %s holds a character a unit file cannot carry: no timer installed" % program())
+        return 0
+    calls = dry or calls_allowed()
+    if calls and not dry and not user_manager_reachable():
+        warn("no systemd user manager is reachable (systemctl --user show-environment failed): no timer installed")
+        return 0
+    rc = systemd_install_job(dry, calls, service, timer, service_text(), timer_text(), TIMER_UNIT, "timer")
+    if any(ch in UNSAFE_UNIT_PATH_CHARS for ch in marks):
+        warn("the path %s holds a character a unit file cannot carry: no marks watcher installed" % marks)
+        return rc
+    return max(rc, systemd_install_job(dry, calls, marks_service, marks_trigger, marks_service_text(),
+                                       marks_path_text(marks), MARKS_PATH_UNIT, "marks watcher"))
+
+
+def systemd_uninstall_job(dry, reachable, files, trigger_unit, none_message):
+    """files lists the trigger first, then the service."""
+    found = [(path, classify(path, unit_marked)[0]) for path in files]
     for path, state in found:
         if state == "foreign":
             warn("%s is not managed by mnemosyne: left alone" % path)
     managed = [path for path, state in found if state == "managed"]
     if not managed:
-        say("no mnemosyne timer files installed")
-        return 0
-    reachable = dry or (calls_allowed() and user_manager_reachable())
-    if not reachable:
-        warn("no systemd user manager is reachable: removing the files only")
-    disable = ["systemctl", "--user", "disable", "--now", TIMER_UNIT]
+        say(none_message)
+        return
+    disable = ["systemctl", "--user", "disable", "--now", trigger_unit]
     reload_cmd = ["systemctl", "--user", "daemon-reload"]
-    if timer in managed and reachable:
+    if files[0] in managed and reachable:
         if dry:
             say("would run " + show(disable))
         else:
@@ -402,6 +484,18 @@ def systemd_uninstall(dry):
             say("would run " + show(reload_cmd))
         else:
             call(reload_cmd)
+
+
+def systemd_uninstall(dry):
+    service, timer = systemd_paths()
+    marks_service, marks_trigger = systemd_marks_paths()
+    present = any(classify(path, unit_marked)[0] == "managed" for path in (service, timer, marks_service, marks_trigger))
+    reachable = dry or (present and calls_allowed() and user_manager_reachable())
+    if present and not reachable:
+        warn("no systemd user manager is reachable: removing the files only")
+    systemd_uninstall_job(dry, reachable, (timer, service), TIMER_UNIT, "no mnemosyne timer files installed")
+    systemd_uninstall_job(dry, reachable, (marks_trigger, marks_service), MARKS_PATH_UNIT,
+                          "no mnemosyne marks watcher files installed")
     return 0
 
 
@@ -437,7 +531,10 @@ def install(dry):
         return 0
     if not need_stable_program(dry):
         return 2
-    return launchd_install(dry) if mode == "launchd" else systemd_install(dry)
+    if mode == "launchd":
+        rc = launchd_install(dry)
+        return max(rc, launchd_install(dry, MARKS_LABEL, plist_text(marks_path())))
+    return systemd_install(dry)
 
 
 def uninstall(dry):
@@ -445,7 +542,21 @@ def uninstall(dry):
     if mode is None:
         say("neither launchctl nor systemctl found: nothing to remove")
         return 0
-    return launchd_uninstall(dry) if mode == "launchd" else systemd_uninstall(dry)
+    if mode == "launchd":
+        return max(launchd_uninstall(dry), launchd_uninstall(dry, MARKS_LABEL))
+    return systemd_uninstall(dry)
+
+
+def marks_watcher_installed(environ=None):
+    """True when the watcher's job files are in place and ours. No launchctl or systemctl call."""
+    env = os.environ if environ is None else environ
+    base = env.get("HOME") or home()
+    plist = os.path.join(base, "Library", "LaunchAgents", MARKS_LABEL + ".plist")
+    if classify(plist, plist_marked)[0] == "managed":
+        return True
+    units = os.path.join(base, ".config", "systemd", "user")
+    return all(classify(os.path.join(units, name), unit_marked)[0] == "managed"
+               for name in (MARKS_SERVICE_UNIT, MARKS_PATH_UNIT))
 
 
 def status(extra_lines):
@@ -456,6 +567,7 @@ def status(extra_lines):
         launchd_status()
     elif mode == "systemd":
         systemd_status()
+    print("marks_watcher: " + ("yes" if marks_watcher_installed() else "no"))
     for line in extra_lines():
         print(line)
     return 0

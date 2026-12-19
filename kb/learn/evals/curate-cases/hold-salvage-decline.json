@@ -1,0 +1,7 @@
+{
+  "split": "holdout",
+  "kb": "main",
+  "kind": "salvage",
+  "payload": {"entry": "prefer-small-commits", "related": ["commit-one-change-at-a-time"]},
+  "expect": {"outcome": "none"}
+}

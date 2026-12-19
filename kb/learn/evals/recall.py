@@ -770,6 +770,8 @@ def build_parser():
     p.add_argument("candidate")
     import judge_eval
     judge_eval.add_parser(sub)
+    import curate_eval
+    curate_eval.add_parser(sub)
     return parser
 
 
@@ -783,6 +785,9 @@ def main(argv=None):
         if args.command == "judge":
             import judge_eval
             return judge_eval.dispatch(args)
+        if args.command == "curate":
+            import curate_eval
+            return curate_eval.dispatch(args)
         return cmd_run(args)
     except EvalError as exc:
         err("kb-learn-eval: " + cli.one_line(exc))

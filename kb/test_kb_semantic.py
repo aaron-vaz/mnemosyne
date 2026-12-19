@@ -628,6 +628,104 @@ class IndexTest(KbTestCase):
         self.assertIn("entries: 1\npassages: 1", after)
 
 
+class SimilarTest(KbTestCase):
+    def similar(self, queries=None, *options, **kwargs):
+        payload = "" if queries is None else json.dumps({"queries": queries})
+        result = subprocess.run(self.command("similar", "--json", *options), env=self.env, cwd=self.tmp,
+                                input=payload, capture_output=True, text=True, timeout=120)
+        self.assertEqual(kwargs.get("code", 0), result.returncode, result.stderr)
+        return result
+
+    def test_output_shape_and_neighbours_exclude_self(self):
+        # Given
+        self.entry("alpha", body="## Notes\nretry backoff for flaky network calls in the worker\n")
+        self.entry("beta", body="## Notes\nretry backoff for flaky network calls in the client\n")
+        self.entry("gamma", body="## Notes\nunrelated gardening advice about tomatoes and soil\n")
+
+        # When
+        data = json.loads(self.similar().stdout)
+
+        # Then
+        self.assertEqual("embedding", data["method"])
+        self.assertEqual("fake-hash-384", data["model"])
+        self.assertEqual([], data["queries"])
+        self.assertEqual(["alpha", "beta", "gamma"], [item["slug"] for item in data["entries"]])
+        for item in data["entries"]:
+            self.assertEqual({"slug", "store", "neighbours"}, set(item))
+            self.assertNotIn(item["slug"], [n["slug"] for n in item["neighbours"]])
+            self.assertEqual(2, len(item["neighbours"]))
+            for neighbour in item["neighbours"]:
+                self.assertEqual({"slug", "store", "cosine"}, set(neighbour))
+                self.assertTrue(-1.0 <= neighbour["cosine"] <= 1.0)
+        self.assertEqual("beta", data["entries"][0]["neighbours"][0]["slug"])
+
+    def test_top_limits_neighbours(self):
+        # Given
+        for slug in ("one", "two", "three", "four"):
+            self.entry(slug)
+
+        # When
+        data = json.loads(self.similar(None, "--top", "2").stdout)
+
+        # Then
+        self.assertEqual([2, 2, 2, 2], [len(item["neighbours"]) for item in data["entries"]])
+
+    def test_archived_and_inactive_entries_are_excluded(self):
+        # Given
+        self.entry("live-one")
+        self.entry("live-two")
+        self.entry("old-draft", status="superseded")
+        self.entry("shelved", store="entries/archive")
+
+        # When
+        data = json.loads(self.similar().stdout)
+
+        # Then
+        self.assertEqual(["live-one", "live-two"], [item["slug"] for item in data["entries"]])
+        listed = {n["slug"] for item in data["entries"] for n in item["neighbours"]}
+        self.assertEqual({"live-one", "live-two"}, listed)
+
+    def test_queries_are_matched_and_stores_are_labelled(self):
+        # Given
+        self.entry("public-note", body="## Notes\nwidget calibration procedure for the lab\n")
+        self.entry("private-note", store="private", body="## Notes\ntomato soil gardening advice\n")
+
+        # When
+        data = json.loads(self.similar(["widget calibration procedure", "tomato soil"], "--top", "1").stdout)
+
+        # Then
+        stores = {item["slug"]: item["store"] for item in data["entries"]}
+        self.assertEqual({"public-note": "public", "private-note": "private"}, stores)
+        self.assertEqual(["widget calibration procedure", "tomato soil"], [q["query"] for q in data["queries"]])
+        self.assertEqual(("public-note", "public"),
+                         (data["queries"][0]["matches"][0]["slug"], data["queries"][0]["matches"][0]["store"]))
+        self.assertEqual(("private-note", "private"),
+                         (data["queries"][1]["matches"][0]["slug"], data["queries"][1]["matches"][0]["store"]))
+
+    def test_bad_stdin_exits_2(self):
+        # Given
+        self.entry("one")
+        bad = [["x"] * 51, [""], [5], ["y" * 121]]
+
+        for queries in bad:
+            # When
+            result = self.similar(queries, code=2)
+
+            # Then
+            self.assertEqual("", result.stdout)
+
+    def test_empty_corpus_prints_empty_lists(self):
+        # Given
+        # no entries were written
+
+        # When
+        data = json.loads(self.similar(["anything"]).stdout)
+
+        # Then
+        self.assertEqual([], data["entries"])
+        self.assertEqual([{"query": "anything", "matches": []}], data["queries"])
+
+
 class NotInstalledTest(KbTestCase):
     def test_python_without_the_dependencies_exits_3(self):
         # Given

@@ -40,6 +40,7 @@ Home of the AI agent setup: harness-neutral instructions (`global/`), a knowledg
 | Change the eval runner or its sandbox | [kb/evals/AGENTS.md](kb/evals/AGENTS.md) |
 | Search past sessions | [docs/runbooks.md#search-past-sessions](docs/runbooks.md#search-past-sessions) |
 | Review a session and read KB entry proposals | [docs/runbooks.md#review-a-session-and-read-proposals](docs/runbooks.md#review-a-session-and-read-proposals) |
+| Review KB upkeep proposals (curate, review list/show/accept, pane marks) | [docs/runbooks.md#review-kb-upkeep-proposals](docs/runbooks.md#review-kb-upkeep-proposals) |
 | Run the reviewer unattended (poke it, read its log, clear the auth marker) | [docs/runbooks.md#run-the-reviewer-unattended](docs/runbooks.md#run-the-reviewer-unattended) |
 | Schedule the reviewer (launchd agent or systemd user timer; check it, turn it off on one machine) | [docs/runbooks.md#schedule-the-reviewer](docs/runbooks.md#schedule-the-reviewer) |
 | Rotate the reviewer token, adopt an existing one, set up expiry notifications | [docs/runbooks.md#rotate-the-reviewer-token](docs/runbooks.md#rotate-the-reviewer-token), [docs/runbooks.md#set-up-notifications](docs/runbooks.md#set-up-notifications) |

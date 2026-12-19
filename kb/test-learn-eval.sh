@@ -65,6 +65,13 @@ run_suite () {
     cat "$WORK/judge-unit.out"
   fi
 
+  if "$PY" -I "$SCRIPT_DIR/learn/evals/tests/test_curate_eval.py" >"$WORK/curate-unit.out" 2>&1; then
+    ok "curate eval unittest suite ($(grep -E '^Ran ' "$WORK/curate-unit.out"))"
+  else
+    bad "curate eval unittest suite"
+    cat "$WORK/curate-unit.out"
+  fi
+
   # A claude that records every call: the plan and the refusals below must never start it.
   printf '#!/bin/sh\necho called >> "%s/called"\ncat > /dev/null\nexit 9\n' "$WORK" > "$WORK/bin/claude"
   chmod 755 "$WORK/bin/claude"
@@ -100,6 +107,22 @@ run_suite () {
   run judge run --yes
   expect "judge --yes without a token exits 2" 2
   check "the judge missing token is named" contains "$ERR" "token file missing"
+  run curate cases
+  expect "curate cases exits 0" 0
+  check "curate cases lists 14 cases" [ "$(printf '%s\n' "$OUT" | grep -c -E ' (dev|holdout) ')" = 14 ]
+  run curate run
+  expect "the curate plan exits 0" 0
+  check "the curate plan counts 21 calls" contains "$OUT" "7 cases x 3 runs = 21 calls"
+  check "the curate plan shows the worst case" contains "$OUT" "worst-case cost: USD 6.30"
+  run curate run --split holdout
+  expect "curate holdout without --yes exits 2" 2
+  check "curate holdout warning on stderr" contains "$ERR" "final measurement only"
+  run curate run --yes --split all --max-usd 5
+  expect "a curate plan over the spend cap exits 2" 2
+  check "the curate spend cap is named" contains "$ERR" "over the spend cap"
+  run curate run --yes
+  expect "curate --yes without a token exits 2" 2
+  check "the curate missing token is named" contains "$ERR" "token file missing"
   run run --split holdout
   expect "holdout without --yes exits 2" 2
   check "holdout warning on stderr" contains "$ERR" "final measurement only"

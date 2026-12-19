@@ -60,14 +60,19 @@ class ScheduleCase(unittest.TestCase):
         os.symlink(self.clone, os.path.join(self.home, ".config", "mnemosyne", "home"))
         open(self.log, "w").close()
         env = {"HOME": self.home, "PATH": self.bin, "KB_LEARN_TEST": "1", "FAKE_LOG": self.log, "FAKE_FAIL": "",
-               "KB_LEARN_STATE": os.path.join(self.tmp, "state")}
+               "KB_LEARN_STATE": os.path.join(self.tmp, "state"), "XDG_STATE_HOME": os.path.join(self.tmp, "xdg")}
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
+        os.environ.pop("KB_EVENTS_LOG", None)
         self.addCleanup(patcher.stop)
         self.stable_program = os.path.join(self.home, ".config", "mnemosyne", "home", "kb", "kb-learn")
         self.plist = os.path.join(self.home, "Library", "LaunchAgents", "dev.mnemosyne.kb-learn.plist")
         self.service = os.path.join(self.home, ".config", "systemd", "user", "mnemosyne-kb-learn.service")
         self.timer = os.path.join(self.home, ".config", "systemd", "user", "mnemosyne-kb-learn.timer")
+        self.marks = os.path.join(self.tmp, "xdg", "mnemosyne", "monitor", "review-marks.json")
+        self.marks_plist = os.path.join(self.home, "Library", "LaunchAgents", "dev.mnemosyne.kb-learn-marks.plist")
+        self.marks_service = os.path.join(self.home, ".config", "systemd", "user", "mnemosyne-kb-learn-marks.service")
+        self.marks_path_unit = os.path.join(self.home, ".config", "systemd", "user", "mnemosyne-kb-learn-marks.path")
 
     def fake(self, *names):
         for name in names:
@@ -76,9 +81,13 @@ class ScheduleCase(unittest.TestCase):
                 fh.write(FAKE_TOOL)
             os.chmod(path, 0o755)
 
-    def calls(self):
+    def all_calls(self):
         with open(self.log) as fh:
             return [line.rstrip("\n") for line in fh]
+
+    def calls(self):
+        """The main job's calls: those that name the marks watcher are left out (all_calls has everything)."""
+        return [line for line in self.all_calls() if "-marks" not in line]
 
     def clear_calls(self):
         open(self.log, "w").close()
@@ -319,6 +328,314 @@ class LaunchdTest(ScheduleCase):
         self.assertIn("job_loaded: no", out)
 
 
+class LaunchdMarksWatcherTest(ScheduleCase):
+    def setUp(self):
+        super().setUp()
+        self.fake("launchctl")
+
+    def test_plist_content(self):
+        # Given
+        # a fake launchctl and a throwaway HOME from setUp
+        # When
+        rc, _, _ = self.invoke(schedule.install, False)
+
+        # Then
+        self.assertEqual(rc, 0)
+        with open(self.marks_plist, "rb") as fh:
+            data = plistlib.load(fh)
+        self.assertEqual(data["Label"], "dev.mnemosyne.kb-learn-marks")
+        self.assertEqual(data["ProgramArguments"], [self.stable_program, "review", "apply-marks"])
+        self.assertEqual(data["WatchPaths"], [self.marks])
+        self.assertEqual(data["ThrottleInterval"], 10)
+        for key in ("RunAtLoad", "StartCalendarInterval", "StartInterval"):
+            self.assertNotIn(key, data)
+        self.assertEqual(data["ProcessType"], "Background")
+        self.assertIs(data["LowPriorityIO"], True)
+        self.assertEqual(data["Nice"], 15)
+        self.assertEqual(data["StandardOutPath"], "/dev/null")
+        self.assertEqual(data["StandardErrorPath"], "/dev/null")
+        self.assertEqual(data["EnvironmentVariables"]["HOME"], self.home)
+        self.assertEqual(self.read(self.marks_plist).decode().splitlines()[1], "<!-- managed by mnemosyne -->")
+        self.assertEqual(self.mode(self.marks_plist), 0o644)
+        self.assertNotIn(self.clone, self.read(self.marks_plist).decode())
+
+    def test_install_loads_both_jobs(self):
+        # Given
+        # a fake launchctl and a throwaway HOME from setUp
+        # When
+        self.invoke(schedule.install, False)
+
+        # Then
+        self.assertEqual(self.all_calls(), [
+            "bootout %s/dev.mnemosyne.kb-learn" % self.domain(),
+            "bootstrap %s %s" % (self.domain(), self.plist),
+            "bootout %s/dev.mnemosyne.kb-learn-marks" % self.domain(),
+            "bootstrap %s %s" % (self.domain(), self.marks_plist)])
+
+    def test_uninstall_removes_both_jobs(self):
+        # Given
+        self.invoke(schedule.install, False)
+        self.clear_calls()
+
+        # When
+        rc, _, _ = self.invoke(schedule.uninstall, False)
+
+        # Then
+        self.assertEqual(rc, 0)
+        self.assertFalse(os.path.exists(self.plist))
+        self.assertFalse(os.path.exists(self.marks_plist))
+        self.assertEqual(self.all_calls(), ["bootout %s/dev.mnemosyne.kb-learn" % self.domain(),
+                                            "bootout %s/dev.mnemosyne.kb-learn-marks" % self.domain()])
+
+    def test_a_changed_watcher_file_is_rewritten_and_reloaded(self):
+        # Given
+        self.invoke(schedule.install, False)
+        self.put(self.marks_plist, MANAGED_STALE_PLIST)
+        self.clear_calls()
+
+        # When
+        self.invoke(schedule.install, False)
+
+        # Then
+        self.assertEqual(plistlib.loads(self.read(self.marks_plist))["WatchPaths"], [self.marks])
+        self.assertIn("bootstrap %s %s" % (self.domain(), self.marks_plist), self.all_calls())
+
+    def test_a_foreign_watcher_file_is_left_alone(self):
+        # Given
+        self.put(self.marks_plist, FOREIGN_PLIST)
+
+        # When
+        rc, _, err = self.invoke(schedule.install, False)
+
+        # Then
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.read(self.marks_plist).decode(), FOREIGN_PLIST)
+        self.assertIn("WARN", err)
+        self.assertFalse(schedule.marks_watcher_installed())
+
+    def test_a_dry_run_writes_and_calls_nothing(self):
+        # Given
+        # a fake launchctl and a throwaway HOME from setUp
+        # When
+        rc, _, _ = self.invoke(schedule.install, True)
+
+        # Then
+        self.assertEqual(rc, 0)
+        self.assertFalse(os.path.exists(self.marks_plist))
+        self.assertEqual(self.all_calls(), [])
+
+    def test_watcher_installed_follows_the_file_and_makes_no_call(self):
+        # Given
+        self.assertFalse(schedule.marks_watcher_installed())
+        self.invoke(schedule.install, False)
+        self.clear_calls()
+
+        # When
+        installed = schedule.marks_watcher_installed()
+        os.unlink(self.marks_plist)
+        removed = schedule.marks_watcher_installed()
+
+        # Then
+        self.assertTrue(installed)
+        self.assertFalse(removed)
+        self.assertEqual(self.all_calls(), [])
+
+    def test_watcher_installed_reads_the_given_environment(self):
+        # Given
+        self.invoke(schedule.install, False)
+        other = os.path.join(self.tmp, "other-home")
+        os.makedirs(other)
+
+        # When
+        here = schedule.marks_watcher_installed({"HOME": self.home})
+        there = schedule.marks_watcher_installed({"HOME": other})
+
+        # Then
+        self.assertTrue(here)
+        self.assertFalse(there)
+
+    def test_status_reports_the_watcher(self):
+        # Given
+        _, before, _ = self.invoke(schedule.status, lambda: [])
+        self.invoke(schedule.install, False)
+
+        # When
+        _, after, _ = self.invoke(schedule.status, lambda: [])
+
+        # Then
+        self.assertIn("marks_watcher: no", before.splitlines())
+        self.assertIn("marks_watcher: yes", after.splitlines())
+
+    def test_the_watched_path_follows_the_events_log_dir(self):
+        # Given
+        os.environ["KB_EVENTS_LOG"] = os.path.join(self.tmp, "elsewhere", "events.log")
+
+        # When
+        self.invoke(schedule.install, False)
+
+        # Then
+        watched = plistlib.loads(self.read(self.marks_plist))["WatchPaths"]
+        self.assertEqual(watched, [os.path.join(self.tmp, "elsewhere", "review-marks.json")])
+
+    def test_a_throwaway_home_writes_the_file_but_loads_nothing(self):
+        # Given
+        os.environ.pop("KB_LEARN_TEST")
+
+        # When
+        rc, out, _ = self.invoke(schedule.install, False)
+
+        # Then
+        self.assertEqual(rc, 0)
+        self.assertTrue(os.path.exists(self.marks_plist))
+        self.assertEqual(self.all_calls(), [])
+        self.assertIn("nothing loaded", out)
+
+
+class SystemdMarksWatcherTest(ScheduleCase):
+    def setUp(self):
+        super().setUp()
+        self.fake("systemctl")
+
+    def parse(self, path):
+        parser = configparser.ConfigParser(interpolation=None, strict=False)
+        parser.optionxform = str
+        parser.read(path)
+        return parser
+
+    def test_unit_content(self):
+        # Given
+        # a fake systemctl and a throwaway HOME from setUp
+        # When
+        rc, _, _ = self.invoke(schedule.install, False)
+
+        # Then
+        self.assertEqual(rc, 0)
+        for path in (self.marks_service, self.marks_path_unit):
+            self.assertEqual(self.read(path).decode().splitlines()[0], "# managed by mnemosyne")
+            self.assertEqual(self.mode(path), 0o644)
+        service = self.parse(self.marks_service)
+        self.assertEqual(dict(service["Service"]), {
+            "Type": "oneshot", "ExecStart": self.stable_program + " review apply-marks",
+            "Environment": "PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin", "Nice": "15",
+            "IOSchedulingClass": "idle", "TimeoutStartSec": "120", "NoNewPrivileges": "yes"})
+        path_unit = self.parse(self.marks_path_unit)
+        self.assertEqual(dict(path_unit["Path"]), {
+            "PathChanged": self.marks, "Unit": "mnemosyne-kb-learn-marks.service"})
+        self.assertEqual(path_unit["Install"]["WantedBy"], "paths.target")
+        self.assertNotIn(self.clone, self.read(self.marks_service).decode() + self.read(self.marks_path_unit).decode())
+
+    def test_install_enables_the_path_unit(self):
+        # Given
+        # a fake systemctl and a throwaway HOME from setUp
+        # When
+        self.invoke(schedule.install, False)
+
+        # Then
+        self.assertEqual(self.all_calls()[-2:], ["--user daemon-reload",
+                                                 "--user enable --now mnemosyne-kb-learn-marks.path"])
+
+    def test_second_install_only_checks_the_path_unit_is_enabled(self):
+        # Given
+        self.invoke(schedule.install, False)
+        self.clear_calls()
+
+        # When
+        self.invoke(schedule.install, False)
+
+        # Then
+        self.assertEqual(self.all_calls(), ["--user show-environment", "--user is-enabled mnemosyne-kb-learn.timer",
+                                            "--user is-enabled mnemosyne-kb-learn-marks.path"])
+
+    def test_uninstall_removes_both_jobs(self):
+        # Given
+        self.invoke(schedule.install, False)
+
+        # When
+        rc, _, _ = self.invoke(schedule.uninstall, False)
+
+        # Then
+        self.assertEqual(rc, 0)
+        for path in (self.service, self.timer, self.marks_service, self.marks_path_unit):
+            self.assertFalse(os.path.exists(path))
+
+    def test_a_foreign_watcher_unit_is_left_alone(self):
+        # Given
+        self.put(self.marks_service, FOREIGN_UNIT)
+
+        # When
+        rc, _, err = self.invoke(schedule.install, False)
+
+        # Then
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.read(self.marks_service).decode(), FOREIGN_UNIT)
+        self.assertFalse(os.path.exists(self.marks_path_unit))
+        self.assertTrue(os.path.exists(self.timer))
+        self.assertIn("WARN", err)
+
+    def test_an_unreachable_user_manager_installs_neither_job(self):
+        # Given
+        os.environ["FAKE_FAIL"] = "show-environment"
+
+        # When
+        rc, _, err = self.invoke(schedule.install, False)
+
+        # Then
+        self.assertEqual(rc, 0)
+        self.assertFalse(os.path.exists(self.marks_path_unit))
+        self.assertIn("WARN", err)
+
+    def test_a_marks_path_a_unit_file_cannot_carry_installs_no_watcher(self):
+        # Given
+        os.environ["XDG_STATE_HOME"] = os.path.join(self.tmp, "with space")
+
+        # When
+        rc, _, err = self.invoke(schedule.install, False)
+
+        # Then
+        self.assertEqual(rc, 0)
+        self.assertTrue(os.path.exists(self.timer))
+        self.assertFalse(os.path.exists(self.marks_path_unit))
+        self.assertIn("no marks watcher installed", err)
+
+    def test_watcher_installed_needs_both_units(self):
+        # Given
+        self.assertFalse(schedule.marks_watcher_installed())
+        self.invoke(schedule.install, False)
+        self.clear_calls()
+
+        # When
+        both = schedule.marks_watcher_installed()
+        os.unlink(self.marks_path_unit)
+        one = schedule.marks_watcher_installed()
+
+        # Then
+        self.assertTrue(both)
+        self.assertFalse(one)
+        self.assertEqual(self.all_calls(), [])
+
+    def test_status_reports_the_watcher(self):
+        # Given
+        self.invoke(schedule.install, False)
+
+        # When
+        _, out, _ = self.invoke(schedule.status, lambda: [])
+
+        # Then
+        self.assertIn("marks_watcher: yes", out.splitlines())
+
+    def test_a_throwaway_home_writes_the_units_but_enables_nothing(self):
+        # Given
+        os.environ.pop("KB_LEARN_TEST")
+
+        # When
+        rc, _, _ = self.invoke(schedule.install, False)
+
+        # Then
+        self.assertEqual(rc, 0)
+        self.assertTrue(os.path.exists(self.marks_path_unit))
+        self.assertEqual(self.all_calls(), [])
+
+
 class SystemdTest(ScheduleCase):
     def setUp(self):
         super().setUp()
@@ -344,8 +661,9 @@ class SystemdTest(ScheduleCase):
             "OnStartupSec": "5min", "OnCalendar": "hourly", "Persistent": "true", "RandomizedDelaySec": "300"})
         self.assertEqual(parser["Install"]["WantedBy"], "timers.target")
         self.assertNotIn(self.clone, self.read(self.service).decode() + self.read(self.timer).decode())
-        self.assertEqual(self.calls(), ["--user show-environment", "--user daemon-reload",
-                                        "--user enable --now mnemosyne-kb-learn.timer"])
+        self.assertEqual(self.all_calls(), ["--user show-environment", "--user daemon-reload",
+                                            "--user enable --now mnemosyne-kb-learn.timer", "--user daemon-reload",
+                                            "--user enable --now mnemosyne-kb-learn-marks.path"])
 
     def test_the_start_timeout_covers_the_longest_run_and_one_call_in_progress(self):
         longest_run = run.RUN_LIMITS["run_max_minutes"][2] * 60
@@ -421,7 +739,8 @@ class SystemdTest(ScheduleCase):
         self.assertEqual(self.read(self.service).decode(), FOREIGN_UNIT)
         self.assertFalse(os.path.exists(self.timer))
         self.assertNotIn("--user enable --now mnemosyne-kb-learn.timer", self.calls())
-        self.assertNotIn("--user daemon-reload", self.calls())
+        self.assertEqual(self.all_calls(), ["--user show-environment", "--user daemon-reload",
+                                            "--user enable --now mnemosyne-kb-learn-marks.path"])
         self.assertIn("WARN", err)
 
     def test_a_foreign_timer_file_is_left_alone(self):
@@ -438,8 +757,10 @@ class SystemdTest(ScheduleCase):
         self.assertEqual(rc, 0)
         self.assertFalse(os.path.exists(self.service))
         self.assertFalse(os.path.exists(self.timer))
-        self.assertEqual(self.calls(), ["--user show-environment", "--user disable --now mnemosyne-kb-learn.timer",
-                                        "--user daemon-reload"])
+        self.assertEqual(self.all_calls(), ["--user show-environment", "--user disable --now mnemosyne-kb-learn.timer",
+                                            "--user daemon-reload",
+                                            "--user disable --now mnemosyne-kb-learn-marks.path",
+                                            "--user daemon-reload"])
 
     def test_uninstall_leaves_foreign_files_and_does_not_touch_the_timer(self):
         self.put(self.service, FOREIGN_UNIT)
@@ -498,6 +819,7 @@ class NoToolTest(ScheduleCase):
             self.assertIn("neither launchctl nor systemctl", out)
             self.assertEqual(err, "")
         self.assertEqual(os.listdir(self.home), [".config"])
+        self.assertFalse(schedule.marks_watcher_installed())
         self.assertEqual(self.calls(), [])
         rc, out, _ = self.invoke(schedule.status, lambda: [])
         self.assertEqual(rc, 0)

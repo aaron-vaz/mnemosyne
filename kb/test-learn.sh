@@ -9,6 +9,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
 KB_LEARN="$SCRIPT_DIR/kb-learn"
 
+REAL_HOME="$HOME"
+REAL_XDG_STATE_HOME="${XDG_STATE_HOME:-}"
 unset KB_LEARN_STATE XDG_STATE_HOME KB_LEARN_PYTHON AGENT_EVALS_CONFIG_DIR KB_ROOT KB_LEARN_CHILD KB_LEARN_TEST KB_LEARN_NOW MNEMOSYNE_HOME
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -47,6 +49,17 @@ run () {
 # expect LABEL RC: asserts the exit code of the last run.
 expect () {
   if [[ "$RC" -eq "$2" ]]; then ok "$1"; else bad "$1 (rc=$RC, want $2, stderr: $ERR)"; fi
+}
+
+# monitor_snapshot: the real monitor dir (read only): file names and sha1 of every file but the event log and the locks.
+monitor_snapshot () {
+  local dir="${REAL_XDG_STATE_HOME:-$REAL_HOME/.local/state}/mnemosyne/monitor"
+  if [[ ! -d "$dir" ]]; then
+    echo "absent"
+    return 0
+  fi
+  ls -A "$dir" | grep -Ev '^events\.log|\.lock$' || true
+  find "$dir" -type f ! -name 'events.log*' ! -name '*.lock' -exec shasum {} + | sort -k2
 }
 
 json_get () { "$PY" -I -c 'import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1]))' "$1"; }
@@ -156,6 +169,62 @@ run_suite () {
   else
     bad "schedule unittest suite"
     cat "$WORK/schedule.out"
+  fi
+
+  if "$PY" -I "$SCRIPT_DIR/learn/tests/test_signals.py" >"$WORK/signals.out" 2>&1; then
+    ok "signals unittest suite ($(grep -E '^Ran ' "$WORK/signals.out"))"
+  else
+    bad "signals unittest suite"
+    cat "$WORK/signals.out"
+  fi
+
+  if "$PY" -I "$SCRIPT_DIR/learn/tests/test_curate.py" >"$WORK/curate.out" 2>&1; then
+    ok "curate unittest suite ($(grep -E '^Ran ' "$WORK/curate.out"))"
+  else
+    bad "curate unittest suite"
+    cat "$WORK/curate.out"
+  fi
+
+  if "$PY" -I "$SCRIPT_DIR/learn/tests/test_curate_model.py" >"$WORK/curate-model.out" 2>&1; then
+    ok "curate model unittest suite ($(grep -E '^Ran ' "$WORK/curate-model.out"))"
+  else
+    bad "curate model unittest suite"
+    cat "$WORK/curate-model.out"
+  fi
+
+  if "$PY" -I "$SCRIPT_DIR/learn/tests/test_edits.py" >"$WORK/edits.out" 2>&1; then
+    ok "edits unittest suite ($(grep -E '^Ran ' "$WORK/edits.out"))"
+  else
+    bad "edits unittest suite"
+    cat "$WORK/edits.out"
+  fi
+
+  if "$PY" -I "$SCRIPT_DIR/learn/tests/test_decide_upkeep.py" >"$WORK/decide-upkeep.out" 2>&1; then
+    ok "upkeep decide unittest suite ($(grep -E '^Ran ' "$WORK/decide-upkeep.out"))"
+  else
+    bad "upkeep decide unittest suite"
+    cat "$WORK/decide-upkeep.out"
+  fi
+
+  if "$PY" -I "$SCRIPT_DIR/learn/tests/test_review_queue.py" >"$WORK/review-queue.out" 2>&1; then
+    ok "review queue unittest suite ($(grep -E '^Ran ' "$WORK/review-queue.out"))"
+  else
+    bad "review queue unittest suite"
+    cat "$WORK/review-queue.out"
+  fi
+
+  if "$PY" -I "$SCRIPT_DIR/learn/tests/test_marks.py" >"$WORK/marks.out" 2>&1; then
+    ok "marks unittest suite ($(grep -E '^Ran ' "$WORK/marks.out"))"
+  else
+    bad "marks unittest suite"
+    cat "$WORK/marks.out"
+  fi
+
+  if "$PY" -I "$SCRIPT_DIR/learn/tests/test_semantic.py" >"$WORK/semantic.out" 2>&1; then
+    ok "semantic client unittest suite ($(grep -E '^Ran ' "$WORK/semantic.out"))"
+  else
+    bad "semantic client unittest suite"
+    cat "$WORK/semantic.out"
   fi
 
   write_fixtures
@@ -520,12 +589,48 @@ PYEOF
   check "notify test sent the fixed text on a desktop channel" grep -q "kb-learn: notification test" "$WORK/notified"
   rm -f "$bindir/osascript" "$bindir/notify-send"
   export PATH="$saved_path"
+  run curate --dry-run
+  expect "curate --dry-run exits 0" 0
+  check "curate --dry-run prints the coverage line" contains "$OUT" "coverage: 0 days of usage log (usage kinds need 30, prune needs 90)"
+  check "curate --dry-run prints the worst-case spend" contains "$OUT" "worst_case_spend: USD"
+  check "curate --dry-run stages nothing" [ ! -e "$STATE/curation" ]
+  "$PY" -I - "$SCRIPT_DIR/learn" "$STATE" <<'PYEOF'
+import sys
+sys.path.insert(0, sys.argv[1])
+import curate, review
+record = {"kind": "gap", "targets": [], "reason": "zero_result_query",
+          "signals": {"window_days": 30, "coverage_days": 40, "pushes": 0, "push_sessions": 0, "opens": 0,
+                      "co_open_sessions": 0, "searches_empty": 3, "query_sessions": 2, "description_chars": 0,
+                      "overlap": 0.0, "similarity_method": "none"},
+          "change": {"query": "how to rotate the token", "searches": 3, "sessions": 2}, "note": "",
+          "leak_flag": False, "leak_reasons": [], "private_input": False, "model": "", "batch": "m3f9a01b",
+          "created_at": "2026-03-04T10:00:00Z"}
+with review.review_lock(sys.argv[2]):
+    curate.stage_batch(sys.argv[2], [record])
+PYEOF
+  run review list
+  expect "review list with an upkeep proposal exits 0" 0
+  check "review list shows the upkeep block" contains "$OUT" "upkeep proposals:"
+  check "review list shows the upkeep id" contains "$OUT" "m3f9a01b-1"
+  run review list --json
+  check "review list --json has the upkeep key" contains "$OUT" '"upkeep": [{'
+  run status --line
+  check "status --line counts the upkeep proposal too" [ "$(printf '%s\n' "$OUT" | head -n 1)" = "kb-learn: 2 proposals waiting (kb-learn review list)" ]
+  rm -rf "$STATE/curation"
+  run review apply-marks
+  expect "review apply-marks with no marks file exits 0" 0
+  check "review apply-marks prints the counts" contains "$OUT" "marks: accepted 0, rejected 0, stale 0, refused 0"
+  run review export
+  expect "review export exits 0" 0
+  check "review export says a non-default state dir writes nothing" contains "$OUT" "not written"
+  check "no queue file in the fake monitor dir" [ ! -e "$HOME_DIR/.local/state/mnemosyne/monitor/review-queue.json" ]
+
   unset AGENT_EVALS_CONFIG_DIR KB_ROOT
 
   local config="$HOME_DIR/.config/mnemosyne/learn.json"
   mkdir -p "$(dirname "$config")"
   local bad_config
-  for bad_config in '{"bogus": 1}' '{not json' '{"harness":"claude","harness":"claude"}' '{"harness":"nosuch"}' '{"transcripts_root": NaN}' '{"min_human_turns": 0}' '{"model": "--tools"}' '{"budget": 1}' '{"judge_bogus": 1}' '{"judge_model": "sonnet"}' '{"model": "opus"}' '{"model": "claude-opus-4-5"}' '{"judge_max_attempts": 0}' '{"run_max_usd": 0.1}' '{"run_interval_hours": 0}'; do
+  for bad_config in '{"curate_enabled": "yes"}' '{"curate_model": "--tools"}' '{"curate_interval_days": 0}' '{"curate_max_calls": 21}' '{"curate_max_usd_per_call": 2}' '{"bogus": 1}' '{not json' '{"harness":"claude","harness":"claude"}' '{"harness":"nosuch"}' '{"transcripts_root": NaN}' '{"min_human_turns": 0}' '{"model": "--tools"}' '{"budget": 1}' '{"judge_bogus": 1}' '{"judge_model": "sonnet"}' '{"model": "opus"}' '{"model": "claude-opus-4-5"}' '{"judge_max_attempts": 0}' '{"run_max_usd": 0.1}' '{"run_interval_hours": 0}'; do
     printf '%s' "$bad_config" > "$config"
     run status
     expect "bad config exits 2: $bad_config" 2
@@ -550,10 +655,17 @@ PYEOF
   check "git status unchanged" [ "$repo_before" = "$repo_after" ]
 }
 
+monitor_before=$(monitor_snapshot)
 run_suite python3
 if [[ -x /usr/bin/python3 && "$(command -v python3)" != /usr/bin/python3 ]]; then
   run_suite /usr/bin/python3
 fi
+
+PY="both"
+monitor_after=$(monitor_snapshot)
+check "the real monitor dir is untouched (names and checksums)" [ "$monitor_before" = "$monitor_after" ]
+check "no review-queue.json in the real monitor dir" lacks "$monitor_after" "review-queue.json"
+check "no review-marks.json in the real monitor dir" lacks "$monitor_after" "review-marks.json"
 
 echo
 echo "$PASS/$((PASS + FAIL)) passed"
