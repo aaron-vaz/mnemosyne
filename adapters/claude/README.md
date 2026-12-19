@@ -80,6 +80,7 @@ Hooks read tool metadata as JSON on stdin and run in the session's working direc
 | `conventional-commits` | Semantic commit message format |
 | `grill-me` | Stress-test a plan or design |
 | `investigation-intake` | Pre-investigation checklist |
+| `mac-handoff` | Hand work to the remote Mac agent: brief, backend, screenshots, verify, clean up |
 | `jira-writing` | Create Jira issues from notes |
 | `self-review` | Review own code as staff engineer |
 | `skelly` | Scaffold a new project from a template without prompts |

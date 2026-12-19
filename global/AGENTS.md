@@ -103,6 +103,7 @@ Invoke a skill when its trigger matches, before you act. Non-obvious triggers:
 - `conventional-commits`: every commit. `self-review`: after you write non-trivial code.
 - `junior-review-walkthrough`: main session only, when your own non-trivial work is done and verified, before the handover for merge (decisions, code and visuals presented to Aaron). Not for subagents (they return a decisions log), not when Aaron asks you to review his own PR. It authorises no commit, push or merge.
 - `investigation-intake`: before an investigation, feasibility check or spike.
+- `mac-handoff`: any iOS or Xcode work, or a brief for the remote Mac agent. Load it before the first `remote-session` command.
 
 ## Pointers
 
