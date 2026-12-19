@@ -1,0 +1,7 @@
+{
+  "name": "mnemosyne-agents",
+  "version": "0.1.0",
+  "description": "mnemosyne's subagent rows in Claude Code: status, type, model tier, elapsed time, context use and effort on one line",
+  "author": { "name": "mnemosyne" },
+  "engines": { "claude-code": ">=2.1.326" }
+}

@@ -25,6 +25,7 @@ Home of the AI agent setup: harness-neutral instructions (`global/`), a knowledg
 | Change global instructions | [docs/runbooks.md#edit-global-instructions](docs/runbooks.md#edit-global-instructions) |
 | Add or change a Claude Code hook | [docs/runbooks.md#add-or-change-a-claude-code-hook](docs/runbooks.md#add-or-change-a-claude-code-hook) |
 | Change Claude Code config, agents or rules | [adapters/claude/AGENTS.md](adapters/claude/AGENTS.md) |
+| Change a Claude Code mod (subagent rows, the health row and `/mnemosyne` pane) | [docs/runbooks.md#change-a-claude-code-mod](docs/runbooks.md#change-a-claude-code-mod) |
 | Change OpenCode config | [adapters/opencode/README.md](adapters/opencode/README.md) |
 | Guard a public repo against leaks | [docs/runbooks.md#add-a-public-repo-to-the-leak-guard](docs/runbooks.md#add-a-public-repo-to-the-leak-guard) |
 | Understand a leak check block | [docs/runbooks.md#read-a-leak-check-block](docs/runbooks.md#read-a-leak-check-block) |

@@ -25,7 +25,9 @@ The package is `kb/health/`, not `kb/mnemosyne/`, because the file `kb/mnemosyne
 ## Files in the monitor dir
 
 - `health.json` keys added to the v1 snapshot (additive, readers tolerate a missing key): `reason_text` (`{code: sentence}` for each reason code present in a card, from `REASON_TEXT`), `usage30`, `kb`, `reviewer_runs`, `reviewer_repeat_failures` (sessions that failed more than once: cumulative kb-learn failure count of 2 or more, not consecutive) (the last four come from `measures.py`; a failing measure leaves its key out or empty and never breaks `collect`).
-- `insights.json` (mode 600, atomic, refused inside the clone, like `health.json`): top queries, top reads and never-surfaced slugs for 30 and 90 days. It is the one monitor file that may hold slugs and query text. `health.json` holds counts, levels and timestamps only. A failure to write it is non-fatal and never changes an exit code.
+- `insights.json` (mode 600, atomic, refused inside the clone, like `health.json`): top queries and top reads for the last 30 days (`DAYS` in `measures.py`) and up to 500 never-surfaced slugs of the last 90 days (`never_surfaced_90d`; there is no 30-day slug list). It is the one monitor file that may hold slugs and query text. `health.json` holds counts, levels and timestamps only. A failure to write it is non-fatal and never changes an exit code.
+
+- The Claude Code mod `mnemosyne-health` (`adapters/claude/mods/health/hooks/data.ts`) also reads `health.json` and `insights.json`. It treats them as untrusted (size caps 64 KiB and 256 KiB, version 1, fixed level set) and tolerates missing keys. A schema change to either file updates `data.ts` and its tests in the same commit, and a version bump needs the mod updated.
 
 ## Invariants
 

@@ -50,13 +50,11 @@
     "type": "command",
     "command": "node \"$HOME/.claude/hooks/statusline.js\""
   },
-  "subagentStatusLine": {
-    "type": "command",
-    "command": "node \"$HOME/.claude/hooks/subagent-statusline.js\""
-  },
   "enabledPlugins": {
     "swift-lsp@claude-plugins-official": true,
-    "mnemosyne@mnemosyne": true
+    "mnemosyne@mnemosyne": true,
+    "mnemosyne-agents@mnemosyne": true,
+    "mnemosyne-health@mnemosyne": true
   },
   "extraKnownMarketplaces": {},
   "effortLevel": "high",

@@ -144,6 +144,8 @@ fi
 # root. A local-directory plugin loads in place, so a pull reaches the next session.
 # MNEMOSYNE_CLAUDE_BIN names the claude binary (tests use a fake one).
 claude_bin="${MNEMOSYNE_CLAUDE_BIN:-claude}"
+# The mods (agent rows, health row and pane) are plugins of the same marketplace.
+mod_plugins="mnemosyne-agents mnemosyne-health"
 # Registered marketplace names, one per line: the list command, else the keys of known_marketplaces.json.
 registered_marketplaces () {
   local names known_file="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/known_marketplaces.json"
@@ -155,11 +157,12 @@ registered_marketplaces () {
 }
 
 if [[ -n "$OWNER_ROOT" && "$OWNER_ROOT" != "$ROOT" ]]; then
-  other_root_note "hooks plugin left as registered from $OWNER_ROOT (the mnemosyne root in use, not $ROOT; install.sh --adopt moves it)"
+  other_root_note "hooks and mod plugins left as registered from $OWNER_ROOT (the mnemosyne root in use, not $ROOT; install.sh --adopt moves it)"
 elif ! command -v "$claude_bin" >/dev/null 2>&1; then
   warn "no claude on PATH: hooks plugin not installed; rerun this installer once Claude Code is installed"
 elif [[ "$DRY_RUN" == 1 ]]; then
   info "would add the marketplace at $ROOT and install mnemosyne@mnemosyne (hooks)"
+  for mod in $mod_plugins; do info "would install $mod@mnemosyne"; done
 else
   # marketplace add writes this machine's absolute path into user settings. When
   # those are this repo's settings.json, put its bytes back: the plugin still
@@ -180,9 +183,27 @@ else
   else
     warn "hooks plugin not installed: run '$claude_bin plugin marketplace add $ROOT' and '$claude_bin plugin install mnemosyne@mnemosyne'"
   fi
+  for mod in $mod_plugins; do
+    if "$claude_bin" plugin install "$mod@mnemosyne" --scope user >/dev/null 2>&1; then
+      success "mod plugin $mod@mnemosyne installed"
+    else
+      warn "mod plugin not installed: run '$claude_bin plugin install $mod@mnemosyne --scope user'"
+    fi
+  done
   if [[ -n "$settings_backup" ]]; then
     cmp -s "$settings_backup" "$CLAUDE_SRC/settings.json" || cat "$settings_backup" > "$CLAUDE_SRC/settings.json"
     rm -f "$settings_backup"
+  fi
+fi
+
+# The removed subagent tracker left a cache that only it wrote. Only the owning clone cleans it up.
+subagent_cache="${CLAUDE_CONFIG_DIR:-$CLAUDE_HOME}/state/subagents"
+if [[ ( -z "$OWNER_ROOT" || "$OWNER_ROOT" == "$ROOT" ) && ( -e "$subagent_cache" || -L "$subagent_cache" ) ]]; then
+  if [[ "$DRY_RUN" == 1 ]]; then
+    info "would delete the old subagent cache $subagent_cache"
+  else
+    rm -rf "$subagent_cache"
+    success "old subagent cache $subagent_cache deleted"
   fi
 fi
 

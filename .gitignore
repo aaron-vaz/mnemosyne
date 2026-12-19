@@ -27,3 +27,5 @@ skills/launch-with-aws/
 skills/signing-in-to-aws/
 skills/synced/
 skills/.trash/
+# Types and tsconfig the Claude Code engine lays in a mod it loads from a folder
+adapters/claude/mods/*/.claude-plugin/types/

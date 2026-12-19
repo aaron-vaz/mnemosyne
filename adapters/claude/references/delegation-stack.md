@@ -1,6 +1,6 @@
 # Delegation Stack: Verified Harness Facts
 
-Facts about how Claude Code behaves under the delegation setup described in `README.md` ("Delegation (subagents)"). They were verified on Claude Code 2.1.285 unless noted. Read this before changing agent definitions, the delegation hooks, or the subagent status line.
+Facts about how Claude Code behaves under the delegation setup described in `README.md` ("Delegation (subagents)"). They were verified on Claude Code 2.1.285 unless noted. Read this before changing agent definitions, the delegation hooks, or the subagent rows.
 
 ## Nesting and model resolution
 
@@ -10,14 +10,15 @@ Facts about how Claude Code behaves under the delegation setup described in `REA
 - A family alias that matches the main model's family resolves to the main model's exact id, including any `[1m]` context suffix.
 - Agent definitions load at session start, so a session that predates a new agent cannot spawn it. Smoke-test a new definition with a headless `claude -p` run in a temporary directory.
 
-## Subagent status line
+## Subagent rows (AgentRow)
 
-`subagentStatusLine` runs once per refresh tick with every visible subagent row on stdin and prints one `{"id","content"}` JSON line per row to override that row.
+The `mnemosyne-agents` mod (`adapters/claude/mods/agents`) overrides the body of each subagent row. The `subagentStatusLine` setting is gone from Claude Code 2.1.323 on; the mod replaces it. Checked on build 2.1.353.
 
-- Input is `{columns, tasks: [{id, type: "local_agent", status, description, label, startTime (ms), model (resolved id), contextWindowSize, tokenCount, tokenSamples[], effort?, name?}]}`.
-- The payload has no agent type. `hooks/subagent-track.sh` (SubagentStart) records `agent_id` to `agent_type` under `~/.claude/state/subagents/`, and `hooks/subagent-statusline.js` joins on it.
-- The format is documented at `code.claude.com/docs/en/statusline` under "Subagent status lines". When a summarising subagent claims something is undocumented, fetch the raw `.md` page with `curl` and `grep` it instead of trusting the summary.
-- `tests/delegation-mechanical.sh` unit-tests the renderer with the real payload shape; the rendered panel itself was not checked by eye.
+- Hook: `on("ui.render", {component: "AgentRow"}, ($, e, next) => next({...e, props: {...e.props, body}}))`. The site is `AgentRow`; the props come from `AgentInfo`.
+- `body` is a string with SGR color codes. The mod builds it in `adapters/claude/mods/agents/hooks/row.ts` and sets it in `adapters/claude/mods/agents/hooks/register.tsx`.
+- `AgentInfo` has no elapsed time, but it carries the agent type the old payload lacked (`props.type`, else `props.name`). Elapsed is `clock.now()` minus `startTime`. No tracker hook or state cache is needed.
+- Rows draw in the terminal UI, the desktop Background tasks rail and VS Code. They do not draw in `claude -p` or on a build older than 2.1.326.
+- `tests/mods-mechanical.sh` runs the plugin tests and pins the capabilities; `claude plugin test` renders the row against the real prop shape. The drawn panel was not checked by eye.
 
 ## Reports and resuming
 

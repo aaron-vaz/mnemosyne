@@ -43,6 +43,7 @@ touch_settings () { # like the real one, record the marketplace's absolute path 
   updated=$(jq --arg p "$1" '.extraKnownMarketplaces["mnemosyne"] = {source: {source: "directory", path: $p}}' "$HOME/.claude/settings.json")
   printf '%s\n' "$updated" > "$HOME/.claude/settings.json"
 }
+if [[ "$1 $2" == "plugin install" && -n "${FAKE_CLAUDE_FAIL_INSTALL:-}" && "$3" == *"$FAKE_CLAUDE_FAIL_INSTALL"* ]]; then exit 1; fi
 case "$1 $2 $3" in
   "plugin marketplace list")
     if [[ -n "$state" ]]; then cat "$state"; else echo '[]'; fi ;;
@@ -302,7 +303,77 @@ echo '[]' > "$FAKE_CLAUDE_STATE"
 run_install "$HS" "$TMP/plugin1.out"
 check 'plugin: list, add, install, in that order, and no remove' bash -c '[[ "$(cat "$1")" == "$2" ]]' _ "$FAKE_CLAUDE_LOG" "plugin marketplace list --json
 plugin marketplace add $AS --scope user
-plugin install mnemosyne@mnemosyne --scope user"
+plugin install mnemosyne@mnemosyne --scope user
+plugin install mnemosyne-agents@mnemosyne --scope user
+plugin install mnemosyne-health@mnemosyne --scope user"
+check 'fresh install: no cache line' bash -c '! grep -q "subagent cache" "$1"' _ "$TMP/plugin1.out"
+cp -R "$HS/.claude" "$TMP/plugin1.before"
+: > "$FAKE_CLAUDE_LOG"
+run_install "$HS" "$TMP/plugin1b.out"
+check 'second run: the mods are installed again, harmlessly' grep -qx 'plugin install mnemosyne-health@mnemosyne --scope user' "$FAKE_CLAUDE_LOG"
+check 'second run: nothing about the cache' bash -c '! grep -q "subagent cache" "$1"' _ "$TMP/plugin1b.out"
+check 'second run: ~/.claude unchanged' diff -r "$TMP/plugin1.before" "$HS/.claude"
+
+echo '== old layout: the subagent cache is removed'
+HO="$TMP/oldlayout"
+new_home "$HO"
+mkdir -p "$HO/.claude/state/subagents" "$HO/.claude/state/other"
+echo x > "$HO/.claude/state/subagents/a.json"
+echo keep > "$HO/.claude/state/other/k"
+: > "$FAKE_CLAUDE_LOG"
+run_install "$HO" "$TMP/old1.out"
+check 'old layout: cache dir deleted' test ! -e "$HO/.claude/state/subagents"
+check 'old layout: sibling state kept' test "$(cat "$HO/.claude/state/other/k")" = keep
+check 'old layout: exactly one cache line' test "$(grep -c 'old subagent cache' "$TMP/old1.out")" = 1
+run_install "$HO" "$TMP/old2.out"
+check 'migrated machine: second run prints nothing about the cache' bash -c '! grep -q "subagent cache" "$1"' _ "$TMP/old2.out"
+
+echo '== old layout: CLAUDE_CONFIG_DIR names the cache location'
+HC="$TMP/cfgdir"
+new_home "$HC"
+mkdir -p "$HC/cfg/state/subagents" "$HC/.claude/state/subagents"
+echo x > "$HC/cfg/state/subagents/a"
+: > "$FAKE_CLAUDE_LOG"
+CLAUDE_CONFIG_DIR="$HC/cfg" run_install "$HC" "$TMP/cfgdir.out"
+check 'config dir: cache under CLAUDE_CONFIG_DIR deleted' test ! -e "$HC/cfg/state/subagents"
+check 'config dir: names that path' grep -qF "old subagent cache $HC/cfg/state/subagents deleted" "$TMP/cfgdir.out"
+
+echo '== another clone owns the install: the cache stays and the message names both plugin kinds'
+HX="$TMP/cacheother"
+new_home "$HX"
+OTHER3="$TMP/other-clone3"
+mkdir -p "$OTHER3/kb" "$HX/.config/mnemosyne" "$HX/.claude/state/subagents"
+touch "$OTHER3/kb/search-kb.sh"
+echo "$OTHER3" > "$HX/.config/mnemosyne/root"
+: > "$FAKE_CLAUDE_LOG"
+run_install "$HX" "$TMP/cacheother.out"
+check 'other owner: cache kept' test -d "$HX/.claude/state/subagents"
+check 'other owner: no cache line' bash -c '! grep -q "subagent cache" "$1"' _ "$TMP/cacheother.out"
+check 'other owner: hooks and mod plugins left as registered' grep -qF 'hooks and mod plugins left as registered from' "$TMP/cacheother.out"
+
+echo '== old layout: dry run keeps the cache and says so'
+HDR="$TMP/olddry"
+new_home "$HDR"
+mkdir -p "$HDR/.claude/state/subagents"
+: > "$FAKE_CLAUDE_LOG"
+run_install "$HDR" "$TMP/olddry.out" --dry-run
+check 'dry run: cache still there' test -d "$HDR/.claude/state/subagents"
+check 'dry run: says it would delete the cache' grep -q 'would delete the old subagent cache' "$TMP/olddry.out"
+check 'dry run: lists the mods' grep -q 'would install mnemosyne-agents@mnemosyne' "$TMP/olddry.out"
+check 'dry run: calls no claude command' test ! -s "$FAKE_CLAUDE_LOG"
+
+echo '== a mod plugin install failure only warns'
+HF="$TMP/modfail"
+new_home "$HF"
+: > "$FAKE_CLAUDE_LOG"
+FAKE_CLAUDE_FAIL_INSTALL=mnemosyne-agents run_install "$HF" "$TMP/modfail.out"
+check 'mod failure: hooks plugin still installed' grep -q 'hooks plugin mnemosyne@mnemosyne installed' "$TMP/modfail.out"
+check 'mod failure: warns about the agents mod' grep -q 'mod plugin not installed.*mnemosyne-agents' "$TMP/modfail.out"
+check 'mod failure: the health mod is still installed' grep -q 'mod plugin mnemosyne-health@mnemosyne installed' "$TMP/modfail.out"
+FAKE_CLAUDE_FAIL_INSTALL=mnemosyne-health run_install "$HF" "$TMP/modfail2.out"
+check 'mod failure: warns about the health mod' grep -q 'mod plugin not installed.*mnemosyne-health' "$TMP/modfail2.out"
+check 'mods enabled in the repo settings.json' jq -e '.enabledPlugins["mnemosyne-agents@mnemosyne"] == true and .enabledPlugins["mnemosyne-health@mnemosyne"] == true and (has("subagentStatusLine") | not)' "$ROOT/adapters/claude/settings.json"
+check 'marketplace lists the mods' jq -e '[.plugins[].name] | index("mnemosyne-agents") and index("mnemosyne-health")' "$ROOT/.claude-plugin/marketplace.json"
 
 echo '== plugin steps keep the repo settings.json bytes'
 HS="$TMP/plugin2"

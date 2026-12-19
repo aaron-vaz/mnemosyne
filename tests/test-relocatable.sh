@@ -175,6 +175,7 @@ assert_installed () {
   check "$label: the stable symlink leaves no temporary link behind" test -z "$(ls "$home/.config/mnemosyne" | grep 'tmp' || true)"
   check "$label: the plugin marketplace is added from the clone" grep -qxF "plugin marketplace add $real --scope user" "$BASE/claude.log"
   check "$label: the plugin install is attempted" grep -qxF "plugin install mnemosyne@mnemosyne --scope user" "$BASE/claude.log"
+  check "$label: the mod plugin installs are attempted" bash -c 'grep -qxF "plugin install mnemosyne-agents@mnemosyne --scope user" "$1" && grep -qxF "plugin install mnemosyne-health@mnemosyne --scope user" "$1"' _ "$BASE/claude.log"
   : > "$BASE/claude.log"
 
   local ctx="$BASE/ctx-$label.out" search="$BASE/search-$label.out" learn="$BASE/learn-$label.out"

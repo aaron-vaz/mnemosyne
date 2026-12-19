@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
 # Mechanical tests for the delegation setup: enforce-delegation.sh (main thread
-# must not edit code), subagent-track.sh (SubagentStart bookkeeping),
-# subagent-statusline.js (subagentStatusLine renderer), and the agent
-# definitions. Payload shapes were captured live on v2.1.285 (2026-09-30):
+# must not edit code) and the agent definitions. The subagent row now lives in
+# the mnemosyne-agents mod (adapters/claude/mods/agents). Payload shape captured
+# live on v2.1.285 (2026-09-30):
 #   - PreToolUse carries agent_id/agent_type ONLY inside a subagent
-#   - subagentStatusLine stdin: { columns, tasks: [{ id, status, label,
-#     startTime(ms), model, contextWindowSize, tokenCount, tokenSamples }] }
 set -uo pipefail
 unset MNEMOSYNE_HOME
 PASS=0; FAIL=0
@@ -107,54 +105,6 @@ OUT=$(echo '' | run_enforce 2>&1); RC=$?
 [[ $RC -eq 0 && -z "$OUT" ]] && ok "T4b: empty stdin fails open" || bad "T4b: rc=$RC out=$OUT"
 OUT=$(jq -n '{tool_name:"Edit",tool_input:{}}' | run_enforce 2>&1); RC=$?
 [[ $RC -eq 0 && -z "$OUT" ]] && ok "T4c: missing file_path fails open" || bad "T4c: rc=$RC out=$OUT"
-
-echo ""
-echo "=== T5: subagent-track.sh records agent_type by agent_id ==="
-STATE_ROOT="$TMPROOT/claude-config"
-jq -n '{hook_event_name:"SubagentStart",agent_id:"agent-abc123",agent_type:"impl-orchestrator"}' \
-  | CLAUDE_CONFIG_DIR="$STATE_ROOT" bash "$HOOKS_DIR/subagent-track.sh"
-[[ "$(cat "$STATE_ROOT/state/subagents/agent-abc123" 2>/dev/null)" == "impl-orchestrator" ]] \
-  && ok "T5a: agent_type written" || bad "T5a: state file missing or wrong"
-jq -n '{agent_id:"../../evil",agent_type:"x"}' | CLAUDE_CONFIG_DIR="$STATE_ROOT" bash "$HOOKS_DIR/subagent-track.sh"
-[[ ! -e "$STATE_ROOT/evil" && ! -e "$TMPROOT/evil" ]] && ok "T5b: path-traversal agent_id rejected" || bad "T5b: traversal not rejected"
-OUT=$(echo 'not json' | CLAUDE_CONFIG_DIR="$STATE_ROOT" bash "$HOOKS_DIR/subagent-track.sh" 2>&1); RC=$?
-[[ $RC -eq 0 ]] && ok "T5c: malformed stdin does not crash" || bad "T5c: rc=$RC out=$OUT"
-
-echo ""
-echo "=== T6: subagent-statusline.js renders one JSON line per task ==="
-NOW_MS=$(( ($(date +%s) - 95) * 1000 ))
-STATUS_INPUT=$(jq -n --argjson start "$NOW_MS" '{
-  columns: 60,
-  tasks: [
-    {id:"agent-abc123", type:"local_agent", status:"running",
-     label:"Refactor the payment retry loop and add backoff tests for every provider",
-     startTime:$start, model:"claude-haiku-4-5-20251001", contextWindowSize:200000,
-     tokenCount:34259, tokenSamples:[0,31925,34079,34259], effort:"high"},
-    {id:"agent-done", status:"completed", label:"finished thing", model:"claude-opus-5-5", tokenCount:0}
-  ]}')
-OUT=$(echo "$STATUS_INPUT" | CLAUDE_CONFIG_DIR="$STATE_ROOT" node "$HOOKS_DIR/subagent-statusline.js" 2>&1)
-LINES=$(printf '%s\n' "$OUT" | grep -c .)
-[[ "$LINES" -eq 2 ]] && ok "T6a: two tasks -> two lines" || bad "T6a: expected 2 lines, got $LINES: $OUT"
-[[ "$(printf '%s\n' "$OUT" | head -1 | jq -r '.id' 2>/dev/null)" == "agent-abc123" ]] \
-  && ok "T6b: line is valid JSON carrying the task id" || bad "T6b: bad JSON/id: $OUT"
-ROW=$(printf '%s\n' "$OUT" | head -1 | jq -r '.content' 2>/dev/null)
-PLAIN=$(printf '%s' "$ROW" | sed $'s/\x1b\\[[0-9;]*m//g')
-printf '%s' "$PLAIN" | grep -q "impl-orchestrator" \
-  && ok "T6c: agent type from SubagentStart state shown" \
-  || { [[ "$PLAIN" == *haiku* ]] && bad "T6c: type missing (state is agent-abc123 -> impl-orchestrator): $PLAIN" || bad "T6c: unexpected row: $PLAIN"; }
-[[ "$PLAIN" == *haiku-4-5* && "$PLAIN" == *17%* ]] \
-  && ok "T6d: model tier and context % shown" || bad "T6d: expected haiku-4-5 and 17%: $PLAIN"
-WIDTH=$(printf '%s' "$PLAIN" | python3 -c 'import sys; print(len(sys.stdin.read()))')
-[[ "$WIDTH" -le 59 ]] && ok "T6e: row truncated to columns (visible width $WIDTH <= 59)" || bad "T6e: visible width $WIDTH exceeds 59: $PLAIN"
-
-echo ""
-echo "=== T7: subagent-statusline.js edge cases ==="
-OUT=$(echo '{"columns":80,"tasks":[]}' | node "$HOOKS_DIR/subagent-statusline.js" 2>&1); RC=$?
-[[ $RC -eq 0 && -z "$OUT" ]] && ok "T7a: no tasks -> no output" || bad "T7a: rc=$RC out=$OUT"
-OUT=$(echo 'not json' | node "$HOOKS_DIR/subagent-statusline.js" 2>&1); RC=$?
-[[ $RC -eq 0 && -z "$OUT" ]] && ok "T7b: malformed stdin -> silent, exit 0" || bad "T7b: rc=$RC out=$OUT"
-OUT=$(echo '{"tasks":[{"id":"../../x","status":"running","label":"a"}]}' | CLAUDE_CONFIG_DIR="$STATE_ROOT" node "$HOOKS_DIR/subagent-statusline.js" 2>&1); RC=$?
-[[ $RC -eq 0 ]] && ok "T7c: hostile id + no columns/model does not crash" || bad "T7c: rc=$RC out=$OUT"
 
 echo ""
 echo "=== T8: agent definitions are well-formed ==="

@@ -1,0 +1,7 @@
+{
+  "name": "mnemosyne-health",
+  "version": "0.1.0",
+  "description": "mnemosyne's health in Claude Code: a row above the prompt when a card warns, and a /mnemosyne pane with health, usage, knowledge base and reviewer tabs",
+  "author": { "name": "mnemosyne" },
+  "engines": { "claude-code": ">=2.1.326" }
+}

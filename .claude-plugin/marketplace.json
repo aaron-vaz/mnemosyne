@@ -8,6 +8,16 @@
       "name": "mnemosyne",
       "source": "./adapters/claude/plugin",
       "description": "mnemosyne's Claude Code hooks"
+    },
+    {
+      "name": "mnemosyne-agents",
+      "source": "./adapters/claude/mods/agents",
+      "description": "mnemosyne's subagent rows in Claude Code"
+    },
+    {
+      "name": "mnemosyne-health",
+      "source": "./adapters/claude/mods/health",
+      "description": "mnemosyne health row, pane and /mnemosyne command in Claude Code"
     }
   ]
 }

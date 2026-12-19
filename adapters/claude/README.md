@@ -23,6 +23,7 @@ Source: `adapters/claude/` in the mnemosyne repo (cloned to `${MNEMOSYNE_HOME:-$
 ├── startup/               # Session initialization prompts
 ├── tests/                 # Mechanical tests
 ├── workflows/             # Behavioral test workflows
+├── (mods/)                # Not linked: the mods mnemosyne-agents and mnemosyne-health, in adapters/claude/mods/, installed as plugins
 │
 ├── kb/                    # Link to the knowledge base (kb/install.sh)
 │   ├── entries/           # YAML-frontmatter entries
@@ -61,7 +62,6 @@ The KB hooks record events to the events log (`KB_EVENTS=off` disables it; see `
 | PreCompact | Always | `checkpoint-reminder.sh` nudges to run `/checkpoint` first, unless one is recent |
 | UserPromptSubmit | Planning or design keywords | `plan-model-reminder.sh` reminds to switch to a planning-grade model |
 | Stop | Session end | `kb-session-reminder.sh` reminds to write a KB entry when commits happened today and no entry was touched (never blocks) |
-| SubagentStart | Any subagent spawn | `subagent-track.sh` records agent_id → agent_type for the subagent status line |
 
 Hooks read tool metadata as JSON on stdin and run in the session's working directory, not through `CLAUDE_*` variables: see `references/hooks.md` ("Hook Input Contract"). Contract test: `tests/hook-stdin-contract-mechanical.sh`.
 
@@ -108,9 +108,9 @@ Main session (`cc`, Sonnet) stays open for ad-hoc questions. Anything that edits
 - **Don't pass `model`** when spawning these agents: a per-call `model` beats the definition's tier.
 - **Haiku only for read-only workers:** `scout` and `test-runner` run on haiku; every worker that edits or reviews is sonnet or above.
 - **Depth:** `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=2` in `settings.json` (main → orchestrator → workers). `Agent(type)` allowlists in a subagent's `tools:` are ignored by Claude Code, so the orchestrator's worker list is enforced by its prompt; workers simply have no `Agent` tool.
-- **Status line:** `subagentStatusLine` → `hooks/subagent-statusline.js`. Row: status glyph, agent type, model tier (colored), elapsed, context %, tokens, sparkline, effort, label.
+- **Status line:** the main `statusLine` stays in `settings.json`. Subagent rows come from the `mnemosyne-agents` mod (`mods/agents`), not from a hook. Row: status glyph, agent type, model tier (colored), elapsed, context %, tokens, sparkline, effort, label. The `mnemosyne-health` mod adds the health row and the `/mnemosyne` pane. Steps: [runbook](../../docs/runbooks.md#change-a-claude-code-mod).
 - **Tests:** `tests/delegation-mechanical.sh`.
-- **Verified harness facts** (model resolution order, status line payload, report and resume mechanics, deny-rule caveats): `references/delegation-stack.md`.
+- **Verified harness facts** (model resolution order, subagent row facts, report and resume mechanics, deny-rule caveats): `references/delegation-stack.md`.
 - **Launchers:** `cc` and `mcc` run `claude update` before starting (failure never blocks launch) and start claude via `scripts/claude-with-secrets` (see MCP secrets below).
 
 ### Session naming
@@ -192,7 +192,7 @@ ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/install.sh
 5. Links `skills` as one directory on macOS. On Linux it runs `link-skills.sh`, which links each skill into a real `~/.claude/skills` directory and drops links of removed skills.
 6. Creates the empty `sessions`, `learnings`, `logs`, `ideas` and `costs` directories.
 7. Links `mcp.json` as `~/.mcp.json`.
-8. Registers the repo root as the `mnemosyne` marketplace and installs the hooks plugin `mnemosyne@mnemosyne` at user scope, with the `claude` CLI. Without `claude` on `PATH` it warns and goes on.
+8. Registers the repo root as the `mnemosyne` marketplace and installs the hooks plugin `mnemosyne@mnemosyne` at user scope, with the `claude` CLI. Without `claude` on `PATH` it warns and goes on. After the hooks plugin it installs the mods `mnemosyne-agents` and `mnemosyne-health` (`mods/`; a failure only warns) and deletes the old subagent tracker cache `${CLAUDE_CONFIG_DIR:-~/.claude}/state/subagents`. A clone that does not own the install does neither: it only reports.
 9. Makes the `*.sh` files in `hooks`, `scripts` and `tests` executable, in the repo.
 
 The installer never replaces a regular file or a foreign link: it skips with a warning. `kb/install.sh` makes the `~/.claude/kb` link. Add MCP servers in `mcp.json`. Add plugins with `/plugin` in Claude Code.

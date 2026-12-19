@@ -23,7 +23,7 @@ Numbered steps for the tasks that repeat in this repo. Rules and reasons live in
 
 What the installer links, for each harness that is present:
 
-- Claude Code (`~/.claude`): `CLAUDE.md`, `persona.md`, `settings.json`, `mcp.json`, `README.md`, `agents`, `hooks`, `rules`, `references`, `scripts`, `startup`, `tests`, `workflows`, `skills` and `kb`, plus `~/.mcp.json`. It also creates the empty `sessions`, `learnings`, `logs`, `ideas` and `costs` directories, and installs the hooks plugin `mnemosyne@mnemosyne` with the `claude` CLI (a warning when `claude` is not on `PATH`; `MNEMOSYNE_CLAUDE_BIN` names another binary).
+- Claude Code (`~/.claude`): `CLAUDE.md`, `persona.md`, `settings.json`, `mcp.json`, `README.md`, `agents`, `hooks`, `rules`, `references`, `scripts`, `startup`, `tests`, `workflows`, `skills` and `kb`, plus `~/.mcp.json`. It also creates the empty `sessions`, `learnings`, `logs`, `ideas` and `costs` directories, and installs the hooks plugin `mnemosyne@mnemosyne` with the `claude` CLI (a warning when `claude` is not on `PATH`; `MNEMOSYNE_CLAUDE_BIN` names another binary). After the hooks plugin it installs the mods `mnemosyne-agents` and `mnemosyne-health` (a failure only warns) and deletes the cache of the removed subagent tracker, `${CLAUDE_CONFIG_DIR:-~/.claude}/state/subagents`. A clone that does not own the install installs neither and deletes nothing: it only reports.
 - The unattended reviewer job, for the owning clone: a launchd agent on macOS or a systemd user timer on Linux, both running `kb-learn run --if-due` through the stable symlink. It does nothing without the reviewer token file. See [Schedule the reviewer](#schedule-the-reviewer).
 - OpenCode (`~/.config/opencode`): `AGENTS.md`, `settings.json`, `opencode.json`, `skills`, `snippet` and `learnings`. `agents.d` and `extra-skills` are not linked. OpenCode reads the KB through `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh`; `kb/install.sh` also links it to `~/.opencode/kb` when that directory exists.
 
@@ -113,6 +113,7 @@ The dotfiles repo's `up` command does this through its `mnemosyne/update.sh`. Do
 Pitfalls:
 
 - A failed `--ff-only` (local commits) is a stop, not a reason to merge or reset: report it.
+- The reinstall also installs the mods `mnemosyne-agents` and `mnemosyne-health` (user scope; a failure warns and does not fail the hooks plugin) and deletes `${CLAUDE_CONFIG_DIR:-~/.claude}/state/subagents`, the cache of the removed subagent tracker. See [Change a Claude Code mod](#change-a-claude-code-mod).
 - The reinstall is what links new files. On Linux it also relinks skills one by one, so a new skill reaches the machine only through it.
 - Action-reminder claims stored before this update use the old flat layout and are not found. Running sessions get each action reminder once more. No action is needed.
 - The KB index (`kb/index.db`) rebuilds by itself on the next search after entries change. Force it with `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --rebuild-index`.
@@ -532,6 +533,36 @@ kb-learn tells you once at 30, 7 and 1 days before the token expires, once when 
 6. Add a case: a `kb/learn/evals/judge-cases/<name>.json` file (invented proposal, `expected`, a `kb` folder of `judge-kb/`), keeping dev and holdout equal and each with keep, drop and injection cases. `kb/kb-learn-eval judge cases` validates every file. Then run `bash kb/test-learn-eval.sh`, `bash tests/test-docs.sh` and the leak scan (`python3 -I kb/leakcheck/leakcheck.py scan-files kb/learn/evals`).
 7. Never run it from a hook, a timer or `kb/test-learn.sh`.
 
+## Change a Claude Code mod
+
+Mods are Claude Code plugins that draw UI. Two ship from the folder marketplace `.claude-plugin/marketplace.json`, both with `engines` `>=2.1.326`:
+
+| Plugin | Folder | What it draws |
+|--------|--------|---------------|
+| `mnemosyne-agents` | `adapters/claude/mods/agents` | One body row for each subagent (the `AgentRow` component): status glyph, agent type, model tier, elapsed, context %, tokens, sparkline, effort, label |
+| `mnemosyne-health` | `adapters/claude/mods/health` | A health row above the prompt on `warn` or `bad`, and the `/mnemosyne` pane |
+
+1. Develop: `claude --plugin-dir adapters/claude/mods/<name>`. After an edit run `/reload-plugins` in that session.
+2. Validate: `claude plugin validate adapters/claude/mods/<name> [--json]`. The `--json` output lists what each module uses (events, calls, env, state, hosts).
+3. Test: `claude plugin test adapters/claude/mods/<name>` runs every `*.test.ts` and `*.test.tsx` file in the plugin.
+4. Pins: `bash adapters/claude/tests/mods-mechanical.sh` pins the capabilities (events, calls, env reads, state keys, registers) each plugin may use. When a mod needs a new capability, change the pin in that script in the same commit.
+
+Rules:
+
+- Only `hooks/register.tsx` uses `$` or `on(`. The other modules are pure functions that the tests call directly. `mods-mechanical.sh` fails on a stray use.
+- The mods read `health.json` and `insights.json` as untrusted input: stat first, size caps, `version` 1, fixed levels, control characters stripped, text drawn with `Text` only.
+- The mods are read-only. They never run `kb/mnemosyne`.
+- The engine lays a `types` folder and a `tsconfig` inside the plugin's `.claude-plugin` folder when it loads the plugin from a folder. `.gitignore` ignores them (the pattern `adapters/claude/mods/*/.claude-plugin/types/`); do not commit them. `mods/health/types/index.d.ts` is a committed source file: keep it.
+- Mods draw in the terminal UI, the desktop app (the Background tasks rail for subagent rows) and VS Code. They draw nowhere else: not in `claude -p`, not in desktop WSL or SSH sessions, not on a build older than 2.1.326.
+
+### The health mod
+
+- The row shows on `warn` or `bad` with a Details button that opens the pane. It is hidden on `ok` and `neutral`.
+- `/mnemosyne` opens the pane. It has four tabs, keys 1 to 4: Health (the cards and reason sentences), Usage (30-day trends and push quality), Knowledge base (size, additions a week, never-surfaced entries, with a Show/Hide toggle), Reviewer (the last runs).
+- Every 60 seconds the mod stats both files and reads one again only when its size or mtime changed. It also reads at session start and on `/mnemosyne`.
+- Sources, in the monitor directory (see [Check Mnemosyne health](#check-mnemosyne-health)): `health.json` (counts, levels, codes and reason sentences) and `insights.json`. `insights.json` is the only monitor file that holds slugs and query text: the top 20 queries, the top 20 reads and up to 500 never-surfaced slugs of the last 90 days, mode 600. The top lists cover the last 30 days (`DAYS` in `measures.py`). `status`, `snapshot` and `report` write both files.
+- Where a mod does not draw, `kb/mnemosyne status` and the `mnemosyne-poke.sh` line at session start stay the fallback.
+
 ## Check Mnemosyne health
 
 `kb/mnemosyne` reports whether the agent setup works. It has eight cards: hooks, recording, KB store, index, reviewer run, reviewer token, reviewer schedule and backups. Each card is `ok`, `warn`, `bad` or `neutral`. `neutral` means an optional part is not set up (no reviewer token, no semantic install, no private store, no scheduler, no git remote) or there is no data yet. It is not a fault. The header level is the worst level of the non-neutral cards.
@@ -546,6 +577,7 @@ kb/mnemosyne selftest          # run the SessionStart hook once; prints `selftes
 kb/mnemosyne report [--open]   # write report.html, print its path; --open starts `open` (macOS) or `xdg-open` (a desktop session)
 ```
 
+- The `mnemosyne-health` mod shows the same data in a Claude Code pane: [Change a Claude Code mod](#change-a-claude-code-mod).
 - `health.json` and `report.html` live in the same directory as the events log (`${XDG_STATE_HOME:-$HOME/.local/state}/mnemosyne/monitor/`), mode 600. Nothing is written when that directory is inside the clone.
 - `report.html` is written by `report` and by every snapshot, from the same data as `health.json`. The hook refreshes it at most once an hour, when a session starts. An open tab reloads the file every 5 minutes (a `meta refresh` with no URL), so it shows new data only after that refresh; `kb/mnemosyne report --open` gives fresh data now. A snapshot that cannot write the HTML still succeeds and says nothing.
 - The SessionStart hook `adapters/claude/hooks/mnemosyne-poke.sh` prints the `status --line` text only when the cached level is `warn` or `bad`. Then it starts `snapshot --if-stale` detached, so a snapshot older than 1 hour (and the report) is refreshed for the next session. It never collects in the foreground and never blocks startup.
@@ -592,6 +624,7 @@ bash tests/test-relocatable.sh                      # install from a clone at it
 bash kb/test-learn.sh                                 # kb-learn, once per interpreter
 bash kb/test-events.sh                                # the events log writers, once per interpreter
 bash kb/test-mnemosyne.sh                             # the health monitor (kb/mnemosyne), once per interpreter
+bash adapters/claude/tests/mods-mechanical.sh         # the two mods: validate, test, capability pins; skips without claude 2.1.326 or newer
 bash kb/test-learn-eval.sh                            # the reviewer recall eval and the judge eval, offline (the real evals cost money)
 python3 -B -m unittest discover -s kb/evals/tests    # needs a commit: it reads HEAD
 kb/evals/tests/linux-docker.sh                       # the same suite on Linux (bubblewrap), in Docker, from a Mac
