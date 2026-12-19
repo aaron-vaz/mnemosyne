@@ -558,6 +558,44 @@ assert_not_contains "path column with ..: the row is refused" "$out" "SECRET-GUA
 out=$("$GKB/search-kb.sh" plain-public-rule --no-private --full 2>/dev/null)
 assert_contains "path column with ..: other rows still work" "$out" "Public body."
 
+# index.tsv field parsing: the exact rows for the shapes that frontmatter takes in the wild.
+IKB="$WORK/kb-index"
+mk_kb "$IKB"
+mkdir -p "$IKB/entries/projects/demo"
+printf -- '---\nname: "Quoted Name"\ndescription: "Quoted: desc"\ntags: [x, y]\ndate: 2026-01-02\nstatus: active\nproject: demo\ntype: project\n---\nbody\n' \
+  > "$IKB/entries/rules/a-quoted.md"
+printf -- '---\r\nname: crlf-open\r\n---\r\n' > "$IKB/entries/rules/b-crlf-fence.md"
+printf -- '---\nname: crlf-lines\r\ndescription: "crlf"\r\ntags: [p, q]\r\ndate: 2026-02-03\r\n---\n' > "$IKB/entries/rules/c-crlf-lines.md"
+: > "$IKB/entries/rules/d-empty.md"
+printf -- 'no frontmatter\nname: x\n' > "$IKB/entries/rules/e-nofm.md"
+printf -- '---\nname: dup-one\nname: dup-two\ndescription:\ndescription: second\ntags: [a]\ntags: [b]\ntype: feedback\ntype:\n---\n' \
+  > "$IKB/entries/rules/f-dup.md"
+printf -- '---\nname: bare name\ndescription: with "inner" quotes\ntags: no-bracket, list]\nstatus:\n---\nname: after-fence\n' \
+  > "$IKB/entries/rules/g-bare.md"
+printf -- '---\ntags: [a, [b]]\nname:"tight"\ndescription: ends quote"\ndate:2026\ntype:    padded   \n---\n' \
+  > "$IKB/entries/rules/h-odd.md"
+printf -- '---\nname: tab%sinside\ndescription: 100%% \\n %%s\n---\n' "$TAB" > "$IKB/entries/rules/i-special.md"
+printf -- '---\nname: no newline at end\ndescription: last' > "$IKB/entries/rules/j-nonl.md"
+printf -- '---\nname: spaced file\n---\n' > "$IKB/entries/projects/demo/k spaced.md"
+printf -- '<!-- PRIVATE KB ENTRY - banner -->\n\n---\nname: banner-private\ntags: [p]\n---\nbody\n---\nname: late\n' \
+  > "$IKB/private/rules/m-banner.md"
+"$IKB/search-kb.sh" --rebuild-index > /dev/null
+expected_rows=$(printf '%s\n' \
+  "2026-01-02${TAB}active${TAB}demo${TAB}x, y${TAB}Quoted Name${TAB}project${TAB}Quoted: desc${TAB}rules/a-quoted.md${TAB}public" \
+  "${TAB}${TAB}${TAB}${TAB}${TAB}${TAB}${TAB}rules/b-crlf-fence.md${TAB}public" \
+  "2026-02-03 ${TAB}${TAB}${TAB}p, q ${TAB}crlf-lines ${TAB}${TAB}crlf\" ${TAB}rules/c-crlf-lines.md${TAB}public" \
+  "${TAB}${TAB}${TAB}${TAB}${TAB}${TAB}${TAB}rules/d-empty.md${TAB}public" \
+  "${TAB}${TAB}${TAB}${TAB}${TAB}${TAB}${TAB}rules/e-nofm.md${TAB}public" \
+  "${TAB}${TAB}${TAB}a b${TAB}dup-one dup-two${TAB}feedback${TAB} second${TAB}rules/f-dup.md${TAB}public" \
+  "${TAB}${TAB}${TAB}tags: no-bracket, list${TAB}bare name${TAB}${TAB}with \"inner\" quotes${TAB}rules/g-bare.md${TAB}public" \
+  "2026${TAB}${TAB}${TAB}a, [b]${TAB}tight${TAB}padded   ${TAB}ends quote${TAB}rules/h-odd.md${TAB}public" \
+  "${TAB}${TAB}${TAB}${TAB}tab inside${TAB}${TAB}100% \\n %s${TAB}rules/i-special.md${TAB}public" \
+  "${TAB}${TAB}${TAB}${TAB}no newline at end${TAB}${TAB}last${TAB}rules/j-nonl.md${TAB}public" \
+  "${TAB}active${TAB}${TAB}${TAB}plain-public-rule${TAB}feedback${TAB}A plain public rule.${TAB}rules/plain-public-rule.md${TAB}public" \
+  "${TAB}${TAB}${TAB}${TAB}spaced file${TAB}${TAB}${TAB}projects/demo/k spaced.md${TAB}public" \
+  "${TAB}${TAB}${TAB}p${TAB}banner-private${TAB}${TAB}${TAB}rules/m-banner.md${TAB}private")
+assert_equals "index rows: frontmatter shapes parse to the exact columns" "$expected_rows" "$(tail -n +2 "$IKB/index.tsv")"
+
 # Events log: one row per search or open, never on non-search modes.
 ev_rows() { if [[ -f "$KB_EVENTS_LOG" ]]; then wc -l < "$KB_EVENTS_LOG" | tr -d ' '; else echo 0; fi; }
 ev_last() { tail -n 1 "$KB_EVENTS_LOG" | awk -F'\t' -v n="$1" '{ print $n }'; }

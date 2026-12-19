@@ -288,6 +288,12 @@ publish_index() {
 # Column 8 is the path relative to the store root; column 9 carries visibility,
 # which is what resolves the path back to a directory. The slug is the basename
 # minus .md.
+# One awk per store reads the files itself, so an empty or vanished file still gets
+# its row. Frontmatter is between the first two "---" lines anywhere in the file
+# (a PRIVATE banner may come first). A key repeated in the frontmatter joins its
+# values with a space, and empty trailing ones drop out. A tab or line break inside
+# a value would shift the columns and let a private row claim another visibility or
+# path, so each becomes a space.
 build_index() {
   local tmpfile marker
   tmpfile=$(mktemp)
@@ -298,26 +304,41 @@ build_index() {
     [[ -d "$dir" ]] || continue
     visibility="public"
     [[ "$dir" == "$PRIVATE_DIR" ]] && visibility="private"
-    while IFS= read -r f; do
-      local frontmatter date status project tags name type description
-      frontmatter=$(awk '/^---$/{found++; next} found==1{print}' "$f")
-      date=$(echo        "$frontmatter" | grep '^date:'        | sed 's/date: *//'        || true)
-      status=$(echo      "$frontmatter" | grep '^status:'      | sed 's/status: *//'       || true)
-      project=$(echo     "$frontmatter" | grep '^project:'     | sed 's/project: *//'      || true)
-      tags=$(echo        "$frontmatter" | grep '^tags:'        | sed 's/tags: *\[//;s/\]//' || true)
-      name=$(echo        "$frontmatter" | grep '^name:'        | sed 's/name: *"*//;s/"$//' || true)
-      type=$(echo        "$frontmatter" | grep '^type:'        | sed 's/type: *//'          || true)
-      description=$(echo "$frontmatter" | grep '^description:' | sed 's/description: *"*//;s/"$//' || true)
-      # A tab or line break inside a value would shift the columns and let a private row claim another visibility or path.
-      date=$(printf '%s' "$date" | tr '\t\r\n' '   '); status=$(printf '%s' "$status" | tr '\t\r\n' '   ')
-      project=$(printf '%s' "$project" | tr '\t\r\n' '   '); tags=$(printf '%s' "$tags" | tr '\t\r\n' '   ')
-      name=$(printf '%s' "$name" | tr '\t\r\n' '   '); type=$(printf '%s' "$type" | tr '\t\r\n' '   ')
-      description=$(printf '%s' "$description" | tr '\t\r\n' '   ')
-      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$date" "$status" "$project" "$tags" "$name" "$type" "$description" \
-        "${f#"$dir"/}" "$visibility"
-    done < <(corpus_files "$dir" live)
-  done >> "$tmpfile"
+    corpus_files "$dir" live | tr '\n' '\0' | KB_STORE="$dir" xargs -0 awk -v vis="$visibility" '
+      function field(key, line,    n) {
+        n = length(key) + 1
+        if (substr(line, 1, n) != key ":") return 0
+        if (key == "tags") { sub(/tags: *[[]/, "", line); sub(/[]]/, "", line) }
+        else if (key == "name" || key == "description") { sub(/^[^:]*: *"*/, "", line); sub(/"$/, "", line) }
+        else sub(/^[^:]*: */, "", line)
+        if (key in value) value[key] = value[key] "\n" line
+        else value[key] = line
+        return 1
+      }
+      function clean(key) {
+        sub(/\n+$/, "", value[key])
+        gsub(/[\t\r\n]/, " ", value[key])
+        return value[key]
+      }
+      BEGIN {
+        split("date status project tags name type description", keys, " ")
+        store = ENVIRON["KB_STORE"]
+        for (i = 1; i < ARGC; i++) {
+          file = ARGV[i]
+          split("", value)
+          found = 0
+          while ((getline line < file) > 0) {
+            if (line == "---") { found++; if (found == 2) break; continue }
+            if (found != 1) continue
+            for (k = 1; k <= 7; k++) if (field(keys[k], line)) break
+          }
+          close(file)
+          printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", clean("date"), clean("status"), clean("project"), \
+            clean("tags"), clean("name"), clean("type"), clean("description"), substr(file, length(store) + 2), vis
+        }
+        exit
+      }' >> "$tmpfile"
+  done
   publish_index "$tmpfile" "$INDEX" "$marker"
 }
 
