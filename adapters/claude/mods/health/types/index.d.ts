@@ -12,6 +12,8 @@ declare module 'claude-code' {
       queueFilter: 'all' | 'session' | 'monitor'
       marks: object | null
       markError: string
+      doneAt: string
+      reportPath: string
     }
   }
 }

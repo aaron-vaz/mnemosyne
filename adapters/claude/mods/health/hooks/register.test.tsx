@@ -590,3 +590,109 @@ test('a card Investigate button in the pane sends that card only', async ($, on)
   // Then
   expect(sent.map(item => item.text)).toEqual([`Investigate the Mnemosyne health WARN on the Hooks card (reason codes: push-late).${TEMPLATE_END}`])
 })
+
+const REPORT = '/fake/home/.local/state/mnemosyne/monitor/report.html'
+
+test('Done reviewing writes done_at with the current marks and the stat version', async ($, on) => {
+  // Given
+  const mark = { id: 'b724e008-1', decision: 'accept', hash: HASH, marked_at: '2026-01-02T03:04:05Z' }
+  const files: Files = { [HEALTH]: file(snapshot('warn')), [QUEUE]: queueFile(), [MARKS]: file({ version: 1, marks: [mark] }) }
+  const writes: Writes = []
+  const ui = await openPane($, on, files, writes)
+  await ui.press({ key: 'tab-proposals' })
+
+  // When
+  await ui.press({ key: 'done' })
+
+  // Then
+  expect(writes.length).toBe(1)
+  expect(JSON.parse(writes[0]?.text ?? '{}')).toEqual({ version: 1, marks: [mark], done_at: '2027-01-15T08:00:00Z' })
+  expect(writes[0]?.ifVersion).toBe(1)
+  expect(writes[0]?.path).toBe(MARKS)
+  await ui.unmount()
+})
+
+test('Done reviewing writes nothing for an unreadable marks file and is absent with no marks', async ($, on) => {
+  // Given
+  const files: Files = { [HEALTH]: file(snapshot('warn')), [QUEUE]: queueFile(), [MARKS]: file('{not json') }
+  const writes: Writes = []
+  const ui = await openPane($, on, files, writes)
+
+  // When
+  await ui.press({ key: 'tab-proposals' })
+
+  // Then
+  expect(await ui.find({ type: 'Button', key: 'done' })).toBeUndefined()
+  expect(writes).toEqual([])
+  await ui.unmount()
+})
+
+test('Done reviewing refuses when the file turned bad after the pane read it', async ($, on) => {
+  // Given
+  const mark = { id: 'b724e008-1', decision: 'accept', hash: HASH, marked_at: '2026-01-02T03:04:05Z' }
+  const files: Files = { [HEALTH]: file(snapshot('warn')), [QUEUE]: queueFile(), [MARKS]: file({ version: 1, marks: [mark] }) }
+  const writes: Writes = []
+  const ui = await openPane($, on, files, writes)
+  await ui.press({ key: 'tab-proposals' })
+  files[MARKS] = file({ version: 1, marks: [mark], done_at: 'soon' })
+
+  // When
+  await ui.press({ key: 'done' })
+
+  // Then
+  expect(writes).toEqual([])
+  expect((await ui.find({ type: 'Text', text: /marks file unreadable/ }))?.text).toContain('kb-learn review apply-marks')
+  await ui.unmount()
+})
+
+test('a mark write keeps an existing done_at', async ($, on) => {
+  // Given
+  const mark = { id: 'm3f9a01b-9', decision: 'reject', hash: HASH, marked_at: '2026-01-02T03:04:05Z' }
+  const files: Files = {
+    [HEALTH]: file(snapshot('warn')),
+    [QUEUE]: queueFile(),
+    [MARKS]: file({ version: 1, marks: [mark], done_at: '2026-01-02T03:10:00Z' }),
+  }
+  const writes: Writes = []
+  const ui = await openPane($, on, files, writes)
+  await ui.press({ key: 'tab-proposals' })
+
+  // When
+  await ui.press({ key: 'approve' })
+
+  // Then
+  expect(JSON.parse(writes[0]?.text ?? '{}').done_at).toBe('2026-01-02T03:10:00Z')
+  await ui.unmount()
+})
+
+test('Copy report path copies the report.html path', async ($, on) => {
+  // Given
+  const copies: any[] = []
+  on('ui.copy', (_: any, e: any) => {
+    copies.push(e.text)
+
+    return { value: { isCopied: true } }
+  })
+  const ui = await openPane($, on, { [HEALTH]: file(snapshot('warn')), [REPORT]: file('<html>') }, [])
+
+  // When
+  await ui.press({ key: 'copy-report' })
+
+  // Then
+  expect(copies).toEqual([REPORT])
+  await ui.unmount()
+})
+
+test('Copy report path is hidden and plain text shows when the stat of report.html fails', async ($, on) => {
+  // Given
+  const ui = await openPane($, on, { [HEALTH]: file(snapshot('warn')) }, [])
+
+  // When
+  const button = await ui.find({ type: 'Button', key: 'copy-report' })
+  const text = await ui.find({ type: 'Text', text: /report.html missing: kb\/mnemosyne report writes it/ })
+
+  // Then
+  expect(button).toBeUndefined()
+  expect(text).toBeDefined()
+  await ui.unmount()
+})

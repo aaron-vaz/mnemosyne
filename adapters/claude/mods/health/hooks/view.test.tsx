@@ -511,8 +511,8 @@ test('a public item and a leak-flagged item offer Copy only and say why', async 
 test('a marked row shows its state and Undo mark removes the mark', async ($, on) => {
   // Given
   const marks: Mark[] = [{ id: 'b724e008-1', decision: 'accept', hash: HASH, marked_at: STAMP }]
-  const waiting = proposals(queueOf(MIXED, { marks_watcher: false }), { marks })
-  const watching = proposals(queueOf(MIXED, { marks_watcher: true }), { marks: [{ ...marks[0]!, decision: 'reject' }] })
+  const waiting = proposals(queueOf(MIXED, { marks_watcher: false }), { marks, doneAt: STAMP })
+  const watching = proposals(queueOf(MIXED, { marks_watcher: true }), { marks: [{ ...marks[0]!, decision: 'reject' }], doneAt: STAMP })
 
   // When
   const show = board($ as never, on as never)
@@ -771,4 +771,39 @@ test('the Investigate button of a card presses with that card only', async ($, o
   // Then
   expect(sent).toEqual([['hooks']])
   await mounted.unmount()
+})
+
+test('a mark with no done_at reads as waiting for Done', async ($, on) => {
+  // Given
+  const marks: Mark[] = [{ id: 'b724e008-1', decision: 'accept', hash: HASH, marked_at: STAMP }]
+  const waiting = proposals(queueOf(MIXED, { marks_watcher: true }), { marks })
+
+  // When
+  const show = board($ as never, on as never)
+  const shown = await show(waiting.opts)
+
+  // Then
+  expect(shown.text).toContain('approved: waiting for Done')
+  await (shown.mounted as never as { unmount: () => Promise<void> }).unmount()
+})
+
+test('Done reviewing is absent with no marks and present with marks', async ($, on) => {
+  // Given
+  const marks: Mark[] = [{ id: 'b724e008-1', decision: 'accept', hash: HASH, marked_at: STAMP }]
+  let presses = 0
+  const none = proposals(queueOf(MIXED), { onDone: () => void presses++ })
+  const some = proposals(queueOf(MIXED), { marks, onDone: () => void presses++ })
+
+  // When
+  const show = board($ as never, on as never)
+  const first = await show(none.opts)
+  await (first.mounted as never as { unmount: () => Promise<void> }).unmount()
+  const second = await show(some.opts)
+  handlers(second.tree)['done']?.()
+
+  // Then
+  expect(Object.keys(handlers(first.tree))).not.toContain('done')
+  expect(Object.keys(handlers(second.tree))).toContain('done')
+  expect(presses).toBe(1)
+  await (second.mounted as never as { unmount: () => Promise<void> }).unmount()
 })

@@ -623,8 +623,16 @@ export function marksPath(dir: string): string {
   return `${dir.replace(/\/+$/, '') || ''}/${MARKS_NAME}`
 }
 
+const MARK_KEYS = ['id', 'decision', 'hash', 'marked_at']
+
+function sameKeys(value: Obj, keys: string[]): boolean {
+  const own = Object.keys(value)
+
+  return own.length === keys.length && keys.every(key => own.includes(key))
+}
+
 function parseMark(value: unknown): Mark | null {
-  if (!isObj(value)) return null
+  if (!isObj(value) || !sameKeys(value, MARK_KEYS)) return null
   const decision = oneOf(DECISIONS, value.decision)
   const stampText = value.marked_at
   if (!isId(value.id) || !decision || typeof value.hash !== 'string' || !HASH_RE.test(value.hash)) return null
@@ -633,10 +641,20 @@ function parseMark(value: unknown): Mark | null {
   return { id: value.id, decision, hash: value.hash, marked_at: stampText }
 }
 
-// Strict: any bad mark, a duplicate id or too many marks makes the file unreadable.
-export function parseMarks(text: string): Mark[] | null {
+export type MarksFile = { marks: Mark[]; doneAt: string | null }
+
+// Strict: any bad mark, a duplicate id, too many marks or a bad done_at makes the file unreadable.
+export function parseMarksFile(text: string): MarksFile | null {
+  if (typeof text === 'string' && text.length <= MARKS_MAX_BYTES && text.trim() === '') return { marks: [], doneAt: null }
   const data = parseJson(text, MARKS_MAX_BYTES)
   if (data === null || !Array.isArray(data.marks) || data.marks.length > MAX_MARKS) return null
+  const topKeys = data.done_at === undefined ? ['version', 'marks'] : ['version', 'marks', 'done_at']
+  if (!sameKeys(data, topKeys)) return null
+  let doneAt: string | null = null
+  if (data.done_at !== undefined) {
+    if (typeof data.done_at !== 'string' || !STAMP_RE.test(data.done_at)) return null
+    doneAt = data.done_at
+  }
   const marks: Mark[] = []
   for (const raw of data.marks) {
     const mark = parseMark(raw)
@@ -644,16 +662,39 @@ export function parseMarks(text: string): Mark[] | null {
     marks.push(mark)
   }
 
-  return marks
+  return { marks, doneAt }
 }
 
-export function buildMarks(marks: readonly Mark[]): string {
-  const valid = marks.map(parseMark).filter((mark): mark is Mark => mark !== null)
+export function parseMarks(text: string): Mark[] | null {
+  return parseMarksFile(text)?.marks ?? null
+}
 
-  return JSON.stringify({
+// Key order is version, marks, done_at; done_at is left out when absent.
+export function buildMarks(marks: readonly Mark[], doneAt: string | null = null): string {
+  const valid = marks.map(parseMark).filter((mark): mark is Mark => mark !== null)
+  const body: { version: number; marks: Mark[]; done_at?: string } = {
     version: 1,
     marks: valid.slice(-MAX_MARKS).map(mark => ({ id: mark.id, decision: mark.decision, hash: mark.hash, marked_at: mark.marked_at })),
-  })
+  }
+  if (doneAt !== null && STAMP_RE.test(doneAt)) body.done_at = doneAt
+
+  return JSON.stringify(body)
+}
+
+export const REPORT_NAME = 'report.html'
+export const REPORT_MISSING = 'report.html missing: kb/mnemosyne report writes it'
+export const REPORT_COPY_LABEL = 'Copy report path'
+
+// report.html sits next to health.json in the monitor directory.
+export function reportPath(dir: string): string {
+  return `${dir.replace(/\/+$/, '') || ''}/${REPORT_NAME}`
+}
+
+// The control for the report path: a copy button when the file exists, else plain text.
+export function reportControl(path: string): { kind: 'copy'; label: string; path: string } | { kind: 'missing'; text: string } {
+  if (path === '') return { kind: 'missing', text: REPORT_MISSING }
+
+  return { kind: 'copy', label: REPORT_COPY_LABEL, path }
 }
 
 // A mark replaces any earlier mark of the same item; null removes it.

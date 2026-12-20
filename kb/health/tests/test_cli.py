@@ -331,6 +331,43 @@ class SnapshotTests(CliBase):
         self.assertEqual(html.render(snap, json.load(open(self.insights_path()))), open(report).read())
         self.assertEqual(0o600, stat.S_IMODE(os.stat(report).st_mode))
 
+    def test_report_creates_review_marks_json_when_absent(self):
+        # Given
+        snap = snapshot("ok")
+        marks = os.path.join(self.monitor, "review-marks.json")
+        # When
+        with mock.patch.object(health, "collect", return_value=snap):
+            code, _, _ = self.run_cli("snapshot")
+        # Then
+        self.assertEqual(0, code)
+        self.assertEqual('{"version":1,"marks":[]}', open(marks).read())
+        self.assertEqual(0o600, stat.S_IMODE(os.stat(marks).st_mode))
+
+    def test_report_leaves_an_existing_review_marks_json_untouched(self):
+        # Given
+        marks = os.path.join(self.monitor, "review-marks.json")
+        os.makedirs(self.monitor, mode=0o700, exist_ok=True)
+        with open(marks, "w") as handle:
+            handle.write("mine")
+        # When
+        with mock.patch.object(health, "collect", return_value=snapshot("ok")):
+            self.run_cli("snapshot")
+        # Then
+        self.assertEqual("mine", open(marks).read())
+
+    def test_report_leaves_a_review_marks_symlink_alone(self):
+        # Given
+        os.makedirs(self.monitor, mode=0o700, exist_ok=True)
+        marks = os.path.join(self.monitor, "review-marks.json")
+        target = os.path.join(self.monitor, "elsewhere.txt")
+        os.symlink(target, marks)
+        # When
+        with mock.patch.object(health, "collect", return_value=snapshot("ok")):
+            self.run_cli("snapshot")
+        # Then
+        self.assertTrue(os.path.islink(marks))
+        self.assertFalse(os.path.exists(target))
+
     def test_if_stale_on_a_fresh_cache_leaves_report_html_alone(self):
         # Given
         self.put_cache(snapshot("ok", [card("hooks", "ok")]))

@@ -31,6 +31,9 @@ export type ProposalsOptions = {
   onSelect: (id: string) => void
   onFilter: (filter: QueueFilter) => void
   onMark: (item: QueueItem, decision: Decision | null) => void
+  // done_at of the marks file, '' when unset; onDone writes it.
+  doneAt?: string
+  onDone?: () => void
   onCopy: (item: QueueItem, decision: 'accept' | 'reject', press?: { surface?: unknown }) => void
 }
 
@@ -39,6 +42,9 @@ export type PaneOptions = {
   onToggleNever: () => void
   proposals?: ProposalsOptions
   onInvestigate?: (cards: readonly Card[]) => void
+  // Absolute path of report.html, '' when it is missing. Undefined draws no control.
+  reportPath?: string
+  onCopyReport?: (press?: { surface?: unknown }) => void
 }
 
 export const REFRESH_HINT = 'kb/mnemosyne status'

@@ -15,6 +15,9 @@ import {
   monitorDir,
   parseInsights,
   parseMarks,
+  parseMarksFile,
+  reportControl,
+  reportPath,
   parseQueue,
   parseSnapshot,
   withMark,
@@ -470,6 +473,26 @@ test('marks parsing is strict', async () => {
   expect(parseMarks(wrap([good]))).toEqual([good])
 })
 
+test('marks parsing rejects extra keys and a version other than 1, and an empty file has no marks', async () => {
+  // Given
+  const good = { id: 'b724e008-1', decision: 'accept', hash: HASH, marked_at: '2026-01-02T03:04:05Z' }
+
+  // When
+  const rejected = [
+    parseMarksFile(JSON.stringify({ version: 1, marks: [], extra: 1 })),
+    parseMarksFile(JSON.stringify({ version: 1, marks: [{ ...good, extra: 1 }] })),
+    parseMarksFile(JSON.stringify({ version: 2, marks: [] })),
+    parseMarksFile(JSON.stringify({ version: '1', marks: [] })),
+    parseMarksFile(JSON.stringify({ marks: [] })),
+  ]
+
+  // Then
+  expect(rejected).toEqual(Array(5).fill(null))
+  expect(parseMarksFile('')).toEqual({ marks: [], doneAt: null })
+  expect(parseMarksFile(' \n\t ')).toEqual({ marks: [], doneAt: null })
+  expect(parseMarks('')).toEqual([])
+})
+
 test('withMark replaces an earlier mark and null removes it', async () => {
   // Given
   const first = { id: 'a-1', decision: 'accept' as const, hash: HASH, marked_at: '2026-01-02T03:04:05Z' }
@@ -493,4 +516,59 @@ test('the marks path is the review-marks.json file in the monitor dir', async ()
 
   // Then
   expect(paths).toEqual(['/s/mnemosyne/monitor/review-marks.json', '/s/mnemosyne/monitor/review-marks.json'])
+})
+
+test('done_at is parsed, built after marks and left out when absent', async () => {
+  // Given
+  const good = { id: 'b724e008-1', decision: 'accept' as const, hash: HASH, marked_at: '2026-01-02T03:04:05Z' }
+  const done = '2026-01-02T03:10:00Z'
+
+  // When
+  const withDone = buildMarks([good], done)
+  const without = buildMarks([good])
+
+  // Then
+  expect(Object.keys(JSON.parse(withDone))).toEqual(['version', 'marks', 'done_at'])
+  expect(Object.keys(JSON.parse(without))).toEqual(['version', 'marks'])
+  expect(parseMarksFile(withDone)).toEqual({ marks: [good], doneAt: done })
+  expect(parseMarksFile(without)).toEqual({ marks: [good], doneAt: null })
+  expect(parseMarks(withDone)).toEqual([good])
+})
+
+test('a malformed done_at makes the marks file unreadable', async () => {
+  // Given
+  const wrap = (doneAt: unknown) => JSON.stringify({ version: 1, marks: [], done_at: doneAt })
+
+  // When
+  const results = [wrap('today'), wrap(5), wrap(null)].map(text => parseMarksFile(text))
+
+  // Then
+  expect(results).toEqual([null, null, null])
+})
+
+test('a mark change keeps an existing done_at when it is passed on', async () => {
+  // Given
+  const first = { id: 'a-1', decision: 'accept' as const, hash: HASH, marked_at: '2026-01-02T03:04:05Z' }
+  const second = { id: 'a-2', decision: 'reject' as const, hash: HASH, marked_at: '2026-01-02T03:05:05Z' }
+  const current = parseMarksFile(buildMarks([first], '2026-01-02T03:10:00Z'))!
+
+  // When
+  const text = buildMarks(withMark(current.marks, 'a-2', second), current.doneAt)
+
+  // Then
+  expect(parseMarksFile(text)).toEqual({ marks: [first, second], doneAt: '2026-01-02T03:10:00Z' })
+})
+
+test('the report path sits next to health.json and the control follows the stat', async () => {
+  // Given
+  const path = reportPath('/home/me/.local/state/mnemosyne/monitor/')
+
+  // When
+  const found = reportControl(path)
+  const missing = reportControl('')
+
+  // Then
+  expect(path).toBe('/home/me/.local/state/mnemosyne/monitor/report.html')
+  expect(found).toEqual({ kind: 'copy', label: 'Copy report path', path })
+  expect(missing).toEqual({ kind: 'missing', text: 'report.html missing: kb/mnemosyne report writes it' })
 })

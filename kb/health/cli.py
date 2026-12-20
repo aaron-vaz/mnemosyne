@@ -18,6 +18,8 @@ except ImportError:  # pragma: no cover
 
 OPEN_TIMEOUT_S = 10
 QUEUE_NAME = "review-queue.json"
+MARKS_NAME = "review-marks.json"
+EMPTY_MARKS = '{"version":1,"marks":[]}'
 QUEUE_MAX_BYTES = 512 * 1024
 
 
@@ -154,7 +156,24 @@ def _write_report(snapshot, environ, insights=None):
         path = None
     if path is None:
         return None, "mnemosyne: could not write report.html"
+    _create_marks_file(os.path.dirname(path))
     return path, None
+
+
+def _create_marks_file(directory):
+    """Create an empty review-marks.json next to report.html so the page always has a file to pick.
+
+    Never overwrites and never follows a symlink (O_EXCL | O_NOFOLLOW); best effort, any OSError is ignored.
+    """
+    try:
+        fd = os.open(os.path.join(directory, MARKS_NAME), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        return
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(EMPTY_MARKS)
+    except OSError:
+        pass
 
 
 def _report(args, environ):

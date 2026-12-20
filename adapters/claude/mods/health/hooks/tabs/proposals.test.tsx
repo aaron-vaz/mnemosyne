@@ -355,8 +355,8 @@ test('the state badge follows the mark and the watcher', async ($, on) => {
 test('a marked row shows its badge, the state line and Undo mark instead of Approve', async ($, on) => {
   // Given
   const marks: Mark[] = [{ id: 'b724e008-1', decision: 'accept', hash: HASH, marked_at: STAMP }]
-  const waiting = options(queueOf(MIXED, { marks_watcher: false }), { marks })
-  const watching = options(queueOf(MIXED, { marks_watcher: true }), { marks: [{ ...marks[0]!, decision: 'reject' }] })
+  const waiting = options(queueOf(MIXED, { marks_watcher: false }), { marks, doneAt: STAMP })
+  const watching = options(queueOf(MIXED, { marks_watcher: true }), { marks: [{ ...marks[0]!, decision: 'reject' }], doneAt: STAMP })
   const show = board($ as never, on as never)
 
   // When
@@ -428,5 +428,48 @@ test('a missing queue says not available yet and the coverage line shows under t
   // Then
   expect(first.text).toContain('Proposals: not available yet')
   expect(second.text).toContain('Upkeep starts when the events log covers 30 days (about 2027-01-18). It covers 12 now.')
+  await second.mounted.unmount()
+})
+
+test('a mark with no done_at waits for Done in the badge and the state line', async ($, on) => {
+  // Given
+  const marks: Mark[] = [{ id: 'b724e008-1', decision: 'accept', hash: HASH, marked_at: STAMP }]
+  const approved = options(queueOf(MIXED, { marks_watcher: true }), { marks })
+  const rejected = options(queueOf(MIXED, { marks_watcher: false }), { marks: [{ ...marks[0]!, decision: 'reject' }] })
+  const show = board($ as never, on as never)
+
+  // When
+  const first = await show(approved.opts)
+  await first.mounted.unmount()
+  const second = await show(rejected.opts)
+
+  // Then
+  expect(first.text).toContain('● approved · waiting for Done')
+  expect(first.text).toContain('approved: waiting for Done')
+  expect(second.text).toContain('● rejected · waiting for Done')
+  expect(second.text).toContain('rejected: waiting for Done')
+  await second.mounted.unmount()
+})
+
+test('Done reviewing shows only with a mark and presses onDone', async ($, on) => {
+  // Given
+  const marks: Mark[] = [{ id: 'b724e008-1', decision: 'accept', hash: HASH, marked_at: STAMP }]
+  let presses = 0
+  const none = options(queueOf(MIXED), { onDone: () => void presses++ })
+  const some = options(queueOf(MIXED), { marks, onDone: () => void presses++ })
+  const show = board($ as never, on as never)
+
+  // When
+  const first = await show(none.opts)
+  const withoutMarks = Object.keys(handlers(first.tree))
+  await first.mounted.unmount()
+  const second = await show(some.opts)
+  handlers(second.tree)['done']?.()
+
+  // Then
+  expect(withoutMarks).not.toContain('done')
+  expect(Object.keys(handlers(first.tree))).not.toContain('done')
+  expect(Object.keys(handlers(second.tree))).toContain('done')
+  expect(presses).toBe(1)
   await second.mounted.unmount()
 })

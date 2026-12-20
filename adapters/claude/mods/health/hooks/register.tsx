@@ -13,14 +13,15 @@ import {
   isId,
   marksPath,
   monitorDir,
+  reportPath,
   parseInsights,
-  parseMarks,
+  parseMarksFile,
   parseQueue,
   parseSnapshot,
   stampOf,
   withMark,
 } from './data'
-import type { Card, Decision, FileStamp, Insights, Mark, Queue, QueueItem, Snapshot } from './data'
+import type { Card, Decision, FileStamp, Insights, Mark, MarksFile, Queue, QueueItem, Snapshot } from './data'
 import { aboveRow, copyCommand, investigateText, pane } from './view'
 import type { QueueFilter, Tab } from './view'
 
@@ -35,9 +36,11 @@ const queueRef = { plugin: 'mnemosyne-health', key: 'queue' } as const
 const queueSelRef = { plugin: 'mnemosyne-health', key: 'queueSel' } as const
 const queueFilterRef = { plugin: 'mnemosyne-health', key: 'queueFilter' } as const
 const marksRef = { plugin: 'mnemosyne-health', key: 'marks' } as const
+const doneAtRef = { plugin: 'mnemosyne-health', key: 'doneAt' } as const
+const reportPathRef = { plugin: 'mnemosyne-health', key: 'reportPath' } as const
 const markErrorRef = { plugin: 'mnemosyne-health', key: 'markError' } as const
 
-type Stamps = { health: FileStamp | null; insights: FileStamp | null; queue: FileStamp | null; marks: FileStamp | null }
+type Stamps = { health: FileStamp | null; insights: FileStamp | null; queue: FileStamp | null; marks: FileStamp | null; report: string | null }
 type Loaded<T> = { stamp: FileStamp | null; value: T | null; isStale: boolean }
 
 // A file that is missing, too large, unreadable or invalid is treated as absent.
@@ -81,7 +84,7 @@ async function refresh($: any, stamps: Stamps, isForced: boolean): Promise<void>
     const health = await load($, `${dir}/health.json`, HEALTH_MAX_BYTES, parseSnapshot, stamps.health, isForced)
     const insights = await load($, `${dir}/insights.json`, INSIGHTS_MAX_BYTES, parseInsights, stamps.insights, isForced)
     const queue = await load($, `${dir}/review-queue.json`, QUEUE_MAX_BYTES, parseQueue, stamps.queue, isForced)
-    const marks = await load($, marksPath(dir), MARKS_MAX_BYTES, parseMarks, stamps.marks, isForced)
+    const marks = await load($, marksPath(dir), MARKS_MAX_BYTES, parseMarksFile, stamps.marks, isForced)
     stamps.health = health.stamp
     stamps.insights = insights.stamp
     stamps.queue = queue.stamp
@@ -89,7 +92,19 @@ async function refresh($: any, stamps: Stamps, isForced: boolean): Promise<void>
     if (health.isStale) await $.state.set(snapshotRef, health.value)
     if (insights.isStale) await $.state.set(insightsRef, insights.value)
     if (queue.isStale) await $.state.set(queueRef, queue.value)
-    if (marks.isStale) await $.state.set(marksRef, marks.value)
+    if (marks.isStale) {
+      await $.state.set(marksRef, marks.value?.marks ?? null)
+      await $.state.set(doneAtRef, marks.value?.doneAt ?? '')
+    }
+    // report.html is only offered when a stat of it succeeds.
+    const report = await $.fs.stat(reportPath(dir)).then(
+      (stat: any) => (stat.kind === 'file' ? reportPath(dir) : ''),
+      () => '',
+    )
+    if (report !== stamps.report) {
+      stamps.report = report
+      await $.state.set(reportPathRef, report)
+    }
   } catch {
     // a refresh never breaks the session
   }
@@ -105,35 +120,39 @@ function investigate($: any, cards: readonly Card[]): void {
 const UNREADABLE = 'marks file unreadable: run kb-learn review apply-marks'
 
 // The marks file is the only path the mod writes. A version miss re-reads and retries once.
-async function writeMark($: any, stamps: Stamps, item: QueueItem, decision: Decision | null): Promise<string> {
+// edit gets the validated current file (empty when absent) and returns the file to write,
+// a message to show, or null to write nothing.
+async function editMarks(
+  $: any,
+  stamps: Stamps,
+  edit: (current: MarksFile, hasFile: boolean) => MarksFile | string | null,
+): Promise<string> {
   const dir = await directory($)
-  if (!dir || !isId(item.id)) return 'Could not find the monitor folder.'
-  if (decision !== null && !canMark(item)) return 'This item cannot be marked here.'
-  const now = stampOf(await $.clock.now())
-  const mark: Mark | null = decision === null ? null : { id: item.id, decision, hash: item.hash, marked_at: now }
+  if (!dir) return 'Could not find the monitor folder.'
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const stat = await $.fs.stat(marksPath(dir)).catch(() => null)
       if (stat && (stat.kind !== 'file' || typeof stat.version !== 'number')) return 'Could not save the mark: the marks file is not writable.'
-      let current: Mark[] = []
+      let current: MarksFile = { marks: [], doneAt: null }
       if (stat) {
         if (stat.size > MARKS_MAX_BYTES) return UNREADABLE
         const text: string = await $.fs.read(marksPath(dir), { length: MARKS_MAX_BYTES + 1 })
         if (new TextEncoder().encode(text).length > MARKS_MAX_BYTES) return UNREADABLE
-        const parsed = parseMarks(text)
+        const parsed = parseMarksFile(text)
         if (parsed === null) return UNREADABLE
         current = parsed
       }
-      if (mark !== null && current.length >= MAX_MARKS && !current.some(other => other.id === item.id)) {
-        return `Could not save the mark: ${MAX_MARKS} marks already. Run kb-learn review apply-marks.`
-      }
-      if (mark === null && !stat) return ''
-      const body = buildMarks(withMark(current, item.id, mark))
+      const next = edit(current, stat !== null)
+      if (next === null) return ''
+      if (typeof next === 'string') return next
+      const body = buildMarks(next.marks, next.doneAt)
       const result = await $.fs.write(marksPath(dir), body, { ifVersion: stat ? stat.version : 0 })
       if (!result.isSet) continue
       stamps.marks = null
-      await $.state.set(marksRef, parseMarks(body) ?? [])
+      const written = parseMarksFile(body)
+      await $.state.set(marksRef, written?.marks ?? [])
+      await $.state.set(doneAtRef, written?.doneAt ?? '')
 
       return ''
     } catch {
@@ -144,9 +163,33 @@ async function writeMark($: any, stamps: Stamps, item: QueueItem, decision: Deci
   return 'Could not save the mark: the marks file changed twice. Try again.'
 }
 
+// A mark or an Undo keeps an existing done_at.
+async function writeMark($: any, stamps: Stamps, item: QueueItem, decision: Decision | null): Promise<string> {
+  if (!isId(item.id)) return 'Could not find the monitor folder.'
+  if (decision !== null && !canMark(item)) return 'This item cannot be marked here.'
+  const now = stampOf(await $.clock.now())
+  const mark: Mark | null = decision === null ? null : { id: item.id, decision, hash: item.hash, marked_at: now }
+
+  return editMarks($, stamps, (current, hasFile) => {
+    if (mark !== null && current.marks.length >= MAX_MARKS && !current.marks.some(other => other.id === item.id)) {
+      return `Could not save the mark: ${MAX_MARKS} marks already. Run kb-learn review apply-marks.`
+    }
+    if (mark === null && !hasFile) return null
+
+    return { marks: withMark(current.marks, item.id, mark), doneAt: current.doneAt }
+  })
+}
+
+// Done reviewing: stamps done_at on the marks as they are now. Nothing is written without a mark.
+async function writeDone($: any, stamps: Stamps): Promise<string> {
+  const now = stampOf(await $.clock.now())
+
+  return editMarks($, stamps, current => (current.marks.length === 0 ? null : { marks: current.marks, doneAt: now }))
+}
+
 export const register: Register = on => {
   let isTicking = false
-  const stamps: Stamps = { health: null, insights: null, queue: null, marks: null }
+  const stamps: Stamps = { health: null, insights: null, queue: null, marks: null, report: null }
 
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'mnemosyne', description: 'Open the mnemosyne health pane' }).catch(() => undefined)
@@ -194,6 +237,8 @@ export const register: Register = on => {
     const showNever = (await $.state.get(showNeverRef)).value ?? false
     const queue = ((await $.state.get(queueRef)).value ?? null) as Queue | null
     const marks = ((await $.state.get(marksRef)).value ?? []) as Mark[]
+    const doneAt: string = (await $.state.get(doneAtRef)).value ?? ''
+    const reportFile: string = (await $.state.get(reportPathRef)).value ?? ''
     const selected: string | null = (await $.state.get(queueSelRef)).value ?? null
     const filter: QueueFilter = (await $.state.get(queueFilterRef)).value ?? 'all'
     const error: string = (await $.state.get(markErrorRef)).value ?? ''
@@ -203,12 +248,19 @@ export const register: Register = on => {
       showNever,
       onToggleNever: () => void update($, showNeverRef, shown => !shown),
       onInvestigate: cards => investigate($, cards),
+      reportPath: reportFile,
+      onCopyReport: press => {
+        if (reportFile === '') return
+        void $.ui.copy({ text: reportFile, surface: press?.surface })
+      },
       proposals: {
         queue,
         marks,
         selected,
         filter,
         error,
+        doneAt,
+        onDone: () => void writeDone($, stamps).then(message => $.state.set(markErrorRef, message)),
         onSelect: id => {
           void $.state.set(markErrorRef, '')
           void update($, queueSelRef, () => id)

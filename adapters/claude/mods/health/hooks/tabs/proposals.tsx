@@ -76,13 +76,20 @@ function isLeak(item: QueueItem): boolean {
 }
 
 // The state badge of a row. A mark outranks the flags, a stale mark outranks both.
-export function stateBadge(item: QueueItem, queue: Queue, marks: readonly Mark[]): { text: string; color: string | undefined } | null {
+export function stateBadge(
+  item: QueueItem,
+  queue: Queue,
+  marks: readonly Mark[],
+  isDone = true,
+): { text: string; color: string | undefined } | null {
   const { mark, isStale } = markState(item, marks)
   if (isStale) return { text: 'stale', color: 'warning' }
   if (mark) {
     const word = mark.decision === 'accept' ? 'approved' : 'rejected'
 
-    return { text: `${word} · ${queue.marks_watcher ? 'applying' : 'next run'}`, color: mark.decision === 'accept' ? 'success' : undefined }
+    const phase = !isDone ? 'waiting for Done' : queue.marks_watcher ? 'applying' : 'next run'
+
+    return { text: `${word} · ${phase}`, color: mark.decision === 'accept' ? 'success' : undefined }
   }
   if (isLeak(item)) return { text: 'leak?', color: 'error' }
   if (!canMark(item)) return { text: 'terminal', color: 'warning' }
@@ -175,8 +182,9 @@ function warningText(item: QueueItem, isStale: boolean): string {
   return ''
 }
 
-function markedText(mark: Mark, isWatcher: boolean): string {
+function markedText(mark: Mark, isWatcher: boolean, isDone: boolean): string {
   const word = mark.decision === 'accept' ? 'approved' : 'rejected'
+  if (!isDone) return `${word}: waiting for Done`
 
   return isWatcher ? `${word}: applying…` : `${word}, applies at the next run`
 }
@@ -264,7 +272,7 @@ function detail(ui: Ui, item: QueueItem, queue: Queue, opts: ProposalsOptions) {
       )}
       {item.note !== '' && line(ui, item.note, { dimColor: true })}
       {warning !== '' && line(ui, warning, { color: 'warning' })}
-      {mark && line(ui, markedText(mark, queue.marks_watcher), { weight: 'bold' })}
+      {mark && line(ui, markedText(mark, queue.marks_watcher, (opts.doneAt ?? '') !== ''), { weight: 'bold' })}
       {actions(ui, item, queue, mark, opts)}
       {opts.error !== '' && line(ui, opts.error, { color: 'error' })}
     </Box>
@@ -273,7 +281,7 @@ function detail(ui: Ui, item: QueueItem, queue: Queue, opts: ProposalsOptions) {
 
 function rowButton(ui: Ui, item: QueueItem, queue: Queue, opts: ProposalsOptions, isSelected: boolean) {
   const { Box, Text, Button } = ui
-  const state = stateBadge(item, queue, opts.marks)
+  const state = stateBadge(item, queue, opts.marks, (opts.doneAt ?? '') !== '')
   const sub = isSelected ? `${item.id} · ${subLine(item)}` : subLine(item)
 
   return (
@@ -357,7 +365,7 @@ function segmented(ui: Ui, queue: Queue, opts: ProposalsOptions) {
 }
 
 export function proposalsTab(ui: Ui, opts: ProposalsOptions | undefined) {
-  const { Box } = ui
+  const { Box, Button } = ui
   const queue = opts?.queue ?? null
   if (!opts || !queue) {
     return (
@@ -379,6 +387,14 @@ export function proposalsTab(ui: Ui, opts: ProposalsOptions | undefined) {
       {heading(
         ui,
         `${queue.waiting} waiting · ${fromSessions} from sessions · ${upkeep} upkeep · ${queue.filtered} dropped by the judge${unreadable}`,
+      )}
+      {opts.onDone && opts.marks.length > 0 && (
+        <Box gap="sm" alignItems="center">
+          <Button key="done" label="Done reviewing" variant="primary" onPress={() => opts.onDone?.()}>
+            Done reviewing
+          </Button>
+          {line(ui, 'Marks apply after Done.', { dimColor: true })}
+        </Box>
       )}
       {queue.truncated && line(ui, 'The list was cut to fit its size cap.', { dimColor: true })}
       {segmented(ui, queue, opts)}

@@ -1,9 +1,14 @@
 """kb/mnemosyne: the self-contained HTML report. Python 3.9 stdlib only.
 
-No script, no button, no form, no external URL, no event handler. The refresh meta has no url, so an open tab only re-reads the same file. Every value is escaped; a level becomes a CSS class only from a fixed list.
+One inline script (kb/health/report_marks.js, inlined verbatim), pinned by a sha256 in the CSP meta (default-src 'none', no network, no eval, no inline handler). It only tags proposals in review-marks.json; kb-learn applies the marks.
+The script reads only the one application/json block (ids and hashes checked by regex here and again in the script). No external URL, no form, no event handler attribute; the only href is the favicon data: URI. The refresh meta has no url, so an open tab only re-reads the same file; it is left out when the page has a markable proposal (a reload would drop the picked file). Every value is escaped; a level becomes a CSS class only from a fixed list.
+Without the script the page is the same readable HTML: the mark controls stay hidden and the kb-learn commands are shown as text.
 The one URL-like text is the SVG namespace inside the icon (the inline copy and its data URI), read from docs/assets/mnemosyne.svg and checked before use.
 The escape is hand-rolled so a script run from kb/health cannot pick up the stdlib html module by accident.
 """
+import base64
+import hashlib
+import json
 import os
 import re
 from urllib.parse import quote
@@ -18,6 +23,10 @@ PROTOCOL = re.compile(r"http", re.IGNORECASE)
 REFRESH_SECONDS = 300
 ICON_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))), "docs", "assets", "mnemosyne.svg")
 SVG_NAMESPACE = "http://www.w3.org/2000/svg"
+SCRIPT_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "report_marks.js")
+SCRIPT_MAX_BYTES = 32768
+HASH_RE = re.compile(r"[0-9a-f]{64}")
+NO_MARK_FLAGS = ("leak", "judge_leak", "needs_terminal")
 ICON_MAX_BYTES = 8192
 REACH_WINDOWS = (("30 d", 30, "never_surfaced_30d"), ("90 d", 90, "never_surfaced_90d"))
 MAX_SEGMENTS = 16
@@ -139,6 +148,10 @@ tr:nth-child(even) td, tr:nth-child(even) th { background: var(--soft); }
 .diff { font: 0.85em/1.35 ui-monospace, monospace; white-space: pre-wrap; margin: 0.3rem 0; padding: 0.3rem 0.5rem; border: 1px solid var(--line); border-radius: 6px; }
 .diff .add { color: var(--ok); } .diff .del { color: var(--bad); } .diff .hdr { font-weight: bold; }
 code { font: 0.9em ui-monospace, monospace; }
+[hidden] { display: none !important; }
+.marks { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin: 0.4rem 0; }
+.marks button { font: inherit; padding: 0.15rem 0.7rem; border-radius: 6px; border: 1px solid var(--line); background: var(--soft); color: inherit; cursor: pointer; }
+.marks button:disabled { opacity: 0.5; cursor: default; }
 @media (max-width: 34rem) { .grid, .healthy { grid-template-columns: 1fr; } }
 """.strip()
 
@@ -611,7 +624,16 @@ def _diff_line(line, header):
     return '<span class="%s">%s</span>' % (kind, esc(text)) if kind else esc(text)
 
 
-def _proposal(raw):
+def _markable(item):
+    """Same rule as the pane's canMark, plus a well-formed id and hash: private, and no leak, judge_leak or needs_terminal flag."""
+    pid, digest = item.get("id"), item.get("hash")
+    if not isinstance(pid, str) or not isinstance(digest, str) or not ID_RE.fullmatch(pid) or not HASH_RE.fullmatch(digest):
+        return False
+    flags = set(f for f in _list(item.get("flags")) if isinstance(f, str))
+    return item.get("store") == "private" and not flags.intersection(NO_MARK_FLAGS)
+
+
+def _proposal(raw, markable=False):
     item = _dict(raw)
     kind = item.get("kind") if item.get("kind") in KINDS else "unknown"
     pid = _text(item.get("id"), 40)
@@ -645,15 +667,28 @@ def _proposal(raw):
         parts.append("<ul>%s</ul>" % "".join("<li>turn %s: %s</li>" % (esc(_fmt(q.get("turn"))), esc(_text(q.get("quote"), 200))) for q in quotes))
     if ID_RE.match(pid):
         parts.append("<p>Accept: <code>kb-learn review accept -- %s</code><br>Reject: <code>kb-learn review reject -- %s</code></p>" % (esc(pid), esc(pid)))
+    if markable:
+        parts.append('<p class="marks" data-mark-row="%s" hidden>%s<span class="muted" data-mark-state="%s"></span></p>' % (
+            esc(pid), "".join('<button type="button" data-mark-action="%s" data-mark-id="%s" disabled>%s</button>' % (action, esc(pid), label)
+                              for action, label in (("accept", "Approve"), ("reject", "Reject"), ("undo", "Undo"))), esc(pid)))
     parts.append("</div>")
     return "".join(parts)
+
+
+def _marks_bar():
+    return ('<div class="card marks" id="marks-bar" hidden>'
+            '<button type="button" id="marks-pick" disabled>Pick review-marks.json</button>'
+            '<button type="button" id="marks-done" disabled>Done reviewing</button>'
+            '<span class="muted" id="marks-msg"></span>'
+            '<p class="muted">Approve and Reject only tag a proposal in <code>review-marks.json</code>, which lives next to this report.html (<code>kb/mnemosyne report</code> creates it when it is missing; pick it here). '
+            'kb-learn applies the marks after you press Done reviewing.</p></div>')
 
 
 def _proposals_section(queue):
     """The Proposals section. An untrusted or missing queue gives 'not available yet'; bad items are skipped."""
     head = '<section id="proposals"><h2>Proposals</h2>%s</section>'
     if not isinstance(queue, dict) or type(queue.get("version")) is not int or queue["version"] != 1 or not isinstance(queue.get("items"), list):
-        return head % '<p class="muted">Proposals: not available yet</p>'
+        return head % '<p class="muted">Proposals: not available yet</p>', []
     items = [i for i in queue["items"][:MAX_ITEMS] if isinstance(i, dict)]
     upkeep = sum(1 for i in items if i.get("source") == "monitor")
     sessions = sum(1 for i in items if i.get("source") == "session")
@@ -666,11 +701,19 @@ def _proposals_section(queue):
     if days is not None and days < 30:
         lines.append('<p class="muted">Upkeep starts when the events log covers 30 days (about %s)</p>' % esc(ready or "unknown"))
     groups = ""
+    seen = set()
+    markable = {}
+    for index, item in enumerate(items):
+        if _markable(item) and item["id"] not in seen:
+            seen.add(item["id"])
+            markable[index] = True
     for heading, source in (("From sessions", "session"), ("Upkeep", "monitor"), ("Other", None)):
-        chosen = [i for i in items if i.get("source") == source] if source else [i for i in items if i.get("source") not in ("session", "monitor")]
+        chosen = [(n, i) for n, i in enumerate(items) if i.get("source") == source] if source else [(n, i) for n, i in enumerate(items) if i.get("source") not in ("session", "monitor")]
         if chosen:
-            groups += "<h3>%s</h3>%s" % (heading, "".join(_proposal(i) for i in chosen))
-    return head % ('<div class="card">%s</div>' % "".join(lines) + (groups or '<p class="muted">none</p>'))
+            groups += "<h3>%s</h3>%s" % (heading, "".join(_proposal(i, n in markable) for n, i in chosen))
+    rows = [{"id": items[n]["id"], "hash": items[n]["hash"], "eligible": True} for n in sorted(markable)]
+    bar = _marks_bar() if rows else ""
+    return head % ('<div class="card">%s</div>' % "".join(lines) + bar + (groups or '<p class="muted">none</p>')), rows
 
 
 def _strip(cards):
@@ -681,16 +724,42 @@ def _strip(cards):
     return '<div class="strip">%s</div>' % "".join(segments) if segments else ""
 
 
+def page_script():
+    """The exact text of the one inline script. Raises when the file is missing, too big or could close its own tag."""
+    with open(SCRIPT_PATH, "r", encoding="utf-8") as handle:
+        text = handle.read(SCRIPT_MAX_BYTES + 1)
+    if len(text) > SCRIPT_MAX_BYTES or re.search(r"</script|<!--", text, re.IGNORECASE):
+        raise ValueError("report_marks.js is not safe to inline")
+    return text
+
+
+def csp_for(script):
+    digest = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode("ascii")
+    return ("default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'sha256-%s'; base-uri 'none'; form-action 'none'" % digest)
+
+
+def data_block(rows):
+    """The one JSON block the script reads. json.dumps with ensure_ascii, then every character that could end or change the block is a \\u escape."""
+    clean = [r for r in rows if ID_RE.fullmatch(r["id"]) and HASH_RE.fullmatch(r["hash"])]
+    text = json.dumps(clean, separators=(",", ":"), ensure_ascii=True)
+    for char in "<>&\u2028\u2029":
+        text = text.replace(char, "\\u%04x" % ord(char))
+    return '<script type="application/json" id="marks-data">%s</script>' % text
+
+
 def render(snapshot, insights=None, queue=None):
     """Render the snapshot as one HTML5 document. Missing keys, wrong types and extra keys never raise."""
     snap = _dict(snapshot)
     extra = insights if isinstance(insights, dict) and insights.get("version") == 1 else None
     reason_text = _dict(snap.get("reason_text"))
+    proposals, rows = _proposals_section(queue)
+    script = page_script()
     return ('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
-            '<meta http-equiv="refresh" content="%d">%s'
+            '<meta http-equiv="Content-Security-Policy" content="%s">'
+            '%s%s'
             '<title>Mnemosyne health</title><style>%s</style></head><body>'
             '<header>%s<div class="title"><h1>Mnemosyne</h1><span class="muted">Snapshot %s. Terminal view: <code>kb/mnemosyne status</code></span></div>%s</header>'
-            '%s%s%s%s%s%s</body></html>\n') % (
-        REFRESH_SECONDS, icon_link(), STYLE, icon_inline(), esc(snap.get("generated", "unknown")), _badge(snap.get("level")),
+            '%s%s%s%s%s%s%s<script>%s</script></body></html>\n') % (
+        csp_for(script), "" if rows else '<meta http-equiv="refresh" content="%d">' % REFRESH_SECONDS, icon_link(), STYLE, icon_inline(), esc(snap.get("generated", "unknown")), _badge(snap.get("level")),
         _strip(snap.get("cards")), _health_section(snap, reason_text), _usage_section(snap, extra), _kb_section(snap, extra),
-        _reviewer_section(snap, queue), _proposals_section(queue))
+        _reviewer_section(snap, queue), proposals, data_block(rows), script)

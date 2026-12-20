@@ -2,6 +2,7 @@
 // table from $.ui.resolve(e); this module holds no `$` and registers nothing.
 // Everything is Text, Box and Button, plus Svg for the icon where the surface
 // has it: file content is never drawn as Markdown.
+import { reportControl } from './data'
 import type { Card, Insights, Snapshot } from './data'
 import { ICON_SVG } from './icon'
 import { healthTab } from './tabs/health'
@@ -80,6 +81,21 @@ function stamp(snap: Snapshot, nowMs: number): string {
   return `snapshot ${snap.generated} (${age(Math.max(0, (nowMs - then) / 1000))})`
 }
 
+// Copy report path button when report.html exists, else plain text. Drawn only when the caller wires it.
+function reportRow(ui: Ui, opts: PaneOptions) {
+  const { Text, Button } = ui
+  if (opts.reportPath === undefined || !opts.onCopyReport) return null
+  const control = reportControl(opts.reportPath)
+  if (control.kind === 'missing') return <Text dimColor>{control.text}</Text>
+  const onCopy = opts.onCopyReport
+
+  return (
+    <Button key="copy-report" label={control.label} onPress={(press: { surface?: unknown }) => onCopy(press)}>
+      {control.label}
+    </Button>
+  )
+}
+
 function icon(ui: Ui) {
   const { Box, Text, Svg } = ui
   if (Svg) return <Svg key="icon" source={ICON_SVG} alt="Mnemosyne" width={28} height={28} />
@@ -153,6 +169,7 @@ export function pane(
           <Text weight="bold">Mnemosyne</Text>
           {snap && <Text dimColor>{stamp(snap, nowMs)}</Text>}
           <Text dimColor>{`Refresh with ${REFRESH_HINT}`}</Text>
+          {reportRow(ui, opts)}
         </Box>
         {snap && (
           <Text weight="bold" color={LEVEL_COLOR[snap.level]}>

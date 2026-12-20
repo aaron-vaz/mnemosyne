@@ -1,7 +1,12 @@
 """Tests for kb/health/html.py. Only the kb dir goes on sys.path; the real monitor dir is never touched."""
+import base64
+import hashlib
+import json
 import os
 import re
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -16,7 +21,7 @@ from health.tests import test_cli, test_health  # noqa: E402
 EVIL = '<script>alert(1)</script>"onload=alert(1) javascript:x http://x HTTPS://y //z\x00\x07\x1b[2J'
 
 
-ALLOWED_CLASSES = {"badge", "neutral", "ok", "warn", "bad", "unknown", "muted", "card", "edge", "row", "grow", "grid", "tile", "healthy", "dot",
+ALLOWED_CLASSES = {"marks", "badge", "neutral", "ok", "warn", "bad", "unknown", "muted", "card", "edge", "row", "grow", "grid", "tile", "healthy", "dot",
                    "k", "v", "gauge", "chips", "chip", "strip", "seg", "bars", "bar", "axis", "stack", "legend", "tag", "hbar", "timeline",
                    "blk", "diff", "add", "del", "hdr", "proposal", "icon", "title", "t0", "t1", "t2", "t3", "t4", "t5"}
 
@@ -33,6 +38,15 @@ ASSET = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dir
 NAMESPACE = "http://www.w3.org/2000/svg"
 
 
+SCRIPT_RE = re.compile(r"<script(?: type=\"application/json\" id=\"marks-data\")?>.*?</script>", re.DOTALL)
+CSP_RE = re.compile(r'<meta http-equiv="Content-Security-Policy" content="[^"]*">')
+
+
+def without_page_script(text):
+    """The page without its CSP meta, its one inline script and its one JSON block: the shell the old invariants still hold for."""
+    return SCRIPT_RE.sub("", CSP_RE.sub("", text))
+
+
 def without_icon(text):
     """The text with the one allowed URL-like place removed: the favicon link and the inline icon, each exactly once."""
     link, inline = html.icon_link(), html.icon_inline()
@@ -45,16 +59,17 @@ def without_icon(text):
 
 class UrlAsserts:
     def assertNoUrl(self, text):
-        text = without_icon(text)
+        text = without_icon(without_page_script(text))
         self.assertNotIn("http://", text.lower())
         self.assertNotIn("https://", text.lower())
         self.assertNotIn("url=", text.lower())
         self.assertNotRegex(text, r"(?i)\b(src|href)\s*=")
 
     def assertRefreshOnce(self, text):
-        text = without_icon(text)
-        self.assertEqual(1, text.count("http-equiv"))
-        self.assertEqual(['<meta http-equiv="refresh" content="300">'], re.findall(r"<meta[^>]*>", text.replace('<meta charset="utf-8">', "")))
+        has_rows = '<script type="application/json" id="marks-data">[]</script>' not in text
+        text = without_icon(without_page_script(text))
+        self.assertEqual(0 if has_rows else 1, text.count("http-equiv"))
+        self.assertEqual([] if has_rows else ['<meta http-equiv="refresh" content="300">'], re.findall(r"<meta[^>]*>", text.replace('<meta charset="utf-8">', "")))
         self.assertEqual(300, html.REFRESH_SECONDS)
 
 
@@ -62,11 +77,11 @@ class RenderTests(UrlAsserts, unittest.TestCase):
     def assertSafe(self, text):
         self.assertNoUrl(text)
         self.assertRefreshOnce(text)
-        text = without_icon(text)
+        text = without_icon(without_page_script(text))
         self.assertNotIn("<script", text.lower())
         self.assertNotIn("http", text.replace('http-equiv="refresh"', "").lower())
         self.assertNotRegex(text, r"(?i)\son[a-z]+\s*=")
-        self.assertNotRegex(text, r"(?i)<(link|img|iframe|button|form|input|svg)")
+        self.assertNotRegex(text, r"(?i)<(link|img|iframe|form|input|svg)")
 
     def test_normal_snapshot(self):
         # Given
@@ -135,7 +150,7 @@ class RenderTests(UrlAsserts, unittest.TestCase):
 
     def test_self_contained(self):
         # When
-        text = without_icon(html.render(test_cli.snapshot("ok")))
+        text = without_icon(without_page_script(html.render(test_cli.snapshot("ok"))))
         # Then
         self.assertEqual(1, text.count("<style>"))
         self.assertNotIn("@import", text)
@@ -170,7 +185,7 @@ def full_insights():
 class SectionTests(UrlAsserts, unittest.TestCase):
     def assertSafe(self, text):
         self.assertNoUrl(text)
-        text = without_icon(text)
+        text = without_icon(without_page_script(text))
         self.assertNotIn("<script", text.lower())
         self.assertNotIn("http", text.replace('http-equiv="refresh"', "").lower())
 
@@ -264,8 +279,11 @@ class SectionTests(UrlAsserts, unittest.TestCase):
         self.assertSafe(html.render(snap, full_insights()))
 
 
+HASH = "ab" * 32
+
+
 def queue_item(**over):
-    item = {"id": "m1a2b3c4-1", "source": "monitor", "kind": "shorten", "store": "private", "targets": [{"slug": "a-rule", "private": True}],
+    item = {"id": "m1a2b3c4-1", "hash": HASH, "source": "monitor", "kind": "shorten", "store": "private", "targets": [{"slug": "a-rule", "private": True}],
             "title": "a-rule", "reason": "long-description", "reason_text": "The description is long.", "numbers": {"description_chars": 400},
             "verdict": None, "flags": [], "note": "", "change": {"fields": [], "diff": [], "diff_truncated": False}, "evidence": []}
     item.update(over)
@@ -306,7 +324,7 @@ class ProposalTests(UrlAsserts, unittest.TestCase):
         self.assertIn('<span class="add">+salvage line</span>', text)
         self.assertIn("rename rules/old.md -&gt; archive/rules/old.md", text)
         self.assertIn("description_chars", text)
-        for tag in ("<button", "<form", "<input", "<a ", "<script"):
+        for tag in ("<form", "<input", "<a "):
             self.assertNotIn(tag, text.lower())
         self.assertSafe(text)
 
@@ -338,7 +356,7 @@ class ProposalTests(UrlAsserts, unittest.TestCase):
         # When
         text = html.render(test_cli.snapshot("ok"), None, queue)
         # Then
-        self.assertNotIn("kb-learn review", text)
+        self.assertNotIn("kb-learn review", without_page_script(text))
         self.assertSafe(text)
 
     def test_missing_or_bad_queue_is_not_available(self):
@@ -666,9 +684,281 @@ class ReportEndToEnd(UrlAsserts, test_cli.CliBase):
             text = handle.read()
         self.assertIn("Mnemosyne", text)
         self.assertIn(health.TITLES["hooks"], text)
-        self.assertNotIn("<script", text.lower())
+        self.assertEqual(1, text.lower().count("<script>"))
         self.assertNoUrl(text)
         self.assertRefreshOnce(text)
+
+
+HOSTILE_TEXT = "</script><img src=x onerror=alert(1)><!-- \u2028 \u2029 & ]]>"
+
+
+def script_text(text):
+    found = re.findall(r"<script>(.*?)</script>", text, re.DOTALL)
+    assert len(found) == 1, "expected exactly one executable script"
+    return found[0]
+
+
+def json_block(text):
+    found = re.findall(r'<script type="application/json" id="marks-data">(.*?)</script>', text, re.DOTALL)
+    assert len(found) == 1, "expected exactly one JSON block"
+    return found[0]
+
+
+def marks_queue():
+    eligible = queue_item(id="m1a2b3c4-1", title=HOSTILE_TEXT, reason_text=HOSTILE_TEXT, note=HOSTILE_TEXT,
+                          evidence=[{"turn": 1, "quote": HOSTILE_TEXT}])
+    public = queue_item(id="m1a2b3c4-2", store="public")
+    leak = queue_item(id="m1a2b3c4-3", flags=["leak"])
+    judge = queue_item(id="m1a2b3c4-4", flags=["judge_leak"])
+    terminal = queue_item(id="m1a2b3c4-5", flags=["needs_terminal"])
+    nohash = queue_item(id="m1a2b3c4-6", hash="not-a-hash")
+    badid = queue_item(id=HOSTILE_TEXT)
+    return {"version": 1, "items": [eligible, public, leak, judge, terminal, nohash, badid]}
+
+
+class MarksPageTests(UrlAsserts, unittest.TestCase):
+    def render(self):
+        return html.render(test_cli.snapshot("ok"), None, marks_queue())
+
+    def test_csp_pins_the_one_inline_script(self):
+        # When
+        text = self.render()
+        # Then
+        script = script_text(text)
+        digest = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode("ascii")
+        expected = ("default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'sha256-%s'; base-uri 'none'; form-action 'none'" % digest)
+        self.assertEqual(['<meta http-equiv="Content-Security-Policy" content="%s">' % expected], re.findall(r'<meta http-equiv="Content-Security-Policy"[^>]*>', text))
+        self.assertLess(text.index("Content-Security-Policy"), text.index("<style>"))
+        self.assertLess(text.index("Content-Security-Policy"), text.index("<script"))
+        self.assertNotIn("unsafe-eval", text)
+        self.assertEqual(1, len(re.findall(r"<script(?![^>]*application/json)", text)))
+        self.assertEqual(2, text.count("<script"))
+        self.assertEqual(1, text.count('type="application/json"'))
+
+    def test_the_script_has_no_dangerous_api(self):
+        # When
+        script = script_text(self.render())
+        # Then
+        for word in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "fetch(", "XMLHttpRequest",
+                     "WebSocket", "sendBeacon", "indexedDB", "localStorage", "sessionStorage", "import(", "importScripts", "http", "setTimeout(\"", " onclick"):
+            self.assertNotIn(word, script)
+        self.assertNotIn("</script", script.lower())
+        self.assertNotIn("<!--", script)
+
+    def test_hostile_text_stays_escaped_and_cannot_close_a_block(self):
+        # When
+        text = self.render()
+        # Then
+        block = json_block(text)
+        self.assertNotIn("<", block)
+        self.assertNotIn(">", block)
+        self.assertNotIn("&", block)
+        self.assertNotIn("\u2028", text)
+        self.assertNotIn("\u2029", text)
+        self.assertEqual([{"id": "m1a2b3c4-1", "hash": HASH, "eligible": True}], json.loads(block))
+        shell = without_page_script(text)
+        self.assertNotIn("</script><img", shell)
+        self.assertNotIn("<img", shell.lower())
+        self.assertNotIn("<!--", shell)
+        self.assertEqual(shell.count("onerror="), shell.count("&lt;img src=x onerror=alert(1)&gt;"))
+        self.assertIn("&lt;/script&gt;&lt;img", shell)
+
+    def test_buttons_only_for_eligible_private_items(self):
+        # When
+        text = self.render()
+        # Then
+        shell = without_page_script(text)
+        self.assertEqual(["accept", "reject", "undo"], re.findall(r'data-mark-action="(\w+)"', shell))
+        self.assertEqual({"m1a2b3c4-1"}, set(re.findall(r'data-mark-id="([^"]*)"', shell)))
+        self.assertEqual(['m1a2b3c4-1'], re.findall(r'data-mark-row="([^"]*)"', shell))
+        self.assertEqual(1, text.count("Done reviewing</button>"))
+        for pid in ("m1a2b3c4-2", "m1a2b3c4-3", "m1a2b3c4-4", "m1a2b3c4-5", "m1a2b3c4-6"):
+            self.assertIn("kb-learn review accept -- %s" % pid, text)
+            self.assertIn("kb-learn review reject -- %s" % pid, text)
+
+    def test_no_eligible_item_means_no_controls(self):
+        # When
+        text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [queue_item(store="public")]})
+        # Then
+        self.assertNotIn("<button", text)
+        self.assertNotIn("data-mark-row", without_page_script(text))
+        self.assertEqual([], json.loads(json_block(text)))
+        self.assertEqual(1, len(re.findall(r"<script(?![^>]*application/json)", text)))
+
+    def test_duplicate_ids_get_one_row(self):
+        # When
+        text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [queue_item(), queue_item(hash="cd" * 32)]})
+        # Then
+        self.assertEqual([{"id": "m1a2b3c4-1", "hash": HASH, "eligible": True}], json.loads(json_block(text)))
+        self.assertEqual(3, without_page_script(text).count("data-mark-action"))
+
+    def test_the_page_reads_without_the_script(self):
+        # When
+        text = self.render()
+        stripped = SCRIPT_RE.sub("", text)
+        # Then
+        self.assertIn("Proposals", stripped)
+        self.assertIn("&lt;/script&gt;", stripped)
+        self.assertIn("kb-learn review accept -- m1a2b3c4-1", stripped)
+        self.assertEqual(0, len(re.findall(r"<script", stripped)))
+        benign = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [queue_item()]})
+        self.assertNoUrl(benign)
+        nodes = re.findall(r'<(?:p|div)[^>]*(?:data-mark-row|id="marks-bar")[^>]*>', stripped)
+        self.assertEqual(2, len(nodes))
+        for node in nodes:
+            self.assertIn(" hidden", node)
+        self.assertNotRegex(without_page_script(benign), r"(?i)\son[a-z]+\s*=")
+
+    def test_the_script_file_is_inlined_verbatim(self):
+        # When
+        script = script_text(self.render())
+        # Then
+        with open(html.SCRIPT_PATH, encoding="utf-8") as handle:
+            self.assertEqual(handle.read(), script)
+
+
+NODE_DRIVER = r"""
+const logic = require(process.argv[2]);
+const cases = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const now = new Date('2026-03-04T05:06:07.891Z');
+const out = [];
+for (const c of cases) {
+  let state = logic.emptyState(), result;
+  if (c.text !== undefined) {
+    result = logic.parseMarks(c.text);
+  } else {
+    state = logic.parseMarks(c.start).state;
+    if (c.op === 'mark') result = logic.withMark(state, c.id, c.decision, c.hash, now);
+    if (c.op === 'undo') result = logic.withoutMark(state, c.id);
+    if (c.op === 'done') result = logic.withDone(state, now);
+    if (result.ok) result = Object.assign({}, result, logic.serialise(result.state), {state: result.state});
+  }
+  if (c.row) result = {state: logic.rowState(state, c.row)};
+  out.push(result);
+}
+process.stdout.write(JSON.stringify(out));
+"""
+
+H1, H2 = "a" * 64, "b" * 64
+STAMP = "2026-01-02T03:04:05Z"
+
+
+def marks_json(marks, **extra):
+    return json.dumps(dict({"version": 1, "marks": marks}, **extra))
+
+
+def mark(pid="m1-1", decision="accept", digest=H1):
+    return {"id": pid, "decision": decision, "hash": digest, "marked_at": STAMP}
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class MarksLogicTests(unittest.TestCase):
+    def run_cases(self, cases):
+        with tempfile.TemporaryDirectory() as directory:
+            driver = os.path.join(directory, "driver.js")
+            with open(driver, "w") as handle:
+                handle.write(NODE_DRIVER)
+            logic = os.path.join(directory, "logic.js")
+            shutil.copyfile(html.SCRIPT_PATH, logic)
+            done = subprocess.run(["node", driver, logic], input=json.dumps(cases), capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, done.returncode, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_validation(self):
+        # Given
+        many = [mark("m1-%d" % n) for n in range(1, 102)]
+        bad = [
+            ("x" * (64 * 1024 + 1)),
+            "not json", "[]", "null", marks_json([], version=2).replace('"version": 2', '"version": 2'),
+            json.dumps({"version": 2, "marks": []}), json.dumps({"version": "1", "marks": []}), json.dumps({"marks": []}), json.dumps({"version": 1}),
+            json.dumps({"version": 1, "marks": [], "extra": 1}), json.dumps({"version": 1, "marks": [dict(mark(), extra=1)]}),
+            json.dumps({"version": 1, "marks": [{"id": "m1-1", "decision": "accept", "hash": H1}]}),
+            marks_json([mark(), mark()]), marks_json(many), marks_json([mark("bad id")]), marks_json([mark(decision="maybe")]),
+            marks_json([mark(digest="A" * 64)]), marks_json([dict(mark(), marked_at="2026-01-02T03:04:05.123Z")]),
+            marks_json([mark()], done_at="2026-01-02 03:04:05"), marks_json([mark()], done_at=5), marks_json({"a": 1}),
+        ]
+        good = ["", "  \n", marks_json([]), marks_json([mark()], done_at=STAMP), marks_json([mark("m1-%d" % n) for n in range(1, 101)])]
+        # When
+        results = self.run_cases([{"text": t} for t in bad + good])
+        # Then
+        for text, result in zip(bad, results):
+            self.assertFalse(result["ok"], text[:80])
+        for text, result in zip(good, results[len(bad):]):
+            self.assertTrue(result["ok"], text[:80])
+
+    def test_merge_rules(self):
+        # Given
+        start = marks_json([mark("m1-1", "accept", H1), mark("m1-2", "reject", H1)], done_at=STAMP)
+        plain = marks_json([mark("m1-1", "accept", H1)])
+        cases = [
+            {"start": plain, "op": "mark", "id": "m1-1", "decision": "reject", "hash": H2},
+            {"start": start, "op": "mark", "id": "m1-3", "decision": "accept", "hash": H1},
+            {"start": start, "op": "undo", "id": "m1-1"},
+            {"start": plain, "op": "done"},
+            {"start": marks_json([]), "op": "done"},
+            {"start": plain, "op": "mark", "id": "bad id", "decision": "accept", "hash": H1},
+            {"start": marks_json([mark("m1-%d" % n) for n in range(1, 101)]), "op": "mark", "id": "m2-1", "decision": "accept", "hash": H1},
+        ]
+        # When
+        replaced, kept, undone, done, empty_done, bad_id, full = self.run_cases(cases)
+        # Then
+        self.assertEqual([{"id": "m1-1", "decision": "reject", "hash": H2, "marked_at": "2026-03-04T05:06:07Z"}], json.loads(replaced["text"])["marks"])
+        self.assertEqual(["version", "marks"], list(json.loads(replaced["text"])))
+        self.assertEqual(["m1-1", "m1-2", "m1-3"], [m["id"] for m in json.loads(kept["text"])["marks"]])
+        self.assertEqual(STAMP, json.loads(kept["text"])["done_at"])
+        self.assertEqual(["version", "marks", "done_at"], list(json.loads(kept["text"])))
+        self.assertEqual(["m1-2"], [m["id"] for m in json.loads(undone["text"])["marks"]])
+        self.assertEqual(STAMP, json.loads(undone["text"])["done_at"])
+        self.assertEqual("2026-03-04T05:06:07Z", json.loads(done["text"])["done_at"])
+        self.assertEqual(1, len(json.loads(done["text"])["marks"]))
+        self.assertEqual(["id", "decision", "hash", "marked_at"], list(json.loads(done["text"])["marks"][0]))
+        self.assertFalse(empty_done["ok"])
+        self.assertFalse(bad_id["ok"])
+        self.assertFalse(full["ok"])
+
+    def test_row_states(self):
+        # Given
+        row = {"id": "m1-1", "hash": H1}
+        waiting = marks_json([mark("m1-1", "accept", H1)])
+        applying = marks_json([mark("m1-1", "reject", H1)], done_at=STAMP)
+        stale = marks_json([mark("m1-1", "accept", H2)], done_at=STAMP)
+        cases = [{"start": s, "op": "undo", "id": "zz-9", "row": row} for s in (marks_json([]), waiting, applying, stale)]
+        # When
+        results = self.run_cases(cases)
+        # Then
+        self.assertEqual(["", "approved: waiting for Done", "rejected: applying\u2026", ""], [r["state"] for r in results])
+
+    def test_no_refresh_meta_when_a_row_is_markable_and_kept_otherwise(self):
+        # Given
+        markable = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [queue_item()]})
+        unmarkable = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [queue_item(store="public")]})
+        # Then
+        self.assertNotIn('http-equiv="refresh"', markable)
+        self.assertIn('id="marks-pick"', markable)
+        self.assertNotIn("marks-create", markable)
+        self.assertEqual(1, unmarkable.count('<meta http-equiv="refresh" content="300">'))
+
+    def test_unchanged_compares_last_modified_and_size(self):
+        # Given
+        code = ("const l=require(process.argv[1]);const a={lastModified:1,size:2};"
+                "process.stdout.write(JSON.stringify([l.unchanged(a,{lastModified:1,size:2}),l.unchanged(a,{lastModified:2,size:2}),"
+                "l.unchanged(a,{lastModified:1,size:3}),l.unchanged(null,a)]));")
+        # When
+        done = subprocess.run(["node", "-e", code, html.SCRIPT_PATH], capture_output=True, text=True, timeout=60)
+        # Then
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual([True, False, False, False], json.loads(done.stdout))
+
+    def test_row_data_is_revalidated(self):
+        # Given
+        code = ("const l=require(process.argv[1]);process.stdout.write(JSON.stringify(l.parseRows(process.argv[2])));")
+        rows = json.dumps([{"id": "m1-1", "hash": H1, "eligible": True}, {"id": "m1-2", "hash": H1, "eligible": False},
+                           {"id": "x y", "hash": H1, "eligible": True}, {"id": "m1-3", "hash": "zz", "eligible": True}, {"id": "m1-1", "hash": H2, "eligible": True}])
+        # When
+        done = subprocess.run(["node", "-e", code, html.SCRIPT_PATH, rows], capture_output=True, text=True, timeout=60)
+        # Then
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual({"m1-1": {"id": "m1-1", "hash": H1}}, json.loads(done.stdout))
 
 
 if __name__ == "__main__":
