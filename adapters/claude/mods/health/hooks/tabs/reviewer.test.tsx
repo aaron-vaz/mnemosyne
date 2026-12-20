@@ -80,7 +80,7 @@ test('the tiles show the last run with its age, the token gauge and the proposal
   expect(text).toContain('token left')
   expect(text).toContain('21')
   expect(text).toContain('proposals waiting')
-  expect(boxes.some(box => box.props.width === '90%')).toBe(true)
+  expect(boxes.map(box => box.props.width)).toContain('90%')
   await mounted.unmount()
 })
 

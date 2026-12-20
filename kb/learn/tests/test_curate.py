@@ -90,16 +90,20 @@ class ValidateTest(TempCase):
     def test_rejects_a_retag_of_a_public_entry(self):
         # Given
         rec = record("retag", targets=[target(store="public")])
-        # When / Then
-        with self.assertRaises(curate.Invalid):
+        # When
+        with self.assertRaises(curate.Invalid) as caught:
             curate.validate_curation(rec, BATCH)
+        # Then
+        self.assertEqual("a retag is only for a private entry", str(caught.exception))
 
     def test_rejects_a_merge_across_stores(self):
         # Given
         rec = record("merge", targets=[target("alpha-rule", store="private"), target("beta-rule", sha=SHA_B)])
-        # When / Then
-        with self.assertRaises(curate.Invalid):
+        # When
+        with self.assertRaises(curate.Invalid) as caught:
             curate.validate_curation(rec, BATCH)
+        # Then
+        self.assertEqual("a merge across stores", str(caught.exception))
 
     def test_accepts_a_merge_inside_the_private_store(self):
         # Given
@@ -113,9 +117,11 @@ class ValidateTest(TempCase):
     def test_rejects_a_private_prune_that_salvages_into_a_public_entry(self):
         # Given
         rec = record("prune", targets=[target(store="private")])
-        # When / Then
-        with self.assertRaises(curate.Invalid):
+        # When
+        with self.assertRaises(curate.Invalid) as caught:
             curate.validate_curation(rec, BATCH)
+        # Then
+        self.assertEqual("a private entry salvages only into private entries", str(caught.exception))
 
     def test_accepts_a_private_prune_that_salvages_into_a_private_entry(self):
         # Given

@@ -981,8 +981,8 @@ class LimitsTest(Case):
         # Then
         self.assertEqual(("skipped", "coverage"), (result["status"], result["reason"]))
         self.assertEqual([{"reason": "coverage"}], self.events("curate-skipped"))
-        self.assertEqual({"coverage_days": 0, "usage_sessions": 0, "usage_days": 0, "usage_ready": False,
-                          "prune_ready": False}, result["gate"])
+        self.assertEqual({"coverage_days": 0, "usage_sessions": 0, "usage_days": 0,
+                          "prune_sessions": 0, "prune_days": 0, "usage_ready": False, "prune_ready": False}, result["gate"])
 
     def test_a_one_day_log_with_a_long_description_calls_no_model(self):
         # Given

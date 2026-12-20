@@ -612,6 +612,22 @@ class UpkeepCliTest(TempDirCase):
         self.assertIn("similarity_method: none", out)
         runner.assert_not_called()
 
+    def test_curate_dry_run_prints_the_day_gates(self):
+        # Given
+        gate = {"coverage_days": 95, "usage_sessions": 25, "usage_days": 3, "prune_sessions": 22, "prune_days": 7,
+                "usage_ready": False, "prune_ready": False}
+        result = {"status": "skipped", "reason": "gate", "calls": 0, "staged": 0, "ids": [], "by_kind": {},
+                  "gate": gate, "candidates": [], "worst_case_usd": 0.0}
+
+        # When
+        with mock.patch.object(curate, "curate_pass", return_value=result):
+            code, out, _ = self.cli("curate", "--dry-run")
+
+        # Then
+        self.assertEqual(code, 0)
+        self.assertIn("usage_ready: no (sessions 25, need 20; days 3, need 10)", out)
+        self.assertIn("prune_ready: no (sessions 22, need 20; days 7, need 30)", out)
+
     def test_curate_dry_run_json_has_the_gate(self):
         # Given
         # an empty usage log under the fake home
@@ -623,6 +639,7 @@ class UpkeepCliTest(TempDirCase):
         self.assertEqual(code, 0)
         data = json.loads(out)
         self.assertEqual(data["gate"]["coverage_days"], 0)
+        self.assertEqual((data["gate"]["prune_sessions"], data["gate"]["prune_days"]), (0, 0))
         self.assertEqual(data["candidates"], [])
 
     def test_curate_dry_run_works_without_a_state_dir(self):

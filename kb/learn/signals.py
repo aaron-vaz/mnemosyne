@@ -101,6 +101,8 @@ def gate(rows, now):
         "coverage_days": coverage,
         "usage_sessions": len(sessions),
         "usage_days": len(days),
+        "prune_sessions": len(span_sessions),
+        "prune_days": len(span_days),
         "usage_ready": (coverage >= USAGE_MIN_COVERAGE_DAYS and len(sessions) >= MIN_USAGE_SESSIONS
                         and len(days) >= MIN_USAGE_DAYS),
         "prune_ready": (coverage >= NEVER_SURFACED_DAYS and len(span_sessions) >= MIN_USAGE_SESSIONS

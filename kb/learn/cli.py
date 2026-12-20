@@ -711,9 +711,12 @@ def curate_dry_run_lines(result, cfg, limit, cap):
     gate = result["gate"] or {}
     lines = ["coverage: %d days of usage log (usage kinds need %d, prune needs %d)"
              % (gate.get("coverage_days", 0), signals.USAGE_MIN_COVERAGE_DAYS, signals.NEVER_SURFACED_DAYS),
-             "usage_ready: %s (usage sessions %d, need %d)"
-             % ("yes" if gate.get("usage_ready") else "no", gate.get("usage_sessions", 0), signals.MIN_USAGE_SESSIONS),
-             "prune_ready: " + ("yes" if gate.get("prune_ready") else "no")]
+             "usage_ready: %s (sessions %d, need %d; days %d, need %d)"
+             % ("yes" if gate.get("usage_ready") else "no", gate.get("usage_sessions", 0), signals.MIN_USAGE_SESSIONS,
+                gate.get("usage_days", 0), signals.MIN_USAGE_DAYS),
+             "prune_ready: %s (sessions %d, need %d; days %d, need %d)"
+             % ("yes" if gate.get("prune_ready") else "no", gate.get("prune_sessions", 0), signals.MIN_USAGE_SESSIONS,
+                gate.get("prune_days", 0), signals.MIN_PRUNE_DAYS)]
     if result["status"] == "skipped":
         lines.append("would skip: " + one_line(result["reason"]))
     methods = sorted(set(c["signals"]["similarity_method"] for c in result["candidates"]))
