@@ -54,7 +54,8 @@
     "swift-lsp@claude-plugins-official": true,
     "mnemosyne@mnemosyne": true,
     "mnemosyne-agents@mnemosyne": true,
-    "mnemosyne-health@mnemosyne": true
+    "mnemosyne-health@mnemosyne": true,
+    "chrome-devtools-mcp@claude-plugins-official": true
   },
   "extraKnownMarketplaces": {},
   "effortLevel": "high",
