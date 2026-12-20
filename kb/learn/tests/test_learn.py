@@ -564,6 +564,54 @@ class CliTest(TempDirCase):
         self.assertIn("chmod 700", str(ctx.exception))
         self.assertEqual(os.stat(shared).st_mode & 0o777, 0o755)
 
+    def mkdir_lost_race(self, target, make):
+        real_mkdir = os.mkdir
+
+        def racing_mkdir(path, mode=0o777):
+            if path == target:
+                make(path)
+            return real_mkdir(path, mode)
+
+        return mock.patch("cli.os.mkdir", side_effect=racing_mkdir)
+
+    def test_ensure_state_dir_tolerates_losing_the_mkdir_race(self):
+        target = os.path.join(self.tmp, "outer", "inner")
+        real_mkdir = os.mkdir
+
+        def other_process(path):
+            real_mkdir(path, 0o700)
+
+        with self.mkdir_lost_race(target, other_process):
+            cli.ensure_state_dir(target)
+        self.assertTrue(os.path.isdir(target))
+        self.assertEqual(os.stat(target).st_mode & 0o777, 0o700)
+
+    def test_ensure_state_dir_refuses_file_created_by_the_race_winner(self):
+        target = os.path.join(self.tmp, "outer", "inner")
+
+        def other_process(path):
+            with open(path, "w"):
+                pass
+
+        with self.mkdir_lost_race(target, other_process):
+            with self.assertRaises(cli.ConfigError) as ctx:
+                cli.ensure_state_dir(target)
+        self.assertIn("not a directory", str(ctx.exception))
+
+    def test_ensure_state_dir_refuses_open_dir_created_by_the_race_winner(self):
+        target = os.path.join(self.tmp, "outer", "inner")
+        real_mkdir = os.mkdir
+
+        def other_process(path):
+            real_mkdir(path, 0o755)
+            os.chmod(path, 0o755)
+
+        with self.mkdir_lost_race(target, other_process):
+            with self.assertRaises(cli.ConfigError) as ctx:
+                cli.ensure_state_dir(target)
+        self.assertIn("chmod 700", str(ctx.exception))
+        self.assertEqual(os.stat(target).st_mode & 0o777, 0o755)
+
 
 def upkeep_record(batch="m3f9a01b"):
     return {"kind": "gap", "targets": [], "reason": "zero_result_query",

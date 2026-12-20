@@ -238,6 +238,13 @@ def check_state_dir(path):
         current = parent
 
 
+def check_existing_state_dir(path):
+    if not os.path.isdir(path):
+        raise ConfigError("state dir is not a directory: " + path)
+    if os.stat(path).st_mode & 0o077:
+        raise ConfigError("state dir has group or other permissions, run: chmod 700 " + path)
+
+
 def ensure_state_dir(path):
     missing = []
     current = path
@@ -249,13 +256,18 @@ def ensure_state_dir(path):
         current = parent
     try:
         if not missing:
-            if not os.path.isdir(path):
-                raise ConfigError("state dir is not a directory: " + path)
-            if os.stat(path).st_mode & 0o077:
-                raise ConfigError("state dir has group or other permissions, run: chmod 700 " + path)
+            check_existing_state_dir(path)
             return
         for created in reversed(missing):
-            os.mkdir(created, 0o700)
+            try:
+                os.mkdir(created, 0o700)
+            except FileExistsError:
+                # Another kb-learn process created it first: keep its mode, only check it.
+                if created == path:
+                    check_existing_state_dir(path)
+                elif not os.path.isdir(created):
+                    raise ConfigError("state dir is not a directory: " + created)
+                continue
             os.chmod(created, 0o700)
     except OSError as exc:
         raise ConfigError("cannot prepare state dir " + path + ": " + exc.strerror)
