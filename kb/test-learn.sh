@@ -62,6 +62,16 @@ monitor_snapshot () {
   find "$dir" -type f ! -name 'events.log*' ! -name '*.lock' -exec shasum {} + | sort -k2
 }
 
+# monitor_file_state NAME: "absent", or the sha1 of NAME in the real monitor dir (read only).
+monitor_file_state () {
+  local file="${REAL_XDG_STATE_HOME:-$REAL_HOME/.local/state}/mnemosyne/monitor/$1"
+  if [[ ! -f "$file" ]]; then
+    echo "absent"
+    return 0
+  fi
+  shasum "$file" | cut -d' ' -f1
+}
+
 json_get () { "$PY" -I -c 'import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1]))' "$1"; }
 
 write_fixtures () {
@@ -656,6 +666,8 @@ PYEOF
 }
 
 monitor_before=$(monitor_snapshot)
+queue_before=$(monitor_file_state review-queue.json)
+marks_before=$(monitor_file_state review-marks.json)
 run_suite python3
 if [[ -x /usr/bin/python3 && "$(command -v python3)" != /usr/bin/python3 ]]; then
   run_suite /usr/bin/python3
@@ -663,9 +675,11 @@ fi
 
 PY="both"
 monitor_after=$(monitor_snapshot)
+queue_after=$(monitor_file_state review-queue.json)
+marks_after=$(monitor_file_state review-marks.json)
 check "the real monitor dir is untouched (names and checksums)" [ "$monitor_before" = "$monitor_after" ]
-check "no review-queue.json in the real monitor dir" lacks "$monitor_after" "review-queue.json"
-check "no review-marks.json in the real monitor dir" lacks "$monitor_after" "review-marks.json"
+check "review-queue.json in the real monitor dir is unchanged (presence and checksum)" [ "$queue_before" = "$queue_after" ]
+check "review-marks.json in the real monitor dir is unchanged (presence and checksum)" [ "$marks_before" = "$marks_after" ]
 
 echo
 echo "$PASS/$((PASS + FAIL)) passed"
