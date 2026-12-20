@@ -35,6 +35,7 @@ ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <keywords> --med
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <keywords> --include-archive --include-plans
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --hybrid "my bicycle wheel has gone flat"
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --semantic --json <question>
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --refresh-semantic
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --rebuild-semantic
 ```
 
@@ -67,7 +68,8 @@ It creates a Python 3.14 venv through `uv` (onnxruntime has no 3.15 wheel), inst
 
 Setup, search, the semantic tests and `install.sh` all use the venv under `KB_SEMANTIC_HOME`. `KB_SEMANTIC_PYTHON` names another interpreter for all of them except setup, and wins.
 
-- Rebuild: `search-kb.sh --rebuild-semantic`.
+- Refresh: `search-kb.sh --refresh-semantic` embeds only the entries that changed (and builds a missing index). The sync runs it after a pull.
+- Rebuild: `search-kb.sh --rebuild-semantic` deletes the index and embeds every entry. Use it after a change of model or schema.
 - Remove the index: `rm -rf ~/.cache/agent-kb/index`.
 - Remove everything: also delete `~/.local/share/agent-kb` and `~/.cache/agent-kb/models`.
 

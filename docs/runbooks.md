@@ -134,7 +134,7 @@ What a run does to each repo:
 
 - The clone: `git fetch`, then a fast-forward only (a diverged clone is never merged). It is never committed to or pushed.
 - The private store (when it is its own git repo): `git fetch`, then a fast-forward when it is only behind. The fast-forward, the commit step and the merge run while the sync holds the reviewer's lock. Then it commits changed KB entry files with `chore(kb): sync entries` (paths come from `git status`, committed with literal pathspecs; nothing else is staged), and pushes when it is ahead. When both sides have commits (diverged), it runs `git merge --no-ff` of the upstream with the message `chore(kb): merge entries from another machine`, but only when the tree is clean after the commit step, every file changed on either side since the merge base is an entry file, and the merge has no conflict. Any conflict or failure runs `git merge --abort` and leaves the repo as it was, with code `diverged`. After a clean merge it pushes. It never forces, rebases, stashes or resets, and it uses your git config as is (hooks included).
-- After a pull that changed entries it rebuilds the keyword index, and starts a detached semantic rebuild when the semantic install exists.
+- After a pull that changed entries it rebuilds the keyword index, and starts a detached semantic refresh (`search-kb.sh --refresh-semantic`: only changed entries are embedded again, and a missing index is built) when the semantic install exists.
 - It never runs an installer. A pull that changed install files writes the `install-needed` marker instead.
 
 Commands:
@@ -154,7 +154,7 @@ State, in `${XDG_STATE_HOME:-$HOME/.local/state}/mnemosyne/sync/` (mode 700):
 | `last-run` | Its mtime starts the 30 minute interval |
 | `last-result.json` | The last run: `status` (`ok`, `skipped`, `error`), `codes`, `consecutive_failures`, `last_ok` (the finish time of the last `ok` run, or null), `first_run` (the start time of the first run recorded), and per repo (`repo`, `private`) the counts `pulled`, `committed`, `pushed`, `ahead`, `behind` and a `code`. Codes and counts only: no paths, branch names or commit text |
 | `install-needed` | Marker: a pull changed install files. Only a successful `install.sh` removes it |
-| `semantic.lock` | Held by the detached semantic rebuild |
+| `semantic.lock` | Held by the detached semantic refresh |
 
 Codes (a repo `code`, or an entry of the top-level `codes`). Status is `error` when any code is a fail, else `skipped` when any is a skip, else `ok`:
 
@@ -304,7 +304,7 @@ Pitfalls: `critical: true` injects the description at every session start, so ke
 2. Expire: `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/audit-kb.sh --apply` sets `status: stale` on every active `project`, `knowledge` or `plan` entry whose `expires:` date has passed, and logs it to `kb/audit-log.txt`. It edits with `sed -i.bak` and removes the backup, so it works with BSD and GNU sed. Evergreen types (`feedback`, `user`, `reference`, `preference`) never expire.
 3. Prune: the audit never deletes. A stale entry 90 days past its `expires:` date is a `PRUNE CANDIDATE`. Retire it with `git mv` to the same path under `archive/` of its store, in the repo that holds it (public: this repo, private: the private clone). Never rename it. Delete one only when the owner says so.
 4. Merge duplicates: fold the content into the entry that stays, fix every `[[duplicate-slug]]` link (`grep -rn '\[\[<slug>\]\]' kb/entries ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/private`), then `git rm` the other file. Archiving does not clear a duplicate: archived slugs count.
-5. Reindex: the keyword index (`kb/index.tsv`, `kb/index.db`) is generated, gitignored and rebuilt on the first search after a change. Force it with `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --rebuild-index`. The semantic index is separate: `search-kb.sh --rebuild-semantic` (see [Set up semantic search](#set-up-semantic-search)).
+5. Reindex: the keyword index (`kb/index.tsv`, `kb/index.db`) is generated, gitignored and rebuilt on the first search after a change. Force it with `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --rebuild-index`. The semantic index is separate: `search-kb.sh --refresh-semantic` embeds only the changed entries, and `--rebuild-semantic` deletes the index and embeds all of them (see [Set up semantic search](#set-up-semantic-search)).
 6. Verify: the audit exits 0, and `git status --short` shows only the entries you changed (index files are ignored).
 
 ## Add a KB action route
@@ -321,8 +321,10 @@ A route maps a shell action to feedback entries that the reminder hook shows. Ac
 Optional. Needs `uv`.
 
 1. `kb/setup-semantic.sh`. It is safe to rerun. It builds a venv and downloads about 64 MB of model weights.
-2. `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --rebuild-semantic`. The first build takes minutes.
+2. `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --refresh-semantic`. The first build takes minutes.
 3. Verify: `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --hybrid "a question in your own words"` returns passages. Exit 3 means the backend is missing, and exit 4 means the index needs the rebuild.
+
+Refresh or rebuild: `--refresh-semantic` is the routine one (the sync runs it after a pull). It keeps the index, re-embeds only the entries that changed and builds the index if it is missing. If the index is damaged or does not match, it rebuilds on its own. `--rebuild-semantic` always deletes the index first and embeds every entry, for minutes. Use it after a change of model or schema. Both hold the index lock while they run, so a search waits for them.
 
 Overrides, paths and removal: [kb/README.md](../kb/README.md) ("Semantic search").
 

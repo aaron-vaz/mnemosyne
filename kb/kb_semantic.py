@@ -485,6 +485,17 @@ def command_search(args):
         note("no entry passes the filters")
 
 
+def build_from_scratch(path, embedder, key, args):
+    """Deletes the database and embeds every entry. Call under the lock."""
+    for suffix in ("", "-journal"):
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(path + suffix)
+    with contextlib.closing(connect(path)) as db:
+        _, errors = refresh(db, embedder, key, args.kb_root, args.private_dir)
+        entries, passages = counts(db)
+    return "rebuilt", entries, passages, errors
+
+
 def command_rebuild(args):
     load_sqlite_vec()
     # Before deleting anything: a missing model must leave the old index alone.
@@ -492,13 +503,35 @@ def command_rebuild(args):
     key = corpus_key(args.kb_root, args.private_dir)
     path = database_path(key)
     with locked(path):
-        for suffix in ("", "-journal"):
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(path + suffix)
-        with contextlib.closing(connect(path)) as db:
-            _, errors = refresh(db, embedder, key, args.kb_root, args.private_dir)
-            entries, passages = counts(db)
-    print("rebuilt: {} entries, {} passages, {} parse errors\n{}".format(entries, passages, errors, path))
+        report = build_from_scratch(path, embedder, key, args)
+    print("{}: {} entries, {} passages, {} parse errors\n{}".format(*report, path))
+
+
+def command_refresh(args):
+    load_sqlite_vec()
+    embedder = make_embedder()
+    key = corpus_key(args.kb_root, args.private_dir)
+    path = database_path(key)
+    with locked(path):
+        damaged = False
+        try:
+            with contextlib.closing(connect(path)) as db:
+                _, errors = refresh(db, embedder, key, args.kb_root, args.private_dir)
+                entries, passages = counts(db)
+            report = ("refreshed", entries, passages, errors)
+        except Failure as error:
+            if error.code != EXIT_BAD_INDEX:
+                raise
+            damaged = True
+        except sqlite3.DatabaseError as error:
+            # An OperationalError is a database that is busy or cannot be opened, not a damaged one.
+            if isinstance(error, sqlite3.OperationalError):
+                raise
+            damaged = True
+        if damaged:
+            note("index is damaged or does not match this model, schema or corpus - rebuilding it")
+            report = build_from_scratch(path, embedder, key, args)
+    print("{}: {} entries, {} passages, {} parse errors\n{}".format(*report, path))
 
 
 def command_status(args):
@@ -623,6 +656,7 @@ def parse_args(argv):
     search.add_argument("query", nargs="+")
 
     commands.add_parser("rebuild", parents=[corpus], allow_abbrev=False).set_defaults(run=command_rebuild)
+    commands.add_parser("refresh", parents=[corpus], allow_abbrev=False).set_defaults(run=command_refresh)
     commands.add_parser("status", parents=[corpus], allow_abbrev=False).set_defaults(run=command_status)
     similar = commands.add_parser("similar", parents=[corpus], allow_abbrev=False)
     similar.set_defaults(run=command_similar)

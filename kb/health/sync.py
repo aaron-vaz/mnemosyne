@@ -702,7 +702,7 @@ def _semantic_child(environ):
     if fd < 0:
         return 0
     try:
-        _search_kb(_root(environ), environ, ["--rebuild-semantic"], SEMANTIC_TIMEOUT_S)
+        _search_kb(_root(environ), environ, ["--refresh-semantic"], SEMANTIC_TIMEOUT_S)
     except SyncError:
         pass
     finally:

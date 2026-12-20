@@ -5,7 +5,7 @@
 #                     [--no-private|--only-private] [--limit N] [--include-archive]
 #                     [--exact] [--include-plans] [QUERY]
 #        search-kb.sh --semantic|--hybrid [--json] [filters] [--limit N] QUERY
-#        search-kb.sh --rebuild-semantic
+#        search-kb.sh --refresh-semantic | --rebuild-semantic
 #        search-kb.sh --usage
 # TYPE is the frontmatter `type:` field — one of: user, preference, feedback, project, reference, knowledge, plan.
 # See kb/TEMPLATE-feedback.md for the feedback/user/reference entry shape.
@@ -36,8 +36,10 @@
 # --semantic / --hybrid hand the QUERY to kb_semantic.py (beside this script), run
 # by KB_SEMANTIC_PYTHON, else ${KB_SEMANTIC_HOME:-~/.local/share/agent-kb}/venv/bin/python;
 # its output and exit code pass through. They return passages, so they reject
-# --full/--medium/--section/--exact; --json is only for them. --rebuild-semantic
-# rebuilds that backend's index. A missing backend exits 3 (kb/setup-semantic.sh
+# --full/--medium/--section/--exact; --json is only for them. --refresh-semantic
+# embeds only the entries that changed (and builds the index if it is missing);
+# --rebuild-semantic deletes the index and embeds every entry: use it after a change
+# of model or when the index is damaged. A missing backend exits 3 (kb/setup-semantic.sh
 # installs it) rather than answering from keyword search.
 #
 # Otherwise QUERY is ranked full text search (SQLite FTS5, porter stemming, so "tests" finds
@@ -125,6 +127,7 @@ SEMANTIC=false
 HYBRID=false
 JSON=false
 REBUILD_SEMANTIC=false
+REFRESH_SEMANTIC=false
 LIMIT=""  # "" = 10 for ranked search, uncapped for --exact
 
 while [[ $# -gt 0 ]]; do
@@ -149,6 +152,7 @@ while [[ $# -gt 0 ]]; do
     --hybrid)        HYBRID=true; shift ;;
     --json)          JSON=true; shift ;;
     --rebuild-semantic) REBUILD_SEMANTIC=true; shift ;;
+    --refresh-semantic) REFRESH_SEMANTIC=true; shift ;;
     --limit)         LIMIT="$2"; shift 2 ;;
     --list-tags)     LIST_TAGS=true; shift ;;
     --list-projects) LIST_PROJECTS=true; shift ;;
@@ -180,10 +184,14 @@ record_event() {
 
 # Delegation happens before any index work: the backend keeps its own index, and a
 # failure here must never turn into keyword output.
-if [[ -n "$SEMANTIC_MODE" || "$REBUILD_SEMANTIC" == true ]]; then
-  if [[ "$REBUILD_SEMANTIC" == true ]]; then
-    [[ -z "$SEMANTIC_MODE" && -z "$QUERY" ]] || usage_error "--rebuild-semantic takes no search mode or QUERY"
-    backend_args=(rebuild --kb-root "$KB_ROOT" --private-dir "$PRIVATE_DIR")
+if [[ -n "$SEMANTIC_MODE" || "$REBUILD_SEMANTIC" == true || "$REFRESH_SEMANTIC" == true ]]; then
+  if [[ "$REBUILD_SEMANTIC" == true && "$REFRESH_SEMANTIC" == true ]]; then
+    usage_error "--rebuild-semantic and --refresh-semantic are mutually exclusive"
+  elif [[ "$REBUILD_SEMANTIC" == true || "$REFRESH_SEMANTIC" == true ]]; then
+    index_command=rebuild
+    [[ "$REFRESH_SEMANTIC" == true ]] && index_command=refresh
+    [[ -z "$SEMANTIC_MODE" && -z "$QUERY" ]] || usage_error "--$index_command-semantic takes no search mode or QUERY"
+    backend_args=("$index_command" --kb-root "$KB_ROOT" --private-dir "$PRIVATE_DIR")
   else
     [[ "$MODE" == "brief" && -z "$SECTION" && "$EXACT" == false ]] || \
       usage_error "--$SEMANTIC_MODE returns passages: drop --full/--medium/--section/--exact and read an entry with its slug"
@@ -205,7 +213,7 @@ if [[ -n "$SEMANTIC_MODE" || "$REBUILD_SEMANTIC" == true ]]; then
     echo "semantic search is not installed (need $semantic_python and $KB_ROOT/kb_semantic.py) - run kb/setup-semantic.sh from the mnemosyne repo" >&2
     exit 3
   fi
-  [[ "$REBUILD_SEMANTIC" == true ]] || record_event search "$SEMANTIC_MODE" ok 0 ""
+  if [[ -n "$SEMANTIC_MODE" ]]; then record_event search "$SEMANTIC_MODE" ok 0 ""; fi
   exec "$semantic_python" "$KB_ROOT/kb_semantic.py" "${backend_args[@]}"
 fi
 

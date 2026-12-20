@@ -1092,18 +1092,18 @@ class InstallAndIndexTests(Base):
         write(python, "#!/bin/sh\n", 0o755)
         self.env["KB_SEMANTIC_PYTHON"] = python
 
-    def test_semantic_rebuild_starts_detached(self):
+    def test_semantic_refresh_starts_detached(self):
         # Given
         self._semantic_env()
         self.upstream(self.pub_other, "kb/new.txt", "new\n")
         # When
         code, result = self.sync()
         deadline = time.time() + 15
-        while time.time() < deadline and "--rebuild-semantic" not in self.calls():
+        while time.time() < deadline and "--refresh-semantic" not in self.calls():
             time.sleep(0.1)
         # Then
         self.assertEqual("started", result["semantic"])
-        self.assertEqual(["--rebuild-index", "--rebuild-semantic"], self.calls())
+        self.assertEqual(["--rebuild-index", "--refresh-semantic"], self.calls())
         time.sleep(0.3)
 
     def test_semantic_busy(self):

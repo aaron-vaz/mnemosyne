@@ -458,6 +458,68 @@ class IndexTest(KbTestCase):
         self.assertIn("embedded 1 documents, 1 passages", edited.stderr)
         self.assertIn("narwhal", edited.stdout)
 
+    def test_refresh_embeds_only_what_changed_and_builds_a_missing_index(self):
+        # Given
+        self.entry("one")
+        self.entry("two")
+        built = self.run_command("refresh")
+        unchanged = self.run_command("refresh")
+        self.entry("two", body="## Notes\nnarwhal\n")
+
+        # When
+        edited = self.run_command("refresh")
+
+        # Then
+        self.assertIn("refreshed: 2 entries, 2 passages, 0 parse errors", built.stdout)
+        self.assertIn("embedded 2 documents", built.stderr)
+        self.assertIn("embedded 0 documents", unchanged.stderr)
+        self.assertIn("embedded 1 documents, 1 passages", edited.stderr)
+        self.assertEqual("two", self.slugs("narwhal")[0])
+
+    def test_refresh_keeps_the_database_file_that_rebuild_deletes(self):
+        # Given
+        self.entry("one")
+        self.run_command("refresh")
+        self.query_database("CREATE TABLE marker(x)")
+
+        # When
+        self.entry("one", body="## Notes\nnarwhal\n")
+        self.run_command("refresh")
+        survived = self.query_database("SELECT count(*) FROM marker")[0][0]
+        self.run_command("rebuild")
+
+        # Then
+        self.assertEqual(0, survived)
+        self.assertEqual([], self.query_database("SELECT name FROM sqlite_master WHERE name = 'marker'"))
+
+    def test_refresh_rebuilds_an_index_that_does_not_match(self):
+        # Given
+        self.entry("one")
+        self.run_command("refresh")
+        self.query_database("UPDATE meta SET value = 'other' WHERE key = 'schema'")
+
+        # When
+        refreshed = self.run_command("refresh")
+
+        # Then
+        self.assertIn("rebuilt: 1 entries, 1 passages, 0 parse errors", refreshed.stdout)
+        self.assertIn("rebuilding it", refreshed.stderr)
+        self.assertEqual(["one"], self.slugs("filler"))
+
+    def test_refresh_rebuilds_a_corrupt_index(self):
+        # Given
+        self.entry("one")
+        self.run_command("refresh")
+        with open(self.database(), "wb") as handle:
+            handle.write(b"not a database" * 200)
+
+        # When
+        refreshed = self.run_command("refresh")
+
+        # Then
+        self.assertIn("rebuilt: 1 entries, 1 passages, 0 parse errors", refreshed.stdout)
+        self.assertEqual(["one"], self.slugs("filler"))
+
     def test_new_layout_entries_are_indexed(self):
         # Given
         for folder in ("private/projects/demo", "entries/archive/rules", "private/sources"):
@@ -749,7 +811,8 @@ class NotInstalledTest(KbTestCase):
         # A download attempt would fail here rather than reach the network.
         env.update(HTTPS_PROXY="http://127.0.0.1:9", HTTP_PROXY="http://127.0.0.1:9")
 
-        for name, extra in (("search", ["--mode", "hybrid", "--", "filler"]), ("rebuild", [])):
+        for name, extra in (("search", ["--mode", "hybrid", "--", "filler"]), ("rebuild", []),
+                            ("refresh", [])):
             # When
             result = self.run_command(name, *extra, env=env, code=3)
 

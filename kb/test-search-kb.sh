@@ -454,6 +454,8 @@ assert_contains "delegate: --status and --only-private" "$(argv --semantic q --s
   "--status done --visibility private -- q"
 assert_equals "delegate: rebuild" \
   "$KB_REAL/kb_semantic.py rebuild --kb-root $KB_REAL --private-dir $KB_REAL/private " "$(argv --rebuild-semantic)"
+assert_equals "delegate: refresh" \
+  "$KB_REAL/kb_semantic.py refresh --kb-root $KB_REAL --private-dir $KB_REAL/private " "$(argv --refresh-semantic)"
 assert_contains "delegate: slug query still goes to the backend" "$(argv --semantic note-12)" "-- note-12"
 set +e
 KB_SEMANTIC_PYTHON="$STUB" "$SEARCH" --semantic q >/dev/null 2>"$WORK/err"
@@ -510,6 +512,9 @@ rejects "--semantic --hybrid" --semantic --hybrid q
 rejects "--semantic without QUERY" --semantic
 rejects "--json alone" q --json
 rejects "--rebuild-semantic with QUERY" --rebuild-semantic q
+rejects "--refresh-semantic with QUERY" --refresh-semantic q
+rejects "--refresh-semantic with --semantic" --refresh-semantic --semantic
+rejects "--refresh-semantic with --rebuild-semantic" --refresh-semantic --rebuild-semantic
 set +e
 err=$("$SEARCH" q --json 2>&1)
 set -e
