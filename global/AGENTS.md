@@ -14,7 +14,7 @@ Instructions for all AI coding agents acting for Aaron. Tool-specific files (`CL
 
 ## Repo Discovery (MUST)
 
-When asked about repos, projects or workspaces, run `ls -la ~/.claude/_index/` and follow its symlinks (`_index/code` → `~/Code`, the primary workspace). Never run `ls ~/Code` or `find ~/Code`, and never recite paths from memory: the index is always current and a scan goes stale. Say that you used the index.
+When asked about repos, projects or workspaces, run `ls -la ~/.claude/_index/`. Each symlink there is one workspace root on this machine (for example `code` or `workspaces`). Follow all of them. Never run `ls` or `find` on a workspace root path, and never recite paths from memory: the index is always current and a scan goes stale. Say that you used the index.
 
 ## Knowledge Base
 

@@ -335,6 +335,28 @@ Overrides, paths and removal: [kb/README.md](../kb/README.md) ("Semantic search"
 3. OpenCode does not import `global/`. `~/.config/opencode/AGENTS.md` links to `adapters/opencode/AGENTS.md`, a separate file. Edit it too when a rule applies to both harnesses.
 4. Verify: `bash tests/test-install.sh` (it checks that the `CLAUDE.md` imports resolve).
 
+## Add a workspace root to the repo index
+
+`~/.claude/_index/` is per machine. It lives outside the repo and no installer touches it, so each machine lists its own workspace roots there. Agents follow every symlink in it (`global/AGENTS.md`, "Repo Discovery").
+
+1. Create the directory: `mkdir -p ~/.claude/_index`
+2. Link the root, one link per workspace root, with a short lowercase name: `ln -s <absolute path> ~/.claude/_index/<name>`
+3. Verify: `ls -la ~/.claude/_index/` shows the link, and `ls ~/.claude/_index/<name> | head` lists the projects.
+
+```bash
+mkdir -p ~/.claude/_index
+ln -s "$HOME/workspaces" ~/.claude/_index/workspaces
+ls -la ~/.claude/_index/
+ls ~/.claude/_index/workspaces | head
+```
+
+To remove a root, delete the symlink: `rm ~/.claude/_index/<name>`. Never delete the target.
+
+Pitfalls:
+
+- Use an absolute target. A link to a missing directory shows as broken in `ls -la`.
+- Test T2 in `adapters/claude/tests/memory-system-mechanical.sh` needs the `code` link.
+
 ## Add or change a Claude Code hook
 
 Details: [adapters/claude/README.md](../adapters/claude/README.md) (hook table) and `adapters/claude/references/hooks.md` ("Hook Input Contract").
