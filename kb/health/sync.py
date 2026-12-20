@@ -57,7 +57,8 @@ _INSTALL_FILES = (
 _DROP_GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY")
 _SSH_DEFAULT = "ssh -o ConnectTimeout=15 -o ServerAliveInterval=10 -o ServerAliveCountMax=3"
 _TIME = "%Y-%m-%dT%H:%M:%SZ"
-_IN_PROGRESS_PATHS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG")
+_IN_PROGRESS_PATHS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG",
+                     "sequencer")
 
 
 class SyncError(Exception):
@@ -371,11 +372,26 @@ def _entry_changes(git):
     return sorted(found.items())
 
 
-def _commit_entries(run, git, rec):
+def _commit_entries(run, git, rec, locked=False):
     """Commit the entry files of the private store, and only those. Returns True when a commit was made.
 
     Literal pathspecs: git fails on a glob that matches nothing, and `commit --only` keeps every other staged file staged.
+    Without `locked` the review lock is taken before the status read, so the reviewer cannot write between read and commit.
     """
+    if locked or run.dry:
+        return _commit_changes(run, git, rec)
+    fds, busy = _take_review_locks(run.environ)
+    try:
+        if not busy:
+            return _commit_changes(run, git, rec)
+        if _entry_changes(git):
+            run.review_busy = True
+        return False
+    finally:
+        _release(fds)
+
+
+def _commit_changes(run, git, rec):
     changes = _entry_changes(git)
     if run.dry:
         rec["would_commit"] = len(changes)
@@ -432,14 +448,15 @@ def _sync_repo_steps(run, repo, private, rec):
 def _sync_private(run, git, rec):
     """Fast-forward, commit and merge under the review lock, then push without it."""
     fds = []
-    if rec["behind"] > 0 or _entry_changes(git):
+    locked = rec["behind"] > 0 or bool(_entry_changes(git))
+    if locked:
         fds, busy = _take_review_locks(run.environ)
         if busy:
             run.review_busy = True
             _push_ahead(git, rec)
             return
     try:
-        if not _update_private(run, git, rec):
+        if not _update_private(run, git, rec, locked):
             return
     finally:
         _release(fds)
@@ -452,7 +469,7 @@ def _push_ahead(git, rec):
         _finish_counts(git, rec)
 
 
-def _update_private(run, git, rec):
+def _update_private(run, git, rec, locked):
     """True when the push step may follow."""
     ahead, behind = rec["ahead"], rec["behind"]
     blocked = False
@@ -463,7 +480,7 @@ def _update_private(run, git, rec):
                 return False
             blocked = True
             rec["code"] = "ok"
-    if _commit_entries(run, git, rec):
+    if _commit_entries(run, git, rec, locked):
         run.changed = True
     if rec["code"] != "ok":
         return False
@@ -665,9 +682,14 @@ def _rebuild(run, root):
             ["/bin/sh", "-c", '"$@" &', "sh", sys.executable, "-I", "-B", os.path.realpath(__file__), "--semantic-child"],
             env=dict(_env(run.environ)), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, start_new_session=True, cwd=root)
-        launcher.wait(timeout=LOCAL_TIMEOUT_S)
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError:
         return "rebuilt", "not-installed"
+    try:
+        launcher.wait(timeout=LOCAL_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        launcher.kill()
+        launcher.wait()
+        return "rebuilt", "failed"
     return "rebuilt", "started"
 
 

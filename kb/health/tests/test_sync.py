@@ -367,6 +367,52 @@ class PrivateCommitTests(Base):
         self.assertEqual(before, self.head(self.private))
         self.assertEqual("?? rules/new.md", self.git(self.private, "status", "--porcelain"))
 
+    def test_an_entry_that_appears_after_the_check_is_not_committed_while_the_lock_is_held(self):
+        # Given
+        os.makedirs(self.env["KB_LEARN_STATE"])
+        fd = os.open(os.path.join(self.env["KB_LEARN_STATE"], sync.REVIEW_LOCK_NAME), os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, fd)
+        real = sync._entry_changes
+        seen = []
+
+        def check_then_write(git):
+            found = real(git)
+            if not seen:
+                seen.append(found)
+                write(os.path.join(self.private, "rules", "late.md"), "late\n")
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return found
+
+        before = self.head(self.private)
+        # When
+        with mock.patch.object(sync, "_entry_changes", check_then_write):
+            code, result = self.sync()
+        # Then
+        self.assertEqual([[]], seen)
+        self.assertEqual(["review-busy"], result["codes"])
+        self.assertEqual(0, result["repos"]["private"]["committed"])
+        self.assertEqual(before, self.head(self.private))
+        self.assertEqual("?? rules/late.md", self.git(self.private, "status", "--porcelain"))
+
+    def test_review_lock_held_still_pushes_local_commits(self):
+        # Given
+        os.makedirs(self.env["KB_LEARN_STATE"])
+        fd = os.open(os.path.join(self.env["KB_LEARN_STATE"], sync.REVIEW_LOCK_NAME), os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        write(os.path.join(self.private, "rules", "local.md"), "local\n")
+        self.git(self.private, "add", "-A")
+        self.git(self.private, "commit", "-q", "-m", "local")
+        write(os.path.join(self.private, "rules", "new.md"), "new\n")
+        # When
+        code, result = self.sync()
+        # Then
+        self.assertEqual(["review-busy"], result["codes"])
+        self.assertEqual(1, result["repos"]["private"]["pushed"])
+        self.assertEqual(0, result["repos"]["private"]["committed"])
+        self.assertEqual(self.head(self.private), self.git(self.priv_remote, "rev-parse", "main"))
+        self.assertEqual("?? rules/new.md", self.git(self.private, "status", "--porcelain"))
+
     def test_the_learn_state_dir_is_never_created(self):
         # Given
         write(os.path.join(self.private, "rules", "new.md"), "new\n")
@@ -513,9 +559,9 @@ class PrivateCommitTests(Base):
         order = []
         real = sync._commit_entries
 
-        def spy(run, git, rec):
-            order.append(git.run(["rev-parse", "HEAD"])[1].strip())
-            return real(run, git, rec)
+        def spy(*args):
+            order.append(args[1].run(["rev-parse", "HEAD"])[1].strip())
+            return real(*args)
 
         # When
         with mock.patch.object(sync, "_commit_entries", spy):
@@ -640,6 +686,31 @@ class InProgressTests(Base):
                 shutil.rmtree(path, True)
                 if os.path.exists(path):
                     os.unlink(path)
+
+    def test_a_resolved_step_of_a_multi_commit_cherry_pick_still_skips_the_repo(self):
+        # Given
+        self.git(self.private, "checkout", "-q", "-b", "side")
+        write(os.path.join(self.private, "rules", "seed.md"), "side\n")
+        self.git(self.private, "commit", "-q", "-am", "side one")
+        write(os.path.join(self.private, "rules", "second.md"), "second\n")
+        self.git(self.private, "add", "-A")
+        self.git(self.private, "commit", "-q", "-m", "side two")
+        self.git(self.private, "checkout", "-q", "main")
+        write(os.path.join(self.private, "rules", "seed.md"), "main\n")
+        self.git(self.private, "commit", "-q", "-am", "main change")
+        self.git(self.private, "cherry-pick", "side~1", "side", check=False)
+        write(os.path.join(self.private, "rules", "seed.md"), "resolved\n")
+        self.git(self.private, "add", "rules/seed.md")
+        self.git(self.private, "commit", "-q", "--no-edit")
+        write(os.path.join(self.private, "rules", "new.md"), "new\n")
+        # When
+        code, result = self.sync()
+        # Then
+        self.assertTrue(os.path.isdir(os.path.join(self.private, ".git", "sequencer")))
+        self.assertFalse(os.path.exists(os.path.join(self.private, ".git", "CHERRY_PICK_HEAD")))
+        self.assertEqual("in-progress", result["repos"]["private"]["code"])
+        self.assertEqual(0, result["repos"]["private"]["committed"])
+        self.assertEqual("?? rules/new.md", self.git(self.private, "status", "--porcelain"))
 
     def test_a_public_clone_in_a_merge_is_skipped(self):
         # Given

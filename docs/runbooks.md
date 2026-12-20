@@ -176,7 +176,7 @@ Codes (a repo `code`, or an entry of the top-level `codes`). Status is `error` w
 | fail | `push-rejected` | The remote moved. The next sync retries, and after its pull or merge the push goes through |
 | fail | `merge-failed`, `commit-failed`, `index-failed` | Run the git or `kb/search-kb.sh --rebuild-index` step by hand to see why |
 | fail | `timeout`, `git-missing` | A git call hung, or `git` is not on `PATH` |
-| fail | `state-failed` | The state directory or `last-result.json` is not writable. Make the directory writable |
+| fail | `state-failed` | The state directory, `last-result.json` or the `install-needed` marker is not writable. Make the directory writable |
 
 Turn it off on one machine: set `MNEMOSYNE_SYNC=off` in the environment Claude Code starts with (a shell profile). The hook then exits at once, and `kb/mnemosyne sync` prints `sync: off` and writes nothing. The health Backups card shows `sync-never` (neutral).
 
@@ -541,7 +541,7 @@ The upkeep pass reads the events log and the KB and stages proposals to care for
 
 ## Run the reviewer unattended
 
-`kb/kb-learn run` reviews the oldest quiet unreviewed sessions on its own, within time and spend limits, and stages proposals. It never accepts one: you still run `review`. The one exception is a mark you set in the pane: the run applies it at its start ([Review KB upkeep proposals](#review-kb-upkeep-proposals), step 9). After the session loop and the judge it runs the upkeep pass when `curate_interval_days` have passed since the last one. It costs tokens (worst case USD 2.50 a run by default, reviewer, judge and upkeep calls together; the CLI shows no real cost). Details: [kb/learn/README.md](../kb/learn/README.md) ("Unattended run"). The installer registers a launchd agent or a systemd user timer that calls `kb/kb-learn run --if-due` ([Schedule the reviewer](#schedule-the-reviewer)); these steps are for poking it by hand.
+`kb/kb-learn run` reviews the oldest quiet unreviewed sessions on its own, within time and spend limits, and stages proposals. It never accepts one: you still run `review`. The one exception is a mark you set in the pane: the run applies it at its start ([Review KB upkeep proposals](#review-kb-upkeep-proposals), step 9). A run applies marks only for the default state dir; with `KB_LEARN_STATE` set it applies none. After the session loop and the judge it runs the upkeep pass when `curate_interval_days` have passed since the last one. It costs tokens (worst case USD 2.50 a run by default, reviewer, judge and upkeep calls together; the CLI shows no real cost). Details: [kb/learn/README.md](../kb/learn/README.md) ("Unattended run"). The installer registers a launchd agent or a systemd user timer that calls `kb/kb-learn run --if-due` ([Schedule the reviewer](#schedule-the-reviewer)); these steps are for poking it by hand.
 
 1. See what a run would do, with no model call and no change: `kb/kb-learn run --dry-run`. It prints whether a run is due (and why not), the token state, the candidate count, why sessions were left out and the sessions it would review.
 2. Run now, ignoring the interval and the backoff: `kb/kb-learn run [--max-sessions N] [--verbose]`. `--if-due` is the same call with the guard on: it exits 0 and prints nothing when it is not due, locked or without a token. One line is printed only when something was proposed.
@@ -565,7 +565,7 @@ What gets installed (only the owning clone writes it, after the stable symlink; 
 
 A second, light job, the marks watcher, goes in with the first one. It only runs `~/.config/mnemosyne/home/kb/kb-learn review apply-marks` when the pane writes a mark, so an Approve or Reject applies within seconds instead of at the next hourly run. It calls no model and strikes no session. If a full run holds the review lock, it exits 0 quietly: the run applies the marks at its start anyway.
 
-- macOS: `~/Library/LaunchAgents/dev.mnemosyne.kb-learn-marks.plist`. `WatchPaths` is `review-marks.json` in the monitor dir ([Check Mnemosyne health](#check-mnemosyne-health)), `ThrottleInterval` is 10, there is no `RunAtLoad`, and priority and output handling match the main job.
+- macOS: `~/Library/LaunchAgents/dev.mnemosyne.kb-learn-marks.plist`. `WatchPaths` is `review-marks.json` in the default monitor dir ([Check Mnemosyne health](#check-mnemosyne-health)); `KB_EVENTS_LOG` never moves it, and `schedule install` warns on stderr when it is set, `ThrottleInterval` is 10, there is no `RunAtLoad`, and priority and output handling match the main job.
 - Linux: `mnemosyne-kb-learn-marks.path` (`PathChanged=` the same file) starts `mnemosyne-kb-learn-marks.service` (oneshot, `NoNewPrivileges=yes`, `TimeoutStartSec=120`).
 - `kb/kb-learn schedule install`, `uninstall` and `status` handle both jobs. `status` prints `marks_watcher: yes|no`. With `no` the pane says a mark "applies at the next run".
 
@@ -722,7 +722,7 @@ What to do for each card (the pane and the report show the same fix as a Fix lin
 | Reviewer run | `kb/kb-learn status`, then [Run the reviewer unattended](#run-the-reviewer-unattended). |
 | Reviewer token | Expiring or expired: [Rotate the reviewer token](#rotate-the-reviewer-token). |
 | Reviewer schedule | `kb/kb-learn schedule status`, then [Schedule the reviewer](#schedule-the-reviewer). It also shows `marks_watcher` (the job that applies pane marks). |
-| Backups | Entry changes or commits older than 2 days in `kb/private` or the clone: commit and push them. The check never fetches. Sync reasons come first: `sync-install-needed` (warn: run `up`), `sync-diverged` (warn: fix by hand), `sync-failing` (warn, 3 failed runs in a row: `kb/mnemosyne sync --force`), `in-progress` (warn: finish or abort the merge, rebase or cherry-pick in a store by hand), `sync-stuck` (warn, no clean run for 3 days or more: `kb/mnemosyne sync --dry-run` shows why; not raised when sync is off or the last result is `ok`), `sync-never` (neutral: sync off or never ran). Figures: `sync_age_s`, `repo_behind`, `repo_ahead`, `private_behind`, `private_ahead`, `sync_failures`. See [Keep the KB in sync across machines](#keep-the-kb-in-sync-across-machines). |
+| Backups | Entry changes or commits older than 2 days in `kb/private` or the clone: commit and push them. The check never fetches. Sync reasons come first: `sync-install-needed` (warn: run `up`), `sync-diverged` (warn: fix by hand), `sync-failing` (warn, 3 failed runs in a row: `kb/mnemosyne sync --force`), `in-progress` (warn: finish or abort the merge, rebase or cherry-pick in a store by hand), `sync-stuck` (warn, no clean run for more than 3 days: `kb/mnemosyne sync --dry-run` shows why; not raised when sync is off or the last result is `ok`), `sync-never` (neutral: sync off or never ran). Figures: `sync_age_s`, `repo_behind`, `repo_ahead`, `private_behind`, `private_ahead`, `sync_failures`. See [Keep the KB in sync across machines](#keep-the-kb-in-sync-across-machines). |
 
 ## Read or reset the events log
 
