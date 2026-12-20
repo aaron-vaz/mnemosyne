@@ -1909,7 +1909,7 @@ class MarksRunTest(CurateRunCase):
         path = marks.marks_path()
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps({"version": 1, "marks": items}))
+            fh.write(json.dumps({"version": 1, "marks": items, "done_at": NOW}))
         return path
 
     def test_a_valid_mark_is_applied_at_run_start_and_removed(self):

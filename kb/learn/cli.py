@@ -953,6 +953,9 @@ def cmd_review_apply_marks(args, state):
     if result.get("quarantined"):
         print("marks file not trusted: moved to " + one_line(result["quarantined"]))
         return 0
+    if result.get("waiting"):
+        print("marks: waiting for Done reviewing (nothing applied)%s" % (" (dry run)" if args.dry_run else ""))
+        return 0
     print("marks: accepted %d, rejected %d, stale %d, refused %d%s" % (
         result["accepted"], result["rejected"], result["stale"], result["refused"],
         " (dry run)" if args.dry_run else ""))

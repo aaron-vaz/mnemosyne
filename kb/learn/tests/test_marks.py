@@ -41,13 +41,19 @@ class MarksMixin(object):
     def mark(self, cid, decision="accept", hash=None):
         return {"id": cid, "decision": decision, "hash": hash or self.hash_of(cid), "marked_at": STAMP}
 
-    def write_marks(self, items, text=None):
+    def write_marks(self, items, text=None, done_at=STAMP):
+        data = {"version": 1, "marks": items}
+        if done_at is not None:
+            data["done_at"] = done_at
         with open(self.marks_file, "w", encoding="utf-8") as fh:
-            fh.write(text if text is not None else json.dumps({"version": 1, "marks": items}))
+            fh.write(text if text is not None else json.dumps(data))
+
+    def file_data(self):
+        with open(self.marks_file, encoding="utf-8") as fh:
+            return json.load(fh)
 
     def file_marks(self):
-        with open(self.marks_file, encoding="utf-8") as fh:
-            return json.load(fh)["marks"]
+        return self.file_data()["marks"]
 
     def apply(self, **kw):
         kw.setdefault("rewrite_file", True)
@@ -106,6 +112,54 @@ class LoadMarksTest(MarksMixin, UpkeepCase):
                 # Then
                 with self.assertRaises(marks.MarksError):
                     marks.load_marks(self.marks_file)
+
+    def test_done_at_loads_and_is_optional(self):
+        # Given
+        self.write_marks([], done_at="2026-03-05T09:00:00Z")
+
+        # When
+        with_done = marks.load_file(self.marks_file)
+        self.write_marks([], done_at=None)
+        without_done = marks.load_file(self.marks_file)
+
+        # Then
+        self.assertEqual(with_done, ([], "2026-03-05T09:00:00Z"))
+        self.assertEqual(without_done, ([], None))
+
+    def test_empty_or_blank_file_is_no_marks_and_no_done_at(self):
+        # Given
+        for text in ("", "  \n\t"):
+            with self.subTest(repr(text)):
+                self.write_marks(None, text)
+
+                # When
+                loaded = marks.load_file(self.marks_file)
+
+                # Then
+                self.assertEqual(loaded, ([], None))
+
+    def test_empty_file_is_not_quarantined_by_apply(self):
+        # Given
+        self.write_marks(None, "")
+
+        # When
+        result = self.apply()
+
+        # Then
+        self.assertIsNone(result["quarantined"])
+        self.assertFalse(result["waiting"])
+        self.assertTrue(os.path.exists(self.marks_file))
+
+    def test_malformed_done_at_raises(self):
+        # Given
+        for label, value in {"text": "yesterday", "number": 5, "null": None, "empty": ""}.items():
+            with self.subTest(label):
+                # When
+                self.write_marks(None, json.dumps({"version": 1, "marks": [], "done_at": value}))
+
+                # Then
+                with self.assertRaises(marks.MarksError):
+                    marks.load_file(self.marks_file)
 
     def test_symlink_raises(self):
         # Given
@@ -213,7 +267,7 @@ class ApplyUpkeepTest(MarksMixin, UpkeepCase):
         # Given
         path = self.add("private", "one")
         cid = self.stage("shorten", [self.target("private", "one")], {"description": "Short."})
-        complete = json.dumps({"version": 1, "marks": [self.mark(cid)]})
+        complete = json.dumps({"version": 1, "marks": [self.mark(cid)], "done_at": STAMP})
         self.write_marks(None, complete[:20])
         waits = []
 
@@ -714,6 +768,119 @@ class ApplyUpkeepTest(MarksMixin, UpkeepCase):
         self.assertEqual((result["accepted"], result["refused"]), (1, 1))
         self.assertIn(b"description: Short.", self.read(self.path("private", "two")))
         self.assertEqual(self.file_marks(), [])
+
+    def test_marks_without_done_at_apply_nothing_and_leave_the_file(self):
+        # Given
+        path = self.add("private", "one")
+        old = self.read(path)
+        cid = self.stage("shorten", [self.target("private", "one")], {"description": "Short."})
+        self.write_marks([self.mark(cid)], done_at=None)
+        before = self.read(self.marks_file)
+
+        # When
+        result = self.apply()
+
+        # Then
+        self.assertTrue(result["waiting"])
+        self.assertEqual(result["accepted"], 0)
+        self.assertEqual(self.read(self.marks_file), before)
+        self.assertEqual(self.read(path), old)
+
+    def test_dry_run_without_done_at_reports_waiting(self):
+        # Given
+        cid = self.shorten()
+        self.write_marks([self.mark(cid)], done_at=None)
+
+        # When
+        result = self.apply(dry_run=True)
+
+        # Then
+        self.assertTrue(result["waiting"])
+
+    def test_done_at_applies_the_marks_and_clears_done_at(self):
+        # Given
+        cid = self.shorten()
+        self.write_marks([self.mark(cid)])
+
+        # When
+        result = self.apply()
+
+        # Then
+        self.assertFalse(result["waiting"])
+        self.assertEqual(result["accepted"], 1)
+        self.assertEqual(self.file_data(), {"version": 1, "marks": []})
+
+    def test_done_at_with_no_marks_is_cleared(self):
+        # Given
+        self.write_marks([])
+
+        # When
+        result = self.apply()
+
+        # Then
+        self.assertFalse(result["waiting"])
+        self.assertEqual(result["accepted"], 0)
+        self.assertEqual(self.file_data(), {"version": 1, "marks": []})
+
+    def test_malformed_done_at_is_moved_aside(self):
+        # Given
+        self.write_marks(None, json.dumps({"version": 1, "marks": [], "done_at": "soon"}))
+
+        # When
+        result = self.apply()
+
+        # Then
+        self.assertIsNotNone(result["quarantined"])
+        self.assertFalse(os.path.exists(self.marks_file))
+
+    def test_newer_done_at_written_during_the_run_is_kept(self):
+        # Given
+        cid = self.shorten()
+        self.write_marks([self.mark(cid)])
+        newer = "2026-03-05T09:30:00Z"
+
+        def write_newer():
+            self.write_marks([], done_at=newer)
+
+        # When
+        with mock.patch.object(marks, "before_rewrite", write_newer):
+            self.apply()
+
+        # Then
+        self.assertEqual(self.file_data(), {"version": 1, "marks": [], "done_at": newer})
+
+    def test_mark_added_during_the_run_keeps_done_at(self):
+        # Given
+        first = self.shorten()
+        processed = self.mark(first)
+        self.write_marks([processed])
+        added = self.mark("zz-9", hash="a" * 64)
+
+        def add_mark():
+            self.write_marks([processed, added])
+
+        # When
+        with mock.patch.object(marks, "before_rewrite", add_mark):
+            self.apply()
+
+        # Then
+        data = self.file_data()
+        self.assertEqual(data["done_at"], STAMP)
+        self.assertEqual([m["id"] for m in data["marks"]], ["zz-9"])
+
+    def test_busy_lock_keeps_done_at(self):
+        # Given
+        cid = self.shorten()
+        self.write_marks([self.mark(cid)])
+
+        # When
+        with mock.patch.object(marks, "_apply_one", side_effect=review.ReviewBusy("busy")):
+            with self.assertRaises(review.ReviewBusy):
+                self.apply()
+
+        # Then
+        self.assertEqual(self.file_data()["done_at"], STAMP)
+        self.assertEqual(len(self.file_marks()), 1)
 
     def test_upkeep_target_shas_follow_the_record_targets(self):
         # Given

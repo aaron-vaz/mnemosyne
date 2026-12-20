@@ -1,4 +1,9 @@
-"""Reads and applies the review marks the health pane writes (review-marks.json).
+"""Reads and applies the review marks the health pane and report page write (review-marks.json).
+
+A mark is a tag. The file is {version: 1, marks: [...], done_at?}: the optional done_at (YYYY-MM-DDTHH:MM:SSZ) is the
+"Done reviewing" signal. Marks are applied only when done_at is set; without it apply_marks applies nothing, leaves
+the file alone and reports waiting. After the marks are processed the file loses them and done_at (only when every mark
+was processed and done_at is still the value read at the start: a newer Done is kept).
 
 The marks file is untrusted input: a size cap, strict keys, fixed enums, no symlink. A mark stands in for the private
 [y/N] answer only (decide.accept confirmed_by_mark): public targets, leak flags and needs_terminal items are refused,
@@ -66,10 +71,15 @@ def _check_mark(raw):
 
 def load_marks(path):
     """The marks of the file; [] when it does not exist. MarksError when it is not trusted."""
+    return load_file(path)[0]
+
+
+def load_file(path):
+    """(marks, done_at) of the file; ([], None) when it does not exist. MarksError when it is not trusted."""
     try:
         info = os.lstat(path)
     except FileNotFoundError:
-        return []
+        return [], None
     except OSError:
         raise MarksError("the marks file is unreadable")
     if not stat.S_ISREG(info.st_mode):
@@ -80,12 +90,14 @@ def load_marks(path):
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as fh:
             raw = fh.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            raise MarksError("the marks file is too large")
+        if not raw.strip():
+            return [], None
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=review._pairs, parse_constant=review._no_constant)
     except (OSError, ValueError):
         raise MarksError("the marks file is not valid JSON")
-    if len(raw) > MAX_BYTES:
-        raise MarksError("the marks file is too large")
-    if not isinstance(data, dict) or set(data) != {"version", "marks"}:
+    if not isinstance(data, dict) or not {"version", "marks"} <= set(data) <= {"version", "marks", "done_at"}:
         raise MarksError("the marks file has the wrong keys")
     if type(data["version"]) is not int or data["version"] != 1:
         raise MarksError("the marks file version is not 1")
@@ -94,7 +106,10 @@ def load_marks(path):
     marks = [_check_mark(item) for item in data["marks"]]
     if len(set(mark["id"] for mark in marks)) != len(marks):
         raise MarksError("a mark id appears twice")
-    return marks
+    done_at = data.get("done_at")
+    if "done_at" in data and not (_is_str(done_at) and decide.TIME_RE.fullmatch(done_at)):
+        raise MarksError("the done time is malformed")
+    return marks, done_at
 
 
 class _Changed(Exception):
@@ -171,8 +186,11 @@ def quarantine(path):
     return None
 
 
-def _marks_text(marks):
-    return json.dumps({"version": 1, "marks": marks})
+def _marks_text(marks, done_at=None):
+    data = {"version": 1, "marks": marks}
+    if done_at is not None:
+        data["done_at"] = done_at
+    return json.dumps(data)
 
 
 def load_stale_ids(state):
@@ -298,7 +316,10 @@ def _apply_one(state, kb_root, mark, dry_run, wait):
 
 
 def apply_marks(state, kb_root, path, dry_run=False, log=None, holds_lock=False, rewrite_file=True):
-    """Apply every mark in the file. Returns {accepted, rejected, stale, refused, stale_ids, quarantined}.
+    """Apply every mark in the file once done_at is set.
+
+    Returns {accepted, rejected, stale, refused, stale_ids, quarantined, waiting}. waiting is true when the file holds
+    marks but no done_at: nothing is applied, dropped or rewritten. A done_at with no marks is just cleared.
 
     A failure of one mark counts it as refused and the others go on. A busy review lock is retried for a short
     time unless holds_lock, then review.ReviewBusy goes up after the marks done so far were removed from the file.
@@ -306,15 +327,16 @@ def apply_marks(state, kb_root, path, dry_run=False, log=None, holds_lock=False,
     a file that is not trusted is moved aside (quarantine; its new path is result["quarantined"]) and nothing is applied.
     A symlink or other non-regular file is left alone and MarksError goes up.
     """
-    result = {"accepted": 0, "rejected": 0, "stale": 0, "refused": 0, "stale_ids": [], "quarantined": None}
+    result = {"accepted": 0, "rejected": 0, "stale": 0, "refused": 0, "stale_ids": [], "quarantined": None,
+              "waiting": False}
     try:
         try:
-            marks = load_marks(path)
+            marks, done_at = load_file(path)
         except MarksError:
             if dry_run or not rewrite_file:
                 raise
             _wait_for_writer()
-            marks = load_marks(path)
+            marks, done_at = load_file(path)
     except MarksError:
         moved = None if dry_run or not rewrite_file else quarantine(path)
         if moved is None:
@@ -323,8 +345,11 @@ def apply_marks(state, kb_root, path, dry_run=False, log=None, holds_lock=False,
         if log is not None:
             log("marks-quarantined", file=os.path.basename(moved))
         return result
+    if marks and done_at is None:
+        result["waiting"] = True
+        return result
     stale_ids = set(load_stale_ids(state))
-    if not marks and not stale_ids:
+    if not marks and not stale_ids and done_at is None:
         return result
     done = []
     busy = None
@@ -350,7 +375,7 @@ def apply_marks(state, kb_root, path, dry_run=False, log=None, holds_lock=False,
                 result[outcome] += 1
     finally:
         if not dry_run:
-            _finish(state, path, done, stale_ids, rewrite_file, log)
+            _finish(state, path, done, stale_ids, rewrite_file, log, done_at)
     if log is not None and not dry_run and done:
         log("marks-applied", accepted=result["accepted"], rejected=result["rejected"], stale=result["stale"],
             refused=result["refused"])
@@ -359,8 +384,12 @@ def apply_marks(state, kb_root, path, dry_run=False, log=None, holds_lock=False,
     return result
 
 
-def _finish(state, path, done, stale_ids, rewrite_file, log=None):
+def _finish(state, path, done, stale_ids, rewrite_file, log=None, read_done_at=None):
     """Remove the processed marks from the file and prune marks-stale.json to the ids that still exist.
+
+    read_done_at is the done_at read at the start. The file's done_at is cleared only when, after the processed marks
+    are removed, no mark is left in the file and done_at still equals read_done_at: a mark added during the run, or one
+    not processed (busy lock, an exception), keeps done_at so the next run applies it, and a newer Done is kept.
 
     The file is stat-ed again right before the replace. If the pane wrote in between, the file is read and merged again
     once; if it changes a second time it is left as it is and marks-busy is logged (the done marks go next time).
@@ -372,21 +401,23 @@ def _finish(state, path, done, stale_ids, rewrite_file, log=None):
             _save_stale_ids(state, kept)
     except (OSError, review.ReviewError):
         pass
-    if not rewrite_file or not done:
+    if not rewrite_file or not (done or read_done_at is not None):
         return
     before_rewrite()
     removed = set((mark["id"], mark["hash"]) for mark in done)
     for _attempt in range(2):
         key = _stat_key(path)
         try:
-            current = load_marks(path)
+            current, current_done = load_file(path)
         except (MarksError, OSError):
             return
         remaining = [mark for mark in current if (mark["id"], mark["hash"]) not in removed]
-        if len(remaining) == len(current):
+        clear = read_done_at is not None and current_done == read_done_at and not remaining
+        kept_done = None if clear else current_done
+        if len(remaining) == len(current) and kept_done == current_done:
             return
         try:
-            _write_private(path, _marks_text(remaining), expect=key)
+            _write_private(path, _marks_text(remaining, kept_done), expect=key)
             return
         except _Changed:
             continue
