@@ -326,6 +326,8 @@ Optional. Needs `uv`.
 
 Refresh or rebuild: `--refresh-semantic` is the routine one (the sync runs it after a pull). It keeps the index, re-embeds only the entries that changed and builds the index if it is missing. A corrupt index file or a mismatched meta table it rebuilds on its own; any other failure stops it with an error. A missing table, or other damage refresh cannot fix, needs `--rebuild-semantic`. A locked or unreadable file needs its cause removed (another process, file permissions) and a retry: a rebuild would re-embed everything for minutes and not fix it. A change of model or schema gives a new index file, so refresh builds that one. `--rebuild-semantic` always deletes the index first and embeds every entry, for minutes: use it to force a clean build. Refresh, rebuild and every semantic search hold the index lock while they run, so each waits for the others.
 
+Query instruction: `search` embeds the query with the bge instruction (`Represent this sentence for searching relevant passages: `, the model card's retrieval prefix), which lifts recall on short questions. Entries are embedded as before, so no reindex is needed. `similar` sends no instruction: kb-learn's query-match threshold (`RETAG_MATCH_COSINE`, used by retag and gap detection) was calibrated on plain queries.
+
 Overrides, paths and removal: [kb/README.md](../kb/README.md) ("Semantic search").
 
 ## Edit global instructions

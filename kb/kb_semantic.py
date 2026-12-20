@@ -41,6 +41,8 @@ sys.dont_write_bytecode = _write_bytecode
 
 MODEL = "BAAI/bge-small-en-v1.5"
 FAKE_MODEL = "fake-hash-384"
+# Keyed by the literal model name, so a model change finds no prefix instead of keeping this one.
+QUERY_INSTRUCTIONS = {"BAAI/bge-small-en-v1.5": "Represent this sentence for searching relevant passages: "}
 DIM = 384
 # Bump when the tables, the chunking or the embedding input change.
 SCHEMA = 2
@@ -115,7 +117,8 @@ class FakeEmbedder:
     def documents(self, texts):
         return [self._vector(text) for text in texts]
 
-    def query(self, text):
+    def query(self, text, instruction=False):
+        # The hashed bag of words has no instruction to follow: the flag only keeps the interface.
         return self._vector(text)
 
 
@@ -148,8 +151,9 @@ class FastEmbedder:
     def documents(self, texts):
         return [vector.tolist() for vector in self.model.passage_embed(texts, batch_size=16)]
 
-    def query(self, text):
-        return next(iter(self.model.query_embed(text))).tolist()
+    def query(self, text, instruction=False):
+        prefix = QUERY_INSTRUCTIONS.get(MODEL, "") if instruction else ""
+        return next(iter(self.model.query_embed(prefix + text))).tolist()
 
 
 def make_embedder(download=False):
@@ -489,7 +493,7 @@ def command_search(args):
         raise Failure("empty query", 2)
     load_sqlite_vec()
     embedder = make_embedder()
-    vector = load_sqlite_vec().serialize_float32(embedder.query(query))
+    vector = load_sqlite_vec().serialize_float32(embedder.query(query, instruction=True))
     key = corpus_key(args.kb_root, args.private_dir)
     path = database_path(key)
     with locked(path), contextlib.closing(connect(path)) as db:
@@ -635,6 +639,7 @@ def command_similar(args):
     queries = read_queries()
     load_sqlite_vec()
     embedder = make_embedder()
+    # No instruction: kb-learn's query-match threshold (retag and gap) was calibrated on plain queries.
     query_vectors = [normalised(embedder.query(query)) for query in queries]
     key = corpus_key(args.kb_root, args.private_dir)
     path = database_path(key)

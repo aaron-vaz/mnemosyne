@@ -1,7 +1,9 @@
 """Tests for kb_semantic.py. Run through test-semantic.sh, which isolates the environment."""
 
+import contextlib
 import fcntl
 import glob
+import io
 import json
 import os
 import shutil
@@ -924,6 +926,88 @@ class SimilarTest(KbTestCase):
         # Then
         self.assertEqual([], data["entries"])
         self.assertEqual([{"query": "anything", "matches": []}], data["queries"])
+
+
+class RecordingEmbedder(kb_semantic.FakeEmbedder):
+    def __init__(self):
+        self.queries = []
+
+    def query(self, text, instruction=False):
+        self.queries.append((text, instruction))
+        return super().query(text, instruction)
+
+
+class QueryInstructionTest(KbTestCase):
+    def run_in_process(self, name, *extra, stdin=""):
+        embedder = RecordingEmbedder()
+        args = kb_semantic.parse_args([name, "--kb-root", self.root, "--private-dir", self.private, *extra])
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, self.env), \
+                mock.patch.object(kb_semantic, "make_embedder", return_value=embedder), \
+                mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(stdin.encode()))), \
+                contextlib.redirect_stdout(output):
+            args.run(args)
+        return embedder, output.getvalue()
+
+    def test_search_asks_the_embedder_for_the_instruction(self):
+        # Given
+        self.entry("alpha", body="## Notes\nretry backoff for flaky network calls\n")
+
+        # When
+        embedder, _ = self.run_in_process("search", "--mode", "hybrid", "--json", "--", "retry backoff")
+
+        # Then
+        self.assertEqual([("retry backoff", True)], embedder.queries)
+
+    def test_search_keyword_side_sees_the_raw_query(self):
+        # Given
+        self.entry("alpha", body="## Notes\nretry backoff for flaky network calls\n")
+
+        # When
+        with mock.patch.object(kb_semantic, "slug_excluded", wraps=kb_semantic.slug_excluded) as excluded, \
+                mock.patch.object(kb_semantic, "search_index", wraps=kb_semantic.search_index) as ranked:
+            _, output = self.run_in_process("search", "--mode", "hybrid", "--json", "--", " retry backoff ")
+
+        # Then
+        self.assertEqual(" retry backoff ", ranked.call_args.args[2])
+        self.assertEqual("retry backoff", excluded.call_args.args[2])
+        self.assertEqual(" retry backoff ", json.loads(output)["query"])
+
+    def test_similar_asks_the_embedder_for_no_instruction(self):
+        # Given
+        self.entry("alpha", body="## Notes\nretry backoff for flaky network calls\n")
+
+        # When
+        embedder, _ = self.run_in_process("similar", "--json", stdin=json.dumps({"queries": ["retry backoff"]}))
+
+        # Then
+        self.assertEqual([("retry backoff", False)], embedder.queries)
+
+    def test_fast_embedder_prefixes_only_when_asked(self):
+        # Given
+        seen = []
+        model = mock.Mock()
+        model.query_embed.side_effect = lambda text: seen.append(text) or iter([mock.Mock(tolist=lambda: [0.0])])
+        embedder = kb_semantic.FastEmbedder.__new__(kb_semantic.FastEmbedder)
+        embedder.model = model
+
+        # When
+        embedder.query("retry backoff", instruction=True)
+        embedder.query("retry backoff")
+
+        # Then
+        self.assertEqual(["Represent this sentence for searching relevant passages: retry backoff",
+                          "retry backoff"], seen)
+
+    def test_the_model_has_an_instruction_so_a_model_change_is_noticed(self):
+        # Given
+        # the constants only
+
+        # When
+        instructions = kb_semantic.QUERY_INSTRUCTIONS
+
+        # Then
+        self.assertIn(kb_semantic.MODEL, instructions)
 
 
 class NotInstalledTest(KbTestCase):
