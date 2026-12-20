@@ -677,6 +677,32 @@ class BackupsCard(Base):
         # Then
         self.assertEqual(("warn", ["sync-stuck", "backup-not-tracked"]), (level, reasons))
 
+    def test_not_stuck_when_one_skip_precedes_an_idle_gap(self):
+        # Given
+        self.result(status="skipped", codes=["install-needed"], finished=iso(-63 * 3600),
+                    last_ok=iso(-73 * 3600), first_run=iso(-30 * 86400))
+        # When
+        reasons = self.card("card_backups")[1]
+        # Then
+        self.assertEqual(["backup-not-tracked"], reasons)
+
+    def test_stuck_warns_when_the_last_run_is_late_after_the_last_ok(self):
+        # Given
+        self.result(status="skipped", codes=["dirty"], finished=iso(-3600),
+                    last_ok=iso(-80 * 3600), first_run=iso(-30 * 86400))
+        # When
+        reasons = self.card("card_backups")[1]
+        # Then
+        self.assertEqual(["sync-stuck", "backup-not-tracked"], reasons)
+
+    def test_not_stuck_without_a_finish_time(self):
+        # Given
+        self.result(status="skipped", codes=["dirty"], finished=None, last_ok=iso(-4 * 86400))
+        # When
+        reasons = self.card("card_backups")[1]
+        # Then
+        self.assertEqual(["backup-not-tracked"], reasons)
+
     def test_not_stuck_at_two_days(self):
         # Given
         self.result(status="skipped", codes=["dirty"], last_ok=iso(-2 * 86400), first_run=iso(-30 * 86400))

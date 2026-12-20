@@ -58,7 +58,7 @@ REASON_TEXT = {
     "sync-install-needed": "an update changed install files: run up to apply the update",
     "sync-diverged": "a store has diverged from its remote: fix it by hand",
     "sync-failing": "the KB sync failed 3 or more times in a row",
-    "sync-stuck": "the KB sync has not finished cleanly for 3 days or more: run kb/mnemosyne sync --dry-run",
+    "sync-stuck": "the KB sync kept running without finishing cleanly for more than 3 days: run kb/mnemosyne sync --dry-run",
     "in-progress": "a merge, rebase or cherry-pick is in progress in a store: finish or abort it by hand",
     "sync-never": "the KB sync is off or has not run",
     "card-error": "this check failed to run",
@@ -669,7 +669,7 @@ def _sync_items(ctx, acc):
             since = _parse_time(result.get("last_ok"))
             if since is None:
                 since = _parse_time(result.get("first_run"))
-            if since is not None and ctx.now - since > SYNC_STUCK_S:
+            if since is not None and finished is not None and finished - since > SYNC_STUCK_S:
                 acc.add("sync-stuck", "warn")
     if result is None or not sync.enabled(ctx.environ):
         acc.add("sync-never", "neutral")
