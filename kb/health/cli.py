@@ -25,10 +25,12 @@ def _load_queue(environ):
     """Read review-queue.json from the monitor dir, regular files only, capped. Any failure gives None."""
     try:
         path = os.path.join(health.monitor_dir(environ), QUEUE_NAME)
-        info = os.lstat(path)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > QUEUE_MAX_BYTES:
-            return None
-        with open(path, "rb") as handle:
+        flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(path, flags)
+        with os.fdopen(descriptor, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > QUEUE_MAX_BYTES:
+                return None
             data = handle.read(QUEUE_MAX_BYTES + 1)
         if len(data) > QUEUE_MAX_BYTES:
             return None

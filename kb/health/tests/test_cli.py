@@ -435,6 +435,18 @@ class QueueLoadTests(CliBase):
         # Then
         self.assertIsNone(loaded)
 
+    def test_a_fifo_swapped_in_after_an_lstat_is_still_refused(self):
+        # Given
+        os.makedirs(self.monitor, mode=0o700, exist_ok=True)
+        path = os.path.join(self.monitor, "review-queue.json")
+        os.mkfifo(path)
+        regular = os.stat(__file__)
+        # When
+        with mock.patch.object(os, "lstat", return_value=regular):
+            loaded = cli._load_queue(self.env)
+        # Then
+        self.assertIsNone(loaded)
+
     def test_a_symlink_at_the_queue_path_gives_none(self):
         # Given
         os.makedirs(self.monitor, mode=0o700, exist_ok=True)

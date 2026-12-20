@@ -557,9 +557,50 @@ def _text(value, limit=2000):
     return value[:limit] if isinstance(value, str) else ""
 
 
+HUNK_RE = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+
+
+def _header_flags(lines):
+    """One flag per line: True for a file header (`---`, `+++`, `rename `, `@@`) found outside a hunk.
+
+    The hunk counts say how many lines are content, so a removed `----` or an added `+++ x` inside a hunk stays content.
+    An upkeep diff joins several file diffs, so headers can appear again after a hunk.
+    A malformed `@@` line gives no length: every following `-`, `+`, space or backslash line is content, and any other line ends it.
+    """
+    flags = []
+    old = new = 0
+    blind = False
+    for line in lines:
+        text = line if isinstance(line, str) else ""
+        in_hunk = blind or old > 0 or new > 0
+        if in_hunk and text[:1] in ("-", "+", " ", "\\", ""):
+            if text[:1] == "-":
+                old -= 1
+            elif text[:1] == "+":
+                new -= 1
+            elif text[:1] != "\\":
+                old -= 1
+                new -= 1
+            flags.append(False)
+            continue
+        old = new = 0
+        blind = False
+        if text.startswith("@@"):
+            match = HUNK_RE.match(text)
+            if match is None:
+                blind = True
+            else:
+                old = int(match.group(1) if match.group(1) is not None else 1)
+                new = int(match.group(2) if match.group(2) is not None else 1)
+            flags.append(True)
+            continue
+        flags.append(text.startswith(("---", "+++", "rename ")))
+    return flags
+
+
 def _diff_line(line, header):
     text = _text(line, MAX_LINE)
-    if header or text.startswith("@@"):
+    if header:
         kind = "hdr"
     elif text.startswith("+"):
         kind = "add"
@@ -597,11 +638,7 @@ def _proposal(raw):
             esc(_text(field.get("name"), 80)), esc(_text(field.get("before")), True), esc(_text(field.get("after")), True)))
     diff = [l for l in _list(change.get("diff")) if isinstance(l, str)][:MAX_DIFF_LINES]
     if diff:
-        first_hunk = next((i for i, l in enumerate(diff) if l.startswith("@@")), 0)
-        leading = 0
-        while leading < first_hunk and diff[leading].startswith(("---", "+++", "rename ")):
-            leading += 1
-        parts.append('<pre class="diff">%s</pre>' % "\n".join(_diff_line(l, i < leading) for i, l in enumerate(diff)))
+        parts.append('<pre class="diff">%s</pre>' % "\n".join(_diff_line(l, h) for l, h in zip(diff, _header_flags(diff))))
     quotes = [_dict(q) for q in _list(item.get("evidence"))[:MAX_QUOTES]]
     quotes = [q for q in quotes if isinstance(q.get("quote"), str)]
     if quotes:

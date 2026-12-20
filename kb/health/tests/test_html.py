@@ -482,6 +482,29 @@ class ReportFixesTests(unittest.TestCase):
         self.assertIn('<span class="hdr">--- a/x.md</span>\n<span class="hdr">+++ b/x.md</span>\n<span class="hdr">@@ -1 +1 @@</span>\n'
                       '<span class="del">----</span>\n<span class="add">+++ evil</span>\n same', text)
 
+    def test_a_joined_prune_diff_marks_every_file_header_and_no_content_line(self):
+        # Given
+        diff = ["--- a/kb/x.md", "+++ b/kb/x.md", "@@ -1,2 +1,3 @@", " keep", "----", "+added", "+++ evil",
+                "--- a/kb/y.md", "+++ b/kb/y.md", "@@ -4 +4,2 @@", "-old", "+new", "+++ also",
+                "rename kb/z.md -> kb/archive/z.md"]
+        # When
+        text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [queue_item(change={"fields": [], "diff": diff})]})
+        # Then
+        self.assertIn('<pre class="diff">'
+                      '<span class="hdr">--- a/kb/x.md</span>\n<span class="hdr">+++ b/kb/x.md</span>\n<span class="hdr">@@ -1,2 +1,3 @@</span>\n'
+                      ' keep\n<span class="del">----</span>\n<span class="add">+added</span>\n<span class="add">+++ evil</span>\n'
+                      '<span class="hdr">--- a/kb/y.md</span>\n<span class="hdr">+++ b/kb/y.md</span>\n<span class="hdr">@@ -4 +4,2 @@</span>\n'
+                      '<span class="del">-old</span>\n<span class="add">+new</span>\n<span class="add">+++ also</span>\n'
+                      '<span class="hdr">rename kb/z.md -&gt; kb/archive/z.md</span></pre>', text)
+
+    def test_a_malformed_hunk_header_keeps_signed_lines_as_content(self):
+        # Given
+        diff = ["--- a.md", "+++ b.md", "@@ -x +y @@", "----", "--- b.md", "rename a -> b"]
+        # When
+        text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [queue_item(change={"fields": [], "diff": diff})]})
+        # Then
+        self.assertIn('<span class="hdr">@@ -x +y @@</span>\n<span class="del">----</span>\n<span class="del">--- b.md</span>\n<span class="hdr">rename a -&gt; b</span>', text)
+
     def test_field_before_and_after_keep_their_lines(self):
         # Given
         field = {"name": "description", "before": "l1\nl2\x07", "after": "<b>x</b>\ny"}

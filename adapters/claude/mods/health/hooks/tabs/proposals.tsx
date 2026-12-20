@@ -90,23 +90,45 @@ export function stateBadge(item: QueueItem, queue: Queue, marks: readonly Mark[]
   return null
 }
 
-// A header is decided by position, not by prefix: the leading `---` and `+++` lines
-// before the first hunk, the `@@` lines and the `rename ` line. Inside a hunk a
-// removed `---` line or an added `++ x` line keeps its sign.
+const HUNK = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/
+
+// A header is decided by hunk length: the counts in `@@ -a,b +c,d @@` say how many lines are
+// content, so a removed `----` or an added `+++ x` inside a hunk keeps its sign. An upkeep diff
+// joins several file diffs, so `---`, `+++` and `rename ` headers can follow a hunk.
+// A malformed `@@` line gives no length: every following `-`, `+`, space or backslash line is content, and any other line ends it.
 function headerFlags(lines: readonly string[]): boolean[] {
-  let isLeading = true
-  let expects = '---'
+  let old = 0
+  let added = 0
+  let isBlind = false
 
   return lines.map(text => {
-    if (isLeading && text.startsWith(expects)) {
-      expects = '+++'
-      if (text.startsWith('+++')) isLeading = false
+    const sign = text.slice(0, 1)
+    if ((isBlind || old > 0 || added > 0) && ['-', '+', ' ', '\\', ''].includes(sign)) {
+      if (sign === '-') old -= 1
+      else if (sign === '+') added -= 1
+      else if (sign !== '\\') {
+        old -= 1
+        added -= 1
+      }
+
+      return false
+    }
+    old = 0
+    added = 0
+    isBlind = false
+    if (text.startsWith('@@')) {
+      const match = HUNK.exec(text)
+      if (match) {
+        old = Number(match[1] ?? 1)
+        added = Number(match[2] ?? 1)
+      } else {
+        isBlind = true
+      }
 
       return true
     }
-    isLeading = false
 
-    return text.startsWith('@@') || text.startsWith('rename ')
+    return text.startsWith('---') || text.startsWith('+++') || text.startsWith('rename ')
   })
 }
 
@@ -255,25 +277,26 @@ function rowButton(ui: Ui, item: QueueItem, queue: Queue, opts: ProposalsOptions
   const sub = isSelected ? `${item.id} · ${subLine(item)}` : subLine(item)
 
   return (
-    <Button
-      key={`row-${item.id}`}
-      label="Open"
-      variant={isSelected ? 'primary' : 'secondary'}
-      onPress={() => opts.onSelect(item.id)}
-    >
-      <Box gap="sm">
-        <Box width={9}>
-          <Text weight="bold" color={KIND_COLOR[item.kind]}>
-            {item.kind}
-          </Text>
-        </Box>
-        <Box flexDirection="column" flexGrow={1}>
-          <Text weight="bold">{rowTitle(item)}</Text>
-          <Text dimColor>{sub}</Text>
-        </Box>
-        {state && badge(ui, state.text, state.color, `state-${item.id}`)}
+    <Box key={`line-${item.id}`} gap="sm" alignItems="center">
+      <Button
+        key={`row-${item.id}`}
+        label="Open"
+        variant={isSelected ? 'primary' : 'secondary'}
+        onPress={() => opts.onSelect(item.id)}
+      >
+        Open
+      </Button>
+      <Box width={9}>
+        <Text weight="bold" color={KIND_COLOR[item.kind]}>
+          {item.kind}
+        </Text>
       </Box>
-    </Button>
+      <Box flexDirection="column" flexGrow={1}>
+        <Text weight="bold">{rowTitle(item)}</Text>
+        <Text dimColor>{sub}</Text>
+      </Box>
+      {state && badge(ui, state.text, state.color, `state-${item.id}`)}
+    </Box>
   )
 }
 

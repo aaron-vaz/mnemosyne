@@ -28,7 +28,7 @@ const item = (extra: object = {}) => ({
   verdict: 'keep',
   flags: [],
   note: '',
-  change: { fields: [], diff: ['--- a.md', '+++ b.md', '@@ body @@', '+added line', '-removed line', ' same line', 'rename a.md -> archive/a.md'], diff_truncated: false },
+  change: { fields: [], diff: ['--- a.md', '+++ b.md', '@@ -1,2 +1,2 @@', '+added line', '-removed line', ' same line', 'rename a.md -> archive/a.md'], diff_truncated: false },
   evidence: [{ turn: 3, quote: 'stat first, every 60 s' }],
   ...extra,
 })
@@ -155,6 +155,7 @@ test('a row button has the fixed label Open and the file title stays a Text outs
 
   // Then
   expect(buttons.map(one => one.props.label)).toEqual(['Open', 'Open', 'Open', 'Open'])
+  expect(buttons.map(one => one.text)).toEqual(['Open', 'Open', 'Open', 'Open'])
   expect(nodes.find(one => one.text === 'Prefer stat-first polling')?.props.weight).toBe('bold')
   await mounted.unmount()
 })
@@ -176,6 +177,42 @@ test('a removed --- line and an added +++ line inside a hunk keep their sign and
   expect(found('-').map(one => one.props.color)).toEqual(['error'])
   expect(found('++ evil')[0]?.props.color).toBe('success')
   expect(found('+').map(one => one.props.color)).toEqual(['success'])
+  await mounted.unmount()
+})
+
+test('a joined prune diff marks every file header and no content line', async ($, on) => {
+  // Given
+  const diff = [
+    '--- a/kb/x.md', '+++ b/kb/x.md', '@@ -1,2 +1,3 @@', ' keep', '----', '+added', '+++ evil',
+    '--- a/kb/y.md', '+++ b/kb/y.md', '@@ -4 +4,2 @@', '-old', '+new', '+++ also',
+    'rename kb/z.md -> kb/archive/z.md',
+  ]
+  const { opts } = options(queueOf([item({ change: { fields: [], diff, diff_truncated: false } })]))
+
+  // When
+  const { mounted, nodes } = await board($ as never, on as never)(opts)
+  const found = (needle: string) => nodes.filter(one => one.text === needle)
+
+  // Then
+  for (const bar of ['--- a/kb/x.md', '+++ b/kb/x.md', '@@ -1,2 +1,3 @@', '--- a/kb/y.md', '+++ b/kb/y.md', '@@ -4 +4,2 @@', 'rename kb/z.md -> kb/archive/z.md']) {
+    expect(found(bar).map(one => one.props.weight)).toEqual(['bold'])
+  }
+  expect(found('---').map(one => one.props.color)).toEqual(['error'])
+  expect(found('++ evil').map(one => one.props.color)).toEqual(['success'])
+  expect(found('++ also').map(one => one.props.color)).toEqual(['success'])
+  expect(found('old').map(one => one.props.color)).toEqual(['error'])
+  await mounted.unmount()
+})
+
+test('a prune with no salvage is only a rename line and it is a header', async ($, on) => {
+  // Given
+  const { opts } = options(queueOf([item({ change: { fields: [], diff: ['rename kb/z.md -> kb/archive/z.md'], diff_truncated: false } })]))
+
+  // When
+  const { mounted, nodes } = await board($ as never, on as never)(opts)
+
+  // Then
+  expect(nodes.find(one => one.text === 'rename kb/z.md -> kb/archive/z.md')?.props.weight).toBe('bold')
   await mounted.unmount()
 })
 
@@ -220,7 +257,7 @@ test('the expanded diff has a sign gutter, bold section bars, chips, quotes and 
   expect(found('removed line')?.props.color).toBe('error')
   expect(found('same line')?.props.color).toBeUndefined()
   expect(found('same line')?.props.dimColor).toBe(true)
-  for (const bar of ['--- a.md', '+++ b.md', '@@ body @@', 'rename a.md -> archive/a.md']) expect(found(bar)?.props.weight).toBe('bold')
+  for (const bar of ['--- a.md', '+++ b.md', '@@ -1,2 +1,2 @@', 'rename a.md -> archive/a.md']) expect(found(bar)?.props.weight).toBe('bold')
   expect(text).toContain('[quotes 2]')
   expect(text).toContain('turn 3: "stat first, every 60 s"')
   await mounted.unmount()
