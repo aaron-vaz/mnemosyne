@@ -38,9 +38,10 @@
 # its output and exit code pass through. They return passages, so they reject
 # --full/--medium/--section/--exact; --json is only for them. --refresh-semantic
 # embeds only the entries that changed (and builds the index if it is missing);
-# --rebuild-semantic deletes the index and embeds every entry: use it after a change
-# of model or when the index is damaged. A missing backend exits 3 (kb/setup-semantic.sh
-# installs it) rather than answering from keyword search.
+# --rebuild-semantic deletes the index and embeds every entry: use it to force a clean
+# build (a change of model or schema already gives a new index file).
+# A missing backend exits 3 (kb/setup-semantic.sh installs it) rather than answering
+# from keyword search.
 #
 # Otherwise QUERY is ranked full text search (SQLite FTS5, porter stemming, so "tests" finds
 # "testing"). Each whitespace-separated term is cut down to [A-Za-z0-9] tokens, and

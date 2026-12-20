@@ -10,7 +10,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "kb_semantic.py")
@@ -521,6 +523,71 @@ class IndexTest(KbTestCase):
         self.assertIn("rebuilt: 1 entries, 1 passages, 0 parse errors", refreshed.stdout)
         self.assertEqual(["one"], self.slugs("filler"))
 
+    def refresh_failing_with(self, error):
+        """Builds an index, then runs refresh in this process with refresh() raising error."""
+        self.entry("one")
+        self.run_command("refresh")
+        with open(self.database(), "rb") as handle:
+            before = handle.read()
+        args = kb_semantic.parse_args(["refresh", "--kb-root", self.root, "--private-dir", self.private])
+        with mock.patch.dict(os.environ, self.env), \
+                mock.patch.object(kb_semantic, "refresh", side_effect=error):
+            with self.assertRaises(type(error)) as caught:
+                kb_semantic.command_refresh(args)
+        return caught.exception, before
+
+    def test_refresh_keeps_the_index_when_the_database_is_busy_or_unusable(self):
+        # Given
+        error = sqlite3.OperationalError("database is locked")
+
+        # When
+        raised, before = self.refresh_failing_with(error)
+
+        # Then
+        self.assertIs(error, raised)
+        with open(self.database(), "rb") as handle:
+            self.assertEqual(before, handle.read())
+
+    def test_refresh_keeps_the_index_when_sqlite_reports_a_programming_error(self):
+        # Given
+        error = sqlite3.ProgrammingError("Binding 1 has no name")
+
+        # When
+        raised, before = self.refresh_failing_with(error)
+
+        # Then
+        self.assertIs(error, raised)
+        with open(self.database(), "rb") as handle:
+            self.assertEqual(before, handle.read())
+
+    def test_refresh_passes_on_a_failure_that_is_not_a_bad_index(self):
+        # Given
+        error = kb_semantic.Failure("model missing", kb_semantic.EXIT_NOT_INSTALLED)
+
+        # When
+        raised, before = self.refresh_failing_with(error)
+
+        # Then
+        self.assertIs(error, raised)
+        with open(self.database(), "rb") as handle:
+            self.assertEqual(before, handle.read())
+
+    def test_the_lock_holder_records_when_it_took_the_lock(self):
+        # Given
+        path = os.path.join(self.cache, "index", "x.db")
+        before = int(time.time())
+
+        # When
+        with mock.patch.dict(os.environ, self.env), kb_semantic.locked(path):
+            with open(path + ".lock") as handle:
+                recorded = int(handle.read())
+            mode = stat.S_IMODE(os.stat(path + ".lock").st_mode)
+
+        # Then
+        self.assertLessEqual(before, recorded)
+        self.assertLessEqual(recorded, int(time.time()))
+        self.assertEqual(0o600, mode)
+
     def test_new_layout_entries_are_indexed(self):
         # Given
         for folder in ("private/projects/demo", "entries/archive/rules", "private/sources"):
@@ -690,22 +757,42 @@ class IndexTest(KbTestCase):
         self.assertIn("model: fake-hash-384", after)
         self.assertIn("entries: 1\npassages: 1", after)
 
-    def test_status_says_busy_at_once_while_another_process_holds_the_lock(self):
-        # Given
+    def busy_status(self, recorded):
+        """Status output while another handle holds the lock, with recorded as the text the holder wrote."""
         self.entry("one")
         self.search("filler")
         holder = open(self.database() + ".lock", "a")
         self.addCleanup(holder.close)
         fcntl.flock(holder, fcntl.LOCK_EX)
-
-        # When
+        holder.truncate(0)
+        holder.write(str(recorded))
+        holder.flush()
         result = subprocess.run(self.command("status"), env=self.env, cwd=self.tmp, capture_output=True,
                                 text=True, timeout=15)
+        self.assertEqual(0, result.returncode, result.stderr)
+        return result.stdout.splitlines()
+
+    def test_status_says_busy_at_once_while_another_process_holds_the_lock(self):
+        # Given
+        recorded = int(time.time()) - 100
+
+        # When
+        lines = self.busy_status(recorded)
 
         # Then
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(["index: " + self.database(), "model: fake-hash-384 (384 dimensions)", "busy"],
-                         result.stdout.splitlines())
+        self.assertEqual(["index: " + self.database(), "model: fake-hash-384 (384 dimensions)"], lines[:2])
+        self.assertRegex(lines[2], r"^busy (1\d\d)$")
+        self.assertEqual(3, len(lines))
+
+    def test_status_says_plain_busy_when_the_holder_left_no_time(self):
+        # Given
+        # the holder wrote nothing, as one that took the lock a moment ago would not yet have
+
+        # When
+        lines = self.busy_status("")
+
+        # Then
+        self.assertEqual(["busy"], lines[2:])
 
     def test_status_reads_the_counts_again_once_the_lock_is_free(self):
         # Given

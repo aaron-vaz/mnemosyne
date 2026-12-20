@@ -339,6 +339,16 @@ class IndexCard(Base):
         self.fake_semantic("index: /x\nmodel: m (384 dimensions)\nbusy\n")
         self.assertEqual(("ok", []), self.card("card_index")[:2])
 
+    def test_semantic_busy_for_a_short_time_is_ok(self):
+        self.make_index()
+        self.fake_semantic("index: /x\nmodel: m (384 dimensions)\nbusy 120\n")
+        self.assertEqual(("ok", []), self.card("card_index")[:2])
+
+    def test_semantic_busy_for_longer_than_a_sync_refresh_may_run_warns(self):
+        self.make_index()
+        self.fake_semantic("index: /x\nmodel: m (384 dimensions)\nbusy %d\n" % (sync.SEMANTIC_TIMEOUT_S + 1))
+        self.assertEqual(("warn", ["semantic-status-failed"]), self.card("card_index")[:2])
+
     def test_semantic_status_failure_warn(self):
         self.make_index()
         self.fake_semantic("boom\n", 1)

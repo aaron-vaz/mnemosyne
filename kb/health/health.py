@@ -464,6 +464,15 @@ def _readable(path):
         return False
 
 
+def _lock_stuck(status_output):
+    """True when status says `busy <seconds>` with more seconds than the sync lets a refresh run."""
+    for line in status_output.splitlines():
+        match = re.fullmatch(r"busy (\d+)", line)
+        if match and int(match.group(1)) > sync.SEMANTIC_TIMEOUT_S:
+            return True
+    return False
+
+
 def card_index(ctx):
     acc = _Acc()
     present = [name for name in ("index.tsv", "index.db") if os.path.exists(os.path.join(ctx.kb, name))]
@@ -484,6 +493,8 @@ def card_index(ctx):
         if result is not None and result[0] == 3:
             acc.add("semantic-not-installed", "neutral")
         elif result is None or result[0] != 0:
+            acc.add("semantic-status-failed", "warn")
+        elif _lock_stuck(result[1]):
             acc.add("semantic-status-failed", "warn")
         # A "busy" line (a build holds the index lock) is neither a fault nor "not built".
         elif "not built" in result[1].splitlines():

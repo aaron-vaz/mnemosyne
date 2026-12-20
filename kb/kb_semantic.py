@@ -27,6 +27,7 @@ import re
 import sqlite3
 import stat
 import sys
+import time
 
 # The corpus never comes from here, only the sibling parser: installed copies are
 # symlinks into the repo. Bytecode is off for this import alone so the repo gets no
@@ -169,7 +170,8 @@ def database_path(key):
 def locked(path, wait=True):
     """Held across refresh AND reads: rebuild unlinks the database file.
 
-    With wait=False it yields False at once when another process holds the lock, and True otherwise."""
+    With wait=False it yields False at once when another process holds the lock, and True otherwise.
+    The holder records the time it took the lock in the lock file, so status can tell a long build from a stuck holder."""
     private_directory(cache_dir())
     private_directory(os.path.dirname(path))
     with open(path + ".lock", "a") as handle:
@@ -179,7 +181,19 @@ def locked(path, wait=True):
         except BlockingIOError:
             yield False
             return
+        handle.truncate(0)
+        handle.write(str(int(time.time())))
+        handle.flush()
         yield True
+
+
+def lock_age(path):
+    """Seconds since the current holder took the lock, or None when the file has no readable time."""
+    try:
+        with open(path + ".lock") as handle:
+            return max(0, int(time.time()) - int(handle.read().strip()))
+    except (OSError, ValueError):
+        return None
 
 
 def connect(path):
@@ -530,8 +544,8 @@ def command_refresh(args):
                 raise
             damaged = True
         except sqlite3.DatabaseError as error:
-            # An OperationalError is a database that is busy or cannot be opened, not a damaged one.
-            if isinstance(error, sqlite3.OperationalError):
+            # A corrupt or not-a-database file raises exactly DatabaseError; every subclass is another fault.
+            if type(error) is not sqlite3.DatabaseError:
                 raise
             damaged = True
         if damaged:
@@ -550,7 +564,8 @@ def command_status(args):
     with locked(path, wait=False) as acquired:
         if not acquired:
             # A build holds the lock for minutes: the monitor must not wait for it.
-            print("busy")
+            age = lock_age(path)
+            print("busy" if age is None else "busy {}".format(age))
             return
         with contextlib.closing(connect(path)) as db:
             check_meta(db, key)
