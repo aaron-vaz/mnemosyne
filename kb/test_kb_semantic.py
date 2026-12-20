@@ -588,6 +588,22 @@ class IndexTest(KbTestCase):
         self.assertLessEqual(recorded, int(time.time()))
         self.assertEqual(0o600, mode)
 
+    def test_the_lock_holder_clears_the_time_on_release(self):
+        # Given
+        path = os.path.join(self.cache, "index", "x.db")
+
+        # When
+        with mock.patch.dict(os.environ, self.env):
+            with kb_semantic.locked(path):
+                pass
+            with open(path + ".lock") as handle:
+                left = handle.read()
+            age = kb_semantic.lock_age(path)
+
+        # Then
+        self.assertEqual("", left)
+        self.assertIsNone(age)
+
     def test_new_layout_entries_are_indexed(self):
         # Given
         for folder in ("private/projects/demo", "entries/archive/rules", "private/sources"):

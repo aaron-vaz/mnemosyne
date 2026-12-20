@@ -171,7 +171,8 @@ def locked(path, wait=True):
     """Held across refresh AND reads: rebuild unlinks the database file.
 
     With wait=False it yields False at once when another process holds the lock, and True otherwise.
-    The holder records the time it took the lock in the lock file, so status can tell a long build from a stuck holder."""
+    The holder records the time it took the lock in the lock file and clears it on release, so status can tell
+    a long build from a stuck holder. The time is advisory: a failed write or clear is ignored."""
     private_directory(cache_dir())
     private_directory(os.path.dirname(path))
     with open(path + ".lock", "a") as handle:
@@ -181,10 +182,15 @@ def locked(path, wait=True):
         except BlockingIOError:
             yield False
             return
-        handle.truncate(0)
-        handle.write(str(int(time.time())))
-        handle.flush()
-        yield True
+        with contextlib.suppress(OSError):
+            handle.truncate(0)
+            handle.write(str(int(time.time())))
+            handle.flush()
+        try:
+            yield True
+        finally:
+            with contextlib.suppress(OSError):
+                handle.truncate(0)
 
 
 def lock_age(path):

@@ -58,7 +58,7 @@ kb/setup-semantic.sh   # from the mnemosyne repo (${MNEMOSYNE_HOME:-$HOME/.confi
 
 It creates a Python 3.14 venv through `uv` (onnxruntime has no 3.15 wheel), installs the hash-pinned `requirements-semantic.txt` and downloads the model (about 64 MB). The first index build embeds the whole corpus and takes minutes; later searches re-embed only changed entries. Queries run offline: only packages and model weights are downloaded, and no KB text leaves the machine.
 
-**Model:** `BAAI/bge-small-en-v1.5`, 384 dimensions, CPU, fixed. To change it, edit `MODEL` and `DIM` in `kb_semantic.py`, then run `kb/setup-semantic.sh` and `search-kb.sh --rebuild-semantic`. The index file name carries model, dimension and schema, so caches never mix.
+**Model:** `BAAI/bge-small-en-v1.5`, 384 dimensions, CPU, fixed. To change it, edit `MODEL` and `DIM` in `kb_semantic.py`, then run `kb/setup-semantic.sh`. The index file name carries model, dimension and schema, so caches never mix, and the next refresh or search builds the new file.
 
 | Path | Holds | Override |
 |------|-------|----------|
