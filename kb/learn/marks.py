@@ -283,6 +283,8 @@ def _apply_one(state, kb_root, mark, dry_run, wait):
         judged = decide.judgment_of(judgments, item, decide.ambiguous_ids(decide.scan_staged(state)))
         if judged is not None and judged["leak"]:
             return "refused"
+        if review_queue.session_truncated(kb_root, item, judged):
+            return "refused"
     elif review_queue.upkeep_truncated(kb_root, item):
         return "refused"
     if dry_run:

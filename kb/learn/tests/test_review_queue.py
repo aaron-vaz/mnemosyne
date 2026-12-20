@@ -412,6 +412,21 @@ class ContractTest(QueueCase):
         self.assertEqual(items[short_id]["flags"], [])
         self.assertFalse(items[short_id]["change"]["diff_truncated"])
 
+    def test_session_item_with_cut_non_ascii_text_needs_a_terminal(self):
+        # Given
+        text = ("\u2192 \u201cquoted\u201d \u2014 \u00e9 \u00fc " * 200)[:1500]
+        self.stage_session(session_proposal(why=text, how_to_apply=text, description="d" * 300),
+                           session_proposal(slug="short-one"))
+        sid = SESSION[:8]
+
+        # When
+        items = self.by_id(self.build())
+
+        # Then
+        self.assertEqual(items[sid + "-1"]["flags"], ["needs_terminal"])
+        self.assertTrue(items[sid + "-1"]["change"]["diff_truncated"])
+        self.assertEqual(items[sid + "-2"]["flags"], [])
+
     def test_long_diff_and_quotes_are_cut_to_the_caps(self):
         # Given
         body = ("Body line %d " + "x" * 300 + "\n")
@@ -436,7 +451,7 @@ class ContractTest(QueueCase):
     def test_over_the_cap_drops_diffs_then_quotes_then_items(self):
         # Given
         def item(n, diff, quotes):
-            return {"id": "m%07d-%d" % (n, 1), "change": {"fields": [], "diff": diff, "diff_truncated": False},
+            return {"id": "m%07d-%d" % (n, 1), "flags": [], "change": {"fields": [], "diff": diff, "diff_truncated": False},
                     "evidence": quotes}
         diff = ["+" + "d" * 150] * 100
         quotes = [{"turn": 1, "quote": "q" * 190}] * 5

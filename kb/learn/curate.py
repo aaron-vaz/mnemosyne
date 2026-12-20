@@ -1312,6 +1312,23 @@ def _salvage_entries(record, entries):
     return [by_key[(item["slug"], item["store"])] for item in record["change"]["salvage"]]
 
 
+STAGE_LOCK_WAIT_SECONDS = 5.0
+STAGE_LOCK_POLL_SECONDS = 0.1
+
+
+def _stage_when_free(state, good):
+    """Stage under the review lock; a busy lock is retried for up to STAGE_LOCK_WAIT_SECONDS, then ReviewBusy goes up."""
+    deadline = time.monotonic() + STAGE_LOCK_WAIT_SECONDS
+    while True:
+        try:
+            with review.review_lock(state):
+                return stage_batch(state, good)
+        except review.ReviewBusy:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(STAGE_LOCK_POLL_SECONDS)
+
+
 def _stage(state, made, now, out, log):
     """Validate and stage the records as one batch under the review lock. Fills out; never raises on a bad record."""
     if not made:
@@ -1337,8 +1354,7 @@ def _stage(state, made, now, out, log):
     if not good:
         return
     try:
-        with review.review_lock(state):
-            ids = stage_batch(state, good)
+        ids = _stage_when_free(state, good)
     except review.ReviewBusy:
         log("curate-skipped", reason="busy")
         out["reason"] = "busy"

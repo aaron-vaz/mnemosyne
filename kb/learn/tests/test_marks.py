@@ -858,6 +858,21 @@ class ApplySessionTest(MarksMixin, DecideCase):
         self.assertEqual((result["accepted"], result["refused"]), (0, 1))
         self.assertFalse(os.path.exists(self.entry_path("private")))
 
+    def test_session_proposal_with_cut_text_is_refused(self):
+        # Given
+        text = ("\u2192 \u201cquoted\u201d \u2014 \u00e9 \u00fc " * 200)[:1500]
+        self.stage(proposal(why=text, how_to_apply=text, description="d" * 300))
+        self.edit_staged(leak_flag=False, leak_reasons=[])
+        cid = decide.scan_staged(self.state)[0].id
+        self.write_marks([self.mark(cid)])
+
+        # When
+        result = self.apply()
+
+        # Then
+        self.assertEqual((result["accepted"], result["refused"]), (0, 1))
+        self.assertFalse(os.path.exists(self.entry_path("private")))
+
     def test_hash_changed_between_the_check_and_the_accept_is_stale(self):
         # Given
         path = self.add_entry("private", "existing-rule")

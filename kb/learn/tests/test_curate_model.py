@@ -5,6 +5,7 @@ temp dirs with invented entries.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -1106,6 +1107,40 @@ class LimitsTest(Case):
         # Then
         self.assertEqual(("skipped", "busy"), (result["status"], result["reason"]))
         self.assertEqual([{"reason": "busy"}], self.events("curate-skipped"))
+        self.assertEqual([], self.staged())
+
+    def test_a_lock_taken_during_the_calls_is_retried_before_staging(self):
+        # Given
+        self.write("private", "long-note", description=LONG_DESCRIPTION)
+        held = contextlib.ExitStack()
+
+        def takes_the_lock(system_prompt, input_text, model, max_budget):
+            held.enter_context(review.review_lock(self.state))
+            return json.dumps({"description": SHORT_ANSWER})
+        # When
+        with mock.patch.object(curate.time, "sleep", lambda seconds: held.close()):
+            result = self.run_pass(takes_the_lock)
+        held.close()
+        # Then
+        self.assertEqual(1, result["staged"])
+        self.assertEqual(1, len(self.staged()))
+
+    def test_a_lock_held_for_the_whole_wait_drops_the_records(self):
+        # Given
+        self.write("private", "long-note", description=LONG_DESCRIPTION)
+        held = contextlib.ExitStack()
+
+        def takes_the_lock(system_prompt, input_text, model, max_budget):
+            held.enter_context(review.review_lock(self.state))
+            return json.dumps({"description": SHORT_ANSWER})
+        clock = iter(range(0, 1000, 3))
+        # When
+        with mock.patch.object(curate.time, "sleep", lambda seconds: None), \
+                mock.patch.object(curate.time, "monotonic", lambda: next(clock)):
+            result = self.run_pass(takes_the_lock)
+        held.close()
+        # Then
+        self.assertEqual(("skipped", "busy"), (result["status"], result["reason"]))
         self.assertEqual([], self.staged())
 
     def test_a_target_that_changed_during_the_pass_is_not_staged(self):

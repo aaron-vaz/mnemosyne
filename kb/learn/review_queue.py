@@ -308,8 +308,6 @@ def _upkeep_item(kb_root, curated, vocabulary, stale):
 
 def _flag_truncated(item):
     """A cut diff or field text hides part of the change: the person must read it in full at a terminal."""
-    if item.get("source") != "monitor":
-        return
     if item["change"]["diff_truncated"] and "needs_terminal" not in item["flags"]:
         item["flags"].append("needs_terminal")
 
@@ -321,6 +319,15 @@ def upkeep_truncated(kb_root, curated):
     _shrink_item(item)
     _flag_truncated(item)
     return item["change"]["diff_truncated"]
+
+
+def session_truncated(kb_root, entry, rec):
+    """True when the queue item of this staged session record shows only part of the change, or does not fit at all
+    (it then carries needs_terminal or is not listed). The mark applier recomputes it from the staged record."""
+    item = _session_item(kb_root, entry, rec, decide.verdict_of(rec), frozenset())
+    fitted = _shrink_item(item)
+    _flag_truncated(item)
+    return not fitted or item["change"]["diff_truncated"]
 
 
 def _coverage(now, environ):
