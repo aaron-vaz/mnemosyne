@@ -720,7 +720,7 @@ What to do for each card (the pane and the report show the same fix as a Fix lin
 | Hooks | Rerun `install.sh` ([Update a machine](#update-a-machine)) for a missing hook script or stable link. `kb/mnemosyne selftest` shows whether the session hook runs. Many `late`, `timeout` or `error` pushes: see [Read or reset the events log](#read-or-reset-the-events-log). |
 | Recording | The events log is absent, not writable, open to group or others, or has no event in 7 days. Check the directory mode (700) and file mode (600), and that `KB_EVENTS=off` is not set. |
 | KB store | Run `kb/audit-kb.sh` and fix what it lists ([Audit and prune the KB](#audit-and-prune-the-kb)). |
-| Index | `kb/search-kb.sh --rebuild-index`. For `semantic-not-built` see [Set up semantic search](#set-up-semantic-search). A missing private store is only information ([Set up the private KB store](#set-up-the-private-kb-store)). |
+| Index | `kb/search-kb.sh --rebuild-index`. For `semantic-not-built` see [Set up semantic search](#set-up-semantic-search). While a semantic build holds the index lock, the card reads the semantic status as `busy` and raises nothing; `semantic-status-failed` means the status call failed or ran past the 10 second limit, so run `kb_semantic.py status` by hand. A missing private store is only information ([Set up the private KB store](#set-up-the-private-kb-store)). |
 | Reviewer run | `kb/kb-learn status`, then [Run the reviewer unattended](#run-the-reviewer-unattended). |
 | Reviewer token | Expiring or expired: [Rotate the reviewer token](#rotate-the-reviewer-token). |
 | Reviewer schedule | `kb/kb-learn schedule status`, then [Schedule the reviewer](#schedule-the-reviewer). It also shows `marks_watcher` (the job that applies pane marks). |

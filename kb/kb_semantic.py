@@ -166,14 +166,20 @@ def database_path(key):
 
 
 @contextlib.contextmanager
-def locked(path):
-    """Held across refresh AND reads: rebuild unlinks the database file."""
+def locked(path, wait=True):
+    """Held across refresh AND reads: rebuild unlinks the database file.
+
+    With wait=False it yields False at once when another process holds the lock, and True otherwise."""
     private_directory(cache_dir())
     private_directory(os.path.dirname(path))
     with open(path + ".lock", "a") as handle:
         os.chmod(handle.name, 0o600)
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        yield
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        yield True
 
 
 def connect(path):
@@ -541,9 +547,14 @@ def command_status(args):
     if not os.path.exists(path):
         print("not built")
         return
-    with locked(path), contextlib.closing(connect(path)) as db:
-        check_meta(db, key)
-        print("entries: {}\npassages: {}".format(*counts(db)))
+    with locked(path, wait=False) as acquired:
+        if not acquired:
+            # A build holds the lock for minutes: the monitor must not wait for it.
+            print("busy")
+            return
+        with contextlib.closing(connect(path)) as db:
+            check_meta(db, key)
+            print("entries: {}\npassages: {}".format(*counts(db)))
 
 
 def normalised(vector):

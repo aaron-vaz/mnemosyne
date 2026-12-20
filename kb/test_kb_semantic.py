@@ -1,5 +1,6 @@
 """Tests for kb_semantic.py. Run through test-semantic.sh, which isolates the environment."""
 
+import fcntl
 import glob
 import json
 import os
@@ -688,6 +689,40 @@ class IndexTest(KbTestCase):
         self.assertIn(self.database(), after)
         self.assertIn("model: fake-hash-384", after)
         self.assertIn("entries: 1\npassages: 1", after)
+
+    def test_status_says_busy_at_once_while_another_process_holds_the_lock(self):
+        # Given
+        self.entry("one")
+        self.search("filler")
+        holder = open(self.database() + ".lock", "a")
+        self.addCleanup(holder.close)
+        fcntl.flock(holder, fcntl.LOCK_EX)
+
+        # When
+        result = subprocess.run(self.command("status"), env=self.env, cwd=self.tmp, capture_output=True,
+                                text=True, timeout=15)
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(["index: " + self.database(), "model: fake-hash-384 (384 dimensions)", "busy"],
+                         result.stdout.splitlines())
+
+    def test_status_reads_the_counts_again_once_the_lock_is_free(self):
+        # Given
+        self.entry("one")
+        self.search("filler")
+        holder = open(self.database() + ".lock", "a")
+        self.addCleanup(holder.close)
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        self.run_command("status")
+        fcntl.flock(holder, fcntl.LOCK_UN)
+
+        # When
+        after = self.run_command("status")
+
+        # Then
+        self.assertIn("entries: 1\npassages: 1", after.stdout)
+        self.assertNotIn("busy", after.stdout)
 
 
 class SimilarTest(KbTestCase):

@@ -485,6 +485,7 @@ def card_index(ctx):
             acc.add("semantic-not-installed", "neutral")
         elif result is None or result[0] != 0:
             acc.add("semantic-status-failed", "warn")
+        # A "busy" line (a build holds the index lock) is neither a fault nor "not built".
         elif "not built" in result[1].splitlines():
             acc.add("semantic-not-built", "warn")
     if not os.path.isdir(private):
