@@ -246,6 +246,7 @@ function canDone(state, ticks) {
 }
 
 var TEXT_TYPES = ['text', 'search', 'email', 'url', 'tel', 'password', 'number', 'date', 'datetime-local', 'month', 'week', 'time'];
+var NARROW_PX = 960;
 var TAB_NAMES = ['health', 'usage', 'kb', 'reviewer', 'proposals'];
 
 function tabFromHash(hash) {
@@ -253,20 +254,34 @@ function tabFromHash(hash) {
   return TAB_NAMES.indexOf(name) >= 0 ? name : null;
 }
 
-// event: {key, ctrlKey, metaKey, altKey, target}. Typing in a text field never switches tab; a checkbox, radio or button is fine.
+// True when the key goes to a field the user types in. A checkbox, radio or button is not one.
+function inField(target) {
+  if (!target) return false;
+  var tag = String(target.tagName || '').toUpperCase();
+  if (tag === 'INPUT' && target.name === 'tab') return false;
+  var type = String(target.type || 'text').toLowerCase();
+  return (tag === 'INPUT' && TEXT_TYPES.indexOf(type) >= 0) || tag === 'TEXTAREA' || tag === 'SELECT' || !!target.isContentEditable;
+}
+
+function plainKey(event) {
+  return !!event && typeof event.key === 'string' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing && !inField(event.target);
+}
+
+// event: {key, ctrlKey, metaKey, altKey, target}. Typing in a text field never switches tab.
 function keyToTab(event) {
-  if (!event || event.ctrlKey || event.metaKey || event.altKey) return null;
-  var index = typeof event.key === 'string' && /^[1-5]$/.test(event.key) ? Number(event.key) - 1 : -1;
-  if (index < 0) return null;
-  var target = event.target;
-  if (target) {
-    var tag = String(target.tagName || '').toUpperCase();
-    var isTab = tag === 'INPUT' && target.name === 'tab';
-    var type = String(target.type || 'text').toLowerCase();
-    var typing = tag === 'INPUT' && TEXT_TYPES.indexOf(type) >= 0;
-    if (!isTab && (typing || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable)) return null;
-  }
-  return TAB_NAMES[index];
+  if (!plainKey(event) || !/^[1-5]$/.test(event.key)) return null;
+  return TAB_NAMES[Number(event.key) - 1];
+}
+
+var KEY_ACTIONS = { j: 'next', arrowright: 'next', k: 'prev', arrowleft: 'prev', a: 'accept', r: 'reject', n: 'unmarked', l: 'list' };
+
+// The Proposals-tab keys. No modifier, not in a text field, and a held key repeats only for next and previous.
+function keyToAction(event) {
+  if (!plainKey(event) || event.shiftKey) return null;
+  var name = event.key.toLowerCase();
+  var action = has(KEY_ACTIONS, name) ? KEY_ACTIONS[name] : null;
+  if (event.repeat && action !== 'next' && action !== 'prev') return null;
+  return action;
 }
 
 function browserName(userAgent) {
@@ -294,7 +309,7 @@ function startPage(doc, win) {
   doc.documentElement.classList.add('js');
   var messageNode = doc.getElementById('marks-msg');
   var size = makeSizer(doc, win);
-  // A new message can change the footer height, so the master/detail is sized again.
+  // A new message can change the footer height, so the focus view is sized again.
   function say(text) {
     if (messageNode) messageNode.textContent = text;
     size();
@@ -317,12 +332,23 @@ function startAll(doc, win, say, size) {
   function unhide(nodes) {
     for (var i = 0; i < nodes.length; i++) nodes[i].hidden = false;
   }
-  var early = [doc.getElementById('proposal-list'), doc.getElementById('proposal-filter')];
+  var early = [doc.getElementById('proposal-list'), doc.getElementById('proposal-filter'), doc.getElementById('focus-nav')];
   for (var e = 0; e < early.length; e++) if (early[e]) early[e].hidden = false;
   unhide(doc.querySelectorAll('[data-mark-row]'));
   startTabs(doc, win, size);
-  startProposals(doc);
-  startMarks(doc, win, say, size);
+  var view = startProposals(doc, win, size);
+  startMarks(doc, win, say, size, view);
+  doc.addEventListener('keydown', function (event) {
+    var tab = doc.getElementById('tab-proposals');
+    var action = tab && tab.checked ? keyToAction(event) : null;
+    if (!action) return;
+    if (typeof event.preventDefault === 'function') event.preventDefault();
+    if (action === 'next') view.go(1);
+    else if (action === 'prev') view.go(-1);
+    else if (action === 'unmarked') view.unmarked();
+    else if (action === 'list') view.drawer();
+    else if (view.toggle) view.toggle(action);
+  });
   size();
   var barNode = doc.getElementById('marks-bar');
   if (barNode && typeof win.ResizeObserver === 'function') {
@@ -334,7 +360,7 @@ function startAll(doc, win, say, size) {
   }
 }
 
-// Master/detail fills the window below its top edge and above the sticky footer. Does nothing when it cannot measure.
+// The focus view fills the window below its top edge and above the sticky footer. Does nothing when it cannot measure.
 function makeSizer(doc, win) {
   return function sizeMasterDetail() {
     var tab = doc.getElementById('tab-proposals');
@@ -399,64 +425,136 @@ function startTabs(doc, win, size) {
   }
 }
 
-function startProposals(doc) {
-  var details = typeof doc.querySelector === 'function' ? doc.querySelector('.proposal-details') : null;
+// One proposal at a time. Returns what the keys and startMarks use: go, unmarked, drawer, update and markId.
+function startProposals(doc, win, size) {
+  var box = doc.querySelector('.master-detail');
+  var details = doc.querySelector('.proposal-details');
   var items = doc.querySelectorAll('li[data-proposal-index]');
   var articles = doc.querySelectorAll('article[data-proposal-index]');
   var picks = doc.querySelectorAll('input[name=proposal-pick]');
   var filters = doc.querySelectorAll('input[name=proposal-filter]');
   var empty = doc.getElementById('proposal-empty');
+  var progress = doc.getElementById('focus-progress');
+  var text = doc.getElementById('focus-text');
+  var listButton = doc.getElementById('focus-list');
   var selected = null;
+  var view = {};
 
-  function reveal(index) {
+  function indexOf(item) { return item.getAttribute('data-proposal-index'); }
+
+  function visible() { return Array.prototype.filter.call(items, function (item) { return !item.hidden; }); }
+
+  function position(list) {
+    for (var i = 0; i < list.length; i++) if (indexOf(list[i]) === selected) return i;
+    return -1;
+  }
+
+  view.update = function (note) {
+    var list = visible();
+    var at = position(list) + 1;
+    var markable = 0;
+    var marked = 0;
+    for (var i = 0; i < list.length; i++) {
+      if (!list[i].getAttribute('data-mark-id')) continue;
+      markable++;
+      if (list[i].dataset && list[i].dataset.mark) marked++;
+    }
+    if (progress) {
+      progress.max = Math.max(list.length, 1);
+      progress.value = at;
+    }
+    if (text) text.textContent = list.length ? at + ' of ' + list.length + ' \u00b7 ' + markable + ' markable \u00b7 ' + marked + ' marked' + (note ? ' \u00b7 ' + note : '') : 'No proposals';
+    size();
+  };
+
+  view.markId = function () {
+    var list = visible();
+    var at = position(list);
+    return at < 0 ? null : list[at].getAttribute('data-mark-id');
+  };
+
+  function reveal() {
+    if (!box || !box.classList.contains('drawer-open')) return;
     for (var i = 0; i < items.length; i++) {
-      if (items[i].getAttribute('data-proposal-index') !== index || typeof items[i].scrollIntoView !== 'function') continue;
-      items[i].scrollIntoView({ block: 'nearest' });
+      if (indexOf(items[i]) === selected && typeof items[i].scrollIntoView === 'function') items[i].scrollIntoView({ block: 'nearest' });
     }
   }
 
   function select(index) {
-    var changed = index !== selected;
+    if (index !== selected && details) details.scrollTop = 0;
     selected = index;
-    if (changed && details) details.scrollTop = 0;
     var i;
     for (i = 0; i < articles.length; i++) {
       if (articles[i].getAttribute('data-proposal-index') === index) articles[i].classList.add('selected');
       else articles[i].classList.remove('selected');
     }
     for (i = 0; i < picks.length; i++) picks[i].checked = picks[i].value === index;
-    if (index !== null) reveal(index);
+    reveal();
+    view.update();
   }
 
-  function firstVisible() {
-    for (var i = 0; i < items.length; i++) if (!items[i].hidden) return items[i].getAttribute('data-proposal-index');
-    return null;
-  }
+  // Wraps at both ends, so no button is ever dead.
+  view.go = function (step) {
+    var list = visible();
+    if (list.length) select(indexOf(list[(position(list) + step + list.length) % list.length]));
+  };
+
+  view.unmarked = function () {
+    var list = visible();
+    var at = position(list);
+    for (var i = 1; i <= list.length; i++) {
+      var item = list[(at + i) % list.length];
+      if (!item.getAttribute('data-mark-id') || (item.dataset && item.dataset.mark)) continue;
+      select(indexOf(item));
+      return;
+    }
+    view.update('nothing left to mark here');
+  };
+
+  view.drawer = function (open) {
+    if (!box) return;
+    if (open === undefined) open = !box.classList.contains('drawer-open');
+    if (open) box.classList.add('drawer-open');
+    else box.classList.remove('drawer-open');
+    if (listButton) listButton.setAttribute('aria-expanded', open ? 'true' : 'false');
+    reveal();
+  };
 
   function applyFilter() {
     var value = 'all';
     for (var i = 0; i < filters.length; i++) if (filters[i].checked) value = filters[i].value;
     var keep = false;
     for (var j = 0; j < items.length; j++) {
-      var source = items[j].getAttribute('data-source');
-      items[j].hidden = !(value === 'all' || source === value);
-      if (!items[j].hidden && items[j].getAttribute('data-proposal-index') === selected) keep = true;
+      items[j].hidden = !(value === 'all' || items[j].getAttribute('data-source') === value);
+      if (!items[j].hidden && indexOf(items[j]) === selected) keep = true;
     }
-    if (!keep) select(firstVisible());
-    else reveal(selected);
-    if (empty) empty.hidden = firstVisible() !== null;
+    var list = visible();
+    if (!keep) select(list.length ? indexOf(list[0]) : null);
+    else view.update();
+    if (empty) empty.hidden = list.length > 0;
   }
 
+  function wire(id, work) {
+    var node = doc.getElementById(id);
+    if (node) node.addEventListener('click', work);
+  }
+  wire('focus-prev', function () { view.go(-1); });
+  wire('focus-next', function () { view.go(1); });
+  wire('focus-unmarked', view.unmarked);
+  wire('focus-list', function () { view.drawer(); });
+  // A click on a list row, also on the shown one. A narrow window closes the drawer, which covers the proposal there.
   for (var p = 0; p < picks.length; p++) {
-    picks[p].addEventListener('change', function (event) {
-      if (event.currentTarget.checked) select(event.currentTarget.value);
+    picks[p].addEventListener('click', function (event) {
+      select(event.currentTarget.value);
+      if (win.innerWidth < NARROW_PX) view.drawer(false);
     });
   }
   for (var f = 0; f < filters.length; f++) filters[f].addEventListener('change', applyFilter);
   applyFilter();
+  return view;
 }
 
-function startMarks(doc, win, say, size) {
+function startMarks(doc, win, say, size, focus) {
   var dataNode = doc.getElementById('marks-data');
   var bar = doc.getElementById('marks-bar');
   if (!dataNode || !bar) return;
@@ -502,6 +600,7 @@ function startMarks(doc, win, say, size) {
       var rowId = stateNodes[i].getAttribute('data-mark-state');
       stateNodes[i].textContent = has(rows, rowId) ? rowState(current, rows[rowId]) : '';
     }
+    focus.update();
     return current;
   }
 
@@ -671,12 +770,25 @@ function startMarks(doc, win, say, size) {
     else enqueue(function () { return save(false, asked); });
   }
 
-  for (var b = 0; b < boxes.length; b++) {
-    boxes[b].addEventListener('change', function (event) {
-      var asked = askWrite();
-      onTick(event.currentTarget, asked);
-    });
+  // The permission request comes first, while the click or key still has the user activation.
+  function tickBox(box) {
+    var asked = askWrite();
+    onTick(box, asked);
   }
+
+  for (var b = 0; b < boxes.length; b++) boxes[b].addEventListener('change', function (event) { tickBox(event.currentTarget); });
+
+  // The A and R keys: flip that box of the shown proposal. Nothing happens when it is not markable.
+  focus.toggle = function (decision) {
+    var id = focus.markId();
+    if (!id || !has(rows, id)) return;
+    for (var i = 0; i < boxes.length; i++) {
+      if (boxes[i].getAttribute('data-mark-id') !== id || boxes[i].getAttribute('data-mark-decision') !== decision) continue;
+      boxes[i].checked = !boxes[i].checked;
+      tickBox(boxes[i]);
+      return;
+    }
+  };
 
   refresh();
   if (hasPicker) {
@@ -756,7 +868,7 @@ function startMarks(doc, win, say, size) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { parseMarks: parseMarks, parseMarkBytes: parseMarkBytes, withMark: withMark, withoutMark: withoutMark, withDone: withDone, serialise: serialise, unchanged: unchanged, rowState: rowState, parseRows: parseRows, emptyState: emptyState, startPage: startPage, applyTick: applyTick, mergeTicks: mergeTicks, canDone: canDone, tabFromHash: tabFromHash, keyToTab: keyToTab, browserName: browserName, pickerDiagnosis: pickerDiagnosis };
+  module.exports = { parseMarks: parseMarks, parseMarkBytes: parseMarkBytes, withMark: withMark, withoutMark: withoutMark, withDone: withDone, serialise: serialise, unchanged: unchanged, rowState: rowState, parseRows: parseRows, emptyState: emptyState, startPage: startPage, applyTick: applyTick, mergeTicks: mergeTicks, canDone: canDone, tabFromHash: tabFromHash, keyToTab: keyToTab, keyToAction: keyToAction, browserName: browserName, pickerDiagnosis: pickerDiagnosis };
 }
 if (typeof document !== 'undefined' && typeof window !== 'undefined') {
   startPage(document, window);

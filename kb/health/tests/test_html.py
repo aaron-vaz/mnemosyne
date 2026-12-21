@@ -1013,7 +1013,8 @@ class MarksPageTests(UrlAsserts, unittest.TestCase):
         # When
         text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [queue_item(store="public")]})
         # Then
-        self.assertNotIn("<button", text)
+        self.assertEqual(4, text.count("<button"))
+        self.assertNotIn('id="marks-bar"', text)
         self.assertNotIn("data-mark-row", without_page_script(text))
         self.assertEqual([], json.loads(json_block(text)))
         self.assertEqual(1, len(re.findall(r"<script(?![^>]*application/json)", text)))
@@ -1105,13 +1106,73 @@ class MarksPageTests(UrlAsserts, unittest.TestCase):
         self.assertIn("height: var(--md-h, calc(100vh - 18rem))", master)
         self.assertNotRegex(html.STYLE, r"(?m)^\.master-detail[^{]*\{[^}]*sticky")
         self.assertRegex(html.STYLE, r"\.js \.proposal-head \{[^}]*position: sticky; top: 0")
-        self.assertEqual(2, len(re.findall(r"\.js \.proposal-(?:list|details) \{[^}]*height: 100%; min-height: 0; overflow: auto", html.STYLE)))
+        self.assertEqual(1, len(re.findall(r"\.js \.proposal-list \{[^}]*height: 100%; min-height: 0; overflow: auto", html.STYLE)))
+        self.assertRegex(html.STYLE, r"\.js \.proposal-details \{[^}]*height: 100%; min-height: 0; overflow-x: hidden; overflow-y: auto")
         self.assertNotRegex(html.STYLE, r"body\.has-marks \{[^}]*padding-bottom: var\(--footer-h\)")
         self.assertRegex(html.STYLE, r"\.js \.proposal-list \{[^}]*overscroll-behavior: contain")
         self.assertRegex(html.STYLE, r"\.js \.proposal-details \{[^}]*overscroll-behavior: contain")
         self.assertRegex(html.STYLE, r"\.js \.master-detail \{ margin-bottom: 0; \}")
         self.assertRegex(html.STYLE, r"\.js body \{ margin-bottom: 0; \}")
         self.assertRegex(html.STYLE, r"\.proposal-list \.mark-state \{ display: none; \}")
+
+    def test_focus_bar_holds_the_navigation_and_starts_hidden(self):
+        # When
+        text = self.render()
+        # Then
+        nav = re.search(r'<div class="focus-nav" id="focus-nav" hidden>.*?</div>', text, re.DOTALL).group(0)
+        for ident, key in (("focus-prev", "K"), ("focus-next", "J"), ("focus-unmarked", "N"), ("focus-list", "L")):
+            self.assertRegex(nav, r'<button type="button" id="%s"[^>]*>[A-Za-z ]+<kbd>%s</kbd></button>' % (ident, key))
+        self.assertIn('<progress id="focus-progress" max="1" value="0"></progress>', nav)
+        self.assertIn('id="focus-text" role="status"', nav)
+        self.assertIn('aria-expanded="false" aria-controls="proposal-list"', nav)
+        self.assertLess(text.index('class="proposals-bar"'), text.index('class="focus-bar"'))
+        self.assertLess(text.index('class="focus-bar"'), text.index('class="master-detail"'))
+        self.assertEqual(1, text.count('id="focus-nav"'))
+        self.assertNotIn("disabled", without_page_script(text))
+        self.assertNotIn("<progress", text.replace(nav, ""))
+
+    def test_no_focus_bar_without_proposals(self):
+        # When
+        text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": []})
+        missing = html.render(test_cli.snapshot("ok"), None, None)
+        # Then
+        for page in (text, missing):
+            self.assertNotIn('id="focus-nav"', page)
+            self.assertNotIn('class="master-detail"', page)
+
+    def test_the_detail_ticks_carry_the_key_hints_and_the_footer_lists_the_keys(self):
+        # When
+        text = self.render()
+        # Then
+        head = re.search(r'<header class="proposal-head">.*?</header>', text, re.DOTALL).group(0)
+        self.assertRegex(head, r'data-mark-decision="accept"> Approve<kbd>A</kbd></label>')
+        self.assertRegex(head, r'data-mark-decision="reject"> Reject<kbd>R</kbd></label>')
+        help_line = re.search(r'<p id="marks-help">.*?</p>', text, re.DOTALL).group(0)
+        for words in ("J or Right next", "K or Left previous", "A approve", "R reject", "N next unmarked", "L list"):
+            self.assertIn(words, help_line)
+
+    def test_every_proposal_is_large_and_stacked_without_the_script(self):
+        # Then
+        shown = re.search(r"(?m)^\.proposal \{[^}]*\}", html.STYLE).group(0)
+        self.assertRegex(shown, r"font-size: 1\.15rem; line-height: 1\.6")
+        self.assertNotIn("display: none", shown)
+        self.assertEqual(1, len(re.findall(r"\.js \.proposal \{ display: none; \}", html.STYLE)))
+        self.assertIn(".js .master-detail:not(.drawer-open) .proposal-list { display: none; }", html.STYLE)
+        self.assertRegex(html.STYLE, r"@media \(min-width: 60rem\) \{ \.js \.master-detail\.drawer-open \{ grid-template-columns: minmax\(280px, 360px\)")
+        self.assertRegex(html.STYLE, r"@media \(max-width: 59\.99rem\) \{ \.js \.master-detail\.drawer-open \.proposal-list \{ position: absolute")
+
+    def test_the_script_fits_the_limit_and_an_oversized_one_is_refused(self):
+        # Given
+        with tempfile.TemporaryDirectory() as directory:
+            big = os.path.join(directory, "big.js")
+            with open(big, "w", encoding="utf-8") as handle:
+                handle.write("x" * (html.SCRIPT_MAX_BYTES + 1))
+            # When
+            with mock.patch.object(html, "SCRIPT_PATH", big):
+                with self.assertRaises(ValueError):
+                    html.page_script()
+        # Then
+        self.assertLessEqual(len(html.page_script()), html.SCRIPT_MAX_BYTES)
 
     def test_article_puts_the_change_before_the_reason(self):
         # When
@@ -1150,7 +1211,8 @@ class MarksPageTests(UrlAsserts, unittest.TestCase):
         # Then
         bar = re.search(r'<div class="proposals-bar">.*?</div>', text, re.DOTALL).group(0)
         self.assertIn("waiting", bar)
-        self.assertIn('id="proposal-filter" hidden', bar)
+        focus = re.search(r'<div class="focus-bar">.*?<div class="master-detail">', text, re.DOTALL).group(0)
+        self.assertIn('id="proposal-filter" hidden', focus)
         self.assertEqual(1, text.count('<p class="proposal-empty" id="proposal-empty" hidden>No proposals match this filter.</p>'))
         self.assertLess(text.rindex("</article>"), text.index('id="proposal-empty"'))
         self.assertNotIn("disabled", without_page_script(text))

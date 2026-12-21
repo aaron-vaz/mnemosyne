@@ -24,7 +24,7 @@ REFRESH_SECONDS = 300
 ICON_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))), "docs", "assets", "mnemosyne.svg")
 SVG_NAMESPACE = "http://www.w3.org/2000/svg"
 SCRIPT_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "report_marks.js")
-SCRIPT_MAX_BYTES = 32768
+SCRIPT_MAX_BYTES = 36864
 HASH_RE = re.compile(r"[0-9a-f]{64}")
 NO_MARK_FLAGS = ("leak", "judge_leak", "needs_terminal")
 ICON_MAX_BYTES = 8192
@@ -150,24 +150,42 @@ tr:nth-child(even) td, tr:nth-child(even) th { background: var(--soft); }
 code { font: 0.9em ui-monospace, monospace; }
 [hidden] { display: none !important; }
 .tabs { position: relative; }
-.master-detail { margin: 0.8rem 0; }
+.master-detail { margin: 0.4rem 0; }
 .master-detail > * { min-width: 0; }
 .proposal-list { list-style: none; margin: 0; padding: 0; }
 .proposal-list li label.pick { display: block; padding: 0.4rem 0.6rem; cursor: pointer; overflow-wrap: anywhere; }
 .proposal-filter { display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; margin: 0.6rem 0; }
 .proposal-filter label { padding: 0.3rem 0.6rem; cursor: pointer; }
 .proposal-details { overflow-wrap: anywhere; }
-.js .master-detail { display: grid; grid-template-columns: minmax(260px, 360px) minmax(0, 1fr); gap: 1rem; align-items: stretch; height: var(--md-h, calc(100vh - 18rem)); }
+.js .master-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; align-items: stretch; position: relative; height: var(--md-h, calc(100vh - 18rem)); }
 .js .proposal-list { overscroll-behavior: contain; height: 100%; min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
-.js .proposal-details { overscroll-behavior: contain; height: 100%; min-height: 0; overflow: auto; }
-.js .proposal-head { position: sticky; top: 0; z-index: 1; background: var(--card); }
-.proposal-head { display: block; }
-.proposal-head h3 { margin: 0 0 0.3rem; }
-.proposal-head .mark-row, .proposal-head .not-markable { margin: 0.3rem 0; }
-.proposals-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.2rem 1.2rem; font-size: 0.85em; margin: 0.2rem 0; }
-.proposals-bar .proposal-filter { margin: 0; gap: 0.2rem 0.6rem; }
-.proposals-bar .proposal-filter label { padding: 0.1rem 0.3rem; }
+.js .master-detail:not(.drawer-open) .proposal-list { display: none; }
+@media (min-width: 60rem) { .js .master-detail.drawer-open { grid-template-columns: minmax(280px, 360px) minmax(0, 1fr); } }
+@media (max-width: 59.99rem) { .js .master-detail.drawer-open .proposal-list { position: absolute; z-index: 5; left: 0; top: 0; bottom: 0; width: min(360px, 92%); box-shadow: 0 6px 28px rgba(0, 0, 0, 0.4); } }
+.js .proposal-details { overscroll-behavior: contain; height: 100%; min-height: 0; overflow-x: hidden; overflow-y: auto; }
+.js .proposal-head { position: sticky; top: 0; z-index: 1; }
+.proposal-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 1.5rem; margin: -1.5rem -2rem 1.2rem; padding: 1.1rem 2rem 0.9rem; background: var(--card); border-bottom: 1px solid var(--line); border-radius: 12px 12px 0 0; }
+.proposal-head h3 { flex: 1 1 22rem; margin: 0; font-size: 1.45rem; line-height: 1.3; }
+.proposal-head .mark-row { flex: 0 0 auto; margin: 0; }
+.proposal-head .not-markable { flex: 1 1 100%; margin: 0; }
+.proposals-bar { font-size: 0.85em; margin: 0.2rem 0; }
+.focus-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 1rem; margin: 0.3rem 0; }
+.focus-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.5rem; }
+.focus-nav button { font: inherit; padding: 0.3rem 0.9rem; border-radius: 8px; border: 1px solid var(--line); background: var(--soft); color: inherit; cursor: pointer; }
+.focus-nav button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+.focus-nav button[aria-expanded=true] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.focus-nav progress { width: 5rem; height: 0.7rem; accent-color: var(--accent); }
+.focus-nav button kbd { color: inherit; opacity: 0.75; }
+.proposals-bar .proposal-filter, .focus-bar .proposal-filter { margin: 0; gap: 0.2rem 0.5rem; }
+.focus-bar .proposal-filter label { padding: 0.3rem 0.4rem; }
+.js #proposals h2 { display: none; }
 #proposals h2 { margin: 0.3rem 0; }
+kbd { font: 0.75em ui-monospace, monospace; padding: 0 0.35rem; margin-left: 0.4rem; border: 1px solid var(--line); border-radius: 4px; background: var(--soft); color: var(--neutral); }
+.proposal { padding: 1.5rem 2rem; font-size: 1.15rem; line-height: 1.6; overflow-wrap: anywhere; }
+.proposal p { margin: 0.7rem 0; }
+.proposal .diff { font-size: 1.05rem; line-height: 1.5; margin: 0.4rem 0; padding: 0.6rem 0.8rem; overflow-wrap: anywhere; }
+.proposal li { margin: 0.6rem 0; }
+.proposal table { width: auto; min-width: 18rem; }
 .proposal-list li { display: flex; flex-wrap: nowrap; align-items: center; gap: 0 0.4rem; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; font-size: 0.9em; }
 .proposal-list li > label.pick { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; flex: 1 1 0; min-width: 0; padding: 0.2rem 0.4rem; border-bottom: 0; line-height: 1.25; }
 .proposal-list li .list-marks, .proposal-list li .mark-state, .proposal-list li .list-marker { flex: 0 0 auto; font-size: 0.75em; }
@@ -190,15 +208,17 @@ body.has-marks { --footer-h: 4.5rem; }
 .js #page-msg { display: none; }
 .js #page-msg.error { display: block; color: var(--bad, var(--warn, inherit)); }
 .js .proposal { display: none; }
-.js .proposal.selected { display: block; }
+.js .proposal.selected { display: block; margin: 0; min-height: 100%; box-sizing: border-box; }
 pre { overflow: auto; white-space: pre; max-width: 100%; }
-.diff-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.5rem; }
+.diff-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
+@media (max-width: 40rem) { .diff-split { grid-template-columns: minmax(0, 1fr); } }
 .diff-split .diff { margin: 0.3rem 0; min-width: 0; }
 .diff-before::before, .diff-after::before { display: block; font: 0.75rem system-ui, sans-serif; color: var(--neutral); text-transform: uppercase; letter-spacing: 0.05em; }
 .diff-before::before { content: "before"; }
 .diff-after::before { content: "after"; }
 .mark-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin: 0.6rem 0; }
-.mark-row label { display: inline-block; padding: 0.45rem 1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); cursor: pointer; font-weight: 600; }
+.mark-row label { display: inline-block; padding: 0.55rem 1.3rem; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); cursor: pointer; font-weight: 600; font-size: 1.1rem; }
+.mark-row label input { width: 1.2rem; height: 1.2rem; vertical-align: -0.2rem; }
 .mark-row input, .proposal-list input, .proposal-filter input { margin-right: 0.4rem; }
 .mark-state { color: var(--neutral); font-size: 0.85em; }
 .marks-bar { display: none; position: sticky; bottom: 0; z-index: 10; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.8rem; background: var(--card); border-top: 2px solid var(--line); padding: 0.3rem 1rem; margin-top: 0.5rem; }
@@ -210,7 +230,7 @@ pre { overflow: auto; white-space: pre; max-width: 100%; }
 .tab-bar { display: flex; flex-wrap: wrap; gap: 0.3rem; border-bottom: 2px solid var(--line); margin: 0.8rem 0 1rem; }
 .tab { padding: 0.55rem 1.1rem; cursor: pointer; user-select: none; border: 1px solid transparent; border-bottom: none; border-radius: 8px 8px 0 0; color: var(--neutral); font-weight: 600; }
 .tab:hover { background: var(--soft); color: var(--fg); }
-.tab kbd { font: 0.75em ui-monospace, monospace; padding: 0 0.35rem; border: 1px solid var(--line); border-radius: 4px; background: var(--soft); margin-right: 0.3rem; }
+.tab kbd { margin: 0 0.3rem 0 0; }
 .tab .count { font-weight: 400; }
 .panel { display: none; }
 #tab-health:checked ~ main #health, #tab-usage:checked ~ main #usage, #tab-kb:checked ~ main #kb, #tab-reviewer:checked ~ main #reviewer, #tab-proposals:checked ~ main #proposals { display: block; }
@@ -746,8 +766,8 @@ def _proposal_label(item):
 
 def _mark_row(pid):
     return '<div class="mark-row" data-mark-row="%s" hidden>%s<span class="mark-state" data-mark-state="%s"></span></div>' % (
-        esc(pid), "".join('<label><input type="checkbox" data-mark-id="%s" data-mark-decision="%s"> %s</label>' % (esc(pid), decision, label)
-                          for decision, label in (("accept", "Approve"), ("reject", "Reject"))), esc(pid))
+        esc(pid), "".join('<label><input type="checkbox" data-mark-id="%s" data-mark-decision="%s"> %s<kbd>%s</kbd></label>' % (esc(pid), decision, label, key)
+                          for decision, label, key in (("accept", "Approve", "A"), ("reject", "Reject", "R"))), esc(pid))
 
 
 def _list_row(item, index, markable):
@@ -818,12 +838,20 @@ def _marks_bar(marks_path=None):
             '<span id="marks-msg" role="status"></span>'
             '<button type="button" id="marks-pick" class="primary">Pick review-marks.json</button>'
             '<button type="button" id="marks-done">Done reviewing</button>'
-            '<p id="marks-help">1 Pick review-marks.json (type the path with Ctrl+L on Linux, %s) &middot; 2 tick Approve or Reject &middot; 3 Done reviewing</p>'
+            '<p id="marks-help">1 Pick review-marks.json (type the path with Ctrl+L on Linux, %s) &middot; 2 tick Approve or Reject &middot; 3 Done reviewing &middot; keys: J or Right next, K or Left previous, A approve, R reject, N next unmarked, L list</p>'
             '<div id="marks-fallback" hidden><span id="marks-diagnosis"></span>'
             '<label>Load review-marks.json <input type="file" id="marks-load" accept=".json,application/json"></label>'
             '<button type="button" id="marks-download">Download review-marks.json</button>'
             '<p>Save the download over %s. Load the file first: without Load, the download drops marks already in the file.</p></div>'
             '</footer>') % (path, path)
+
+
+FOCUS_NAV = ('<div class="focus-nav" id="focus-nav" hidden>'
+             '<button type="button" id="focus-prev">Previous<kbd>K</kbd></button>'
+             '<button type="button" id="focus-next" class="primary">Next<kbd>J</kbd></button>'
+             '<progress id="focus-progress" max="1" value="0"></progress><span id="focus-text" role="status"></span>'
+             '<button type="button" id="focus-unmarked">Next unmarked<kbd>N</kbd></button>'
+             '<button type="button" id="focus-list" aria-expanded="false" aria-controls="proposal-list">List<kbd>L</kbd></button></div>')
 
 
 def _proposals_section(queue, marks_path=None):
@@ -856,9 +884,9 @@ def _proposals_section(queue, marks_path=None):
                       for value, label, count in (("all", "All", len(items)), ("session", "From sessions", sessions), ("monitor", "Upkeep", upkeep)))
     listing = "".join(_list_row(i, n, n in markable) for n, i in enumerate(items))
     details = "".join(_proposal(i, n in markable, n) for n, i in enumerate(items))
-    body = ('<div class="proposals-bar">%s<div class="proposal-filter" id="proposal-filter" hidden>%s</div></div>'
+    body = ('<div class="proposals-bar">%s</div><div class="focus-bar">%s<div class="proposal-filter" id="proposal-filter" hidden>%s</div></div>'
             '<div class="master-detail"><ol class="proposal-list" id="proposal-list" hidden>%s</ol><div class="proposal-details">%s'
-            '<p class="proposal-empty" id="proposal-empty" hidden>No proposals match this filter.</p></div></div>') % (counts_html, filters, listing, details)
+            '<p class="proposal-empty" id="proposal-empty" hidden>No proposals match this filter.</p></div></div>') % (counts_html, FOCUS_NAV, filters, listing, details)
     return head % body, rows
 
 

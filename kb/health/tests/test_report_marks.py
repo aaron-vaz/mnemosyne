@@ -49,12 +49,14 @@ class El {
     this.rect = this.attrs.rect || {top: 0, height: 0};
   }
   scrollIntoView(o) { this.scrolled.push(o); }
+  setAttribute(name, value) { this.attrs[name] = value; }
   getBoundingClientRect() { return this.rect; }
   getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null; }
   addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
   emit(type, extra) {
-    const event = Object.assign({currentTarget: this, target: this, type}, extra || {});
+    const event = Object.assign({currentTarget: this, target: this, type, prevented: 0, preventDefault() { this.prevented++; }}, extra || {});
     (this.listeners[type] || []).forEach((fn) => fn(event));
+    return event;
   }
   click() { this.clicks++; this.emit('click'); }
   tick(value) { this.checked = value; this.emit('change'); }
@@ -84,6 +86,10 @@ function makeDoc(opts) {
   add(new El({}, true), 'proposal-empty');
   add(new El({}, true), 'proposal-list');
   add(new El({}, true), 'proposal-filter');
+  add(new El({}, true), 'focus-nav');
+  ['focus-prev', 'focus-next', 'focus-unmarked', 'focus-list'].forEach((k) => add(new El({tag: 'button', id: k}), k));
+  add(new El({tag: 'progress'}), 'focus-progress');
+  add(new El({}), 'focus-text');
   const tabs = ['health', 'usage', 'kb', 'reviewer', 'proposals'].map((n) => add(new El({tag: 'input', id: 'tab-' + n, name: 'tab'}), 'tab-' + n));
   let activeTab = null;
   tabs.forEach((t) => Object.defineProperty(t, 'checked', {get: () => activeTab === t, set: (v) => { if (v) activeTab = t; }}));
@@ -119,6 +125,7 @@ function makeDoc(opts) {
   doc.getElementById = (id) => ids[id] || null;
   const win = {
     innerHeight: opts.innerHeight || 900,
+    innerWidth: opts.innerWidth || 1600,
     scrollY: 0,
     location: {hash: opts.hash || '', protocol: 'file:'},
     navigator: {userAgent: opts.ua || 'Mozilla/5.0 Chrome/120.0 Safari/537.36'},
@@ -166,6 +173,9 @@ function start(opts) {
   page.box = (id, d) => page.boxes.find((b) => b.attrs['data-mark-id'] === id && b.attrs['data-mark-decision'] === d && !b.attrs.where);
   page.listBox = (id, d) => page.boxes.find((b) => b.attrs['data-mark-id'] === id && b.attrs['data-mark-decision'] === d && b.attrs.where === 'list');
   page.msg = () => page.ids['marks-msg'].textContent;
+  page.selected = () => page.arts.map((a, i) => a.classList.contains('selected') ? i : -1).filter((i) => i >= 0);
+  page.key = (key, extra) => page.doc.emit('keydown', Object.assign({key, target: page.doc.body}, extra || {}));
+  page.text = () => page.ids['focus-text'].textContent;
   return page;
 }
 """
@@ -307,6 +317,226 @@ class LogicTests(ReportMarksTestCase):
         self.assertEqual("other, other:, file picker missing", results["badProtocol"])
 
 
+class FocusTests(ReportMarksTestCase):
+    def test_navigation_wraps_and_the_progress_text_counts_the_filter(self):
+        # Given
+        body = r"""
+        const page = start({picker: async () => []});
+        const bar = page.ids['focus-progress'];
+        out('start', [page.selected(), page.text(), bar.max, bar.value]);
+        page.ids['focus-next'].click();
+        out('next', [page.selected(), page.text(), bar.value, page.picks.map((p) => p.checked)]);
+        page.ids['focus-next'].click();
+        page.ids['focus-next'].click();
+        out('wrapNext', page.selected());
+        page.ids['focus-prev'].click();
+        out('wrapPrev', page.selected());
+        page.ids.details.scrollTop = 70;
+        page.ids['focus-prev'].click();
+        out('scrollReset', page.ids.details.scrollTop);
+        page.filters[1].checked = true; page.filters[0].checked = false; page.filters[1].emit('change');
+        out('filtered', [page.selected(), page.text(), bar.max]);
+        page.filters[2].checked = true; page.filters[1].checked = false; page.filters[2].emit('change');
+        out('goesToFirstVisible', [page.selected(), page.text()]);
+        page.lis.forEach((l) => { l.attrs['data-source'] = 'other'; });
+        page.filters[1].checked = true; page.filters[2].checked = false; page.filters[1].emit('change');
+        out('empty', [page.selected(), page.text(), page.ids['proposal-empty'].hidden]);
+        page.ids['focus-next'].click();
+        page.key('j');
+        page.ids['focus-unmarked'].click();
+        out('emptyNav', page.selected());
+        out('disabled', page.all.filter((e) => e.disabled === true).length);
+        """
+        # When
+        results = self.run_js(body)
+        # Then
+        self.assertEqual([[0], "1 of 3 \u00b7 2 markable \u00b7 0 marked", 3, 1], results["start"])
+        self.assertEqual([[1], "2 of 3 \u00b7 2 markable \u00b7 0 marked", 2, [False, True, False]], results["next"])
+        self.assertEqual([0], results["wrapNext"])
+        self.assertEqual([2], results["wrapPrev"])
+        self.assertEqual(0, results["scrollReset"])
+        self.assertEqual([[0], "1 of 1 \u00b7 1 markable \u00b7 0 marked", 1], results["filtered"])
+        self.assertEqual([[1], "1 of 1 \u00b7 1 markable \u00b7 0 marked"], results["goesToFirstVisible"])
+        self.assertEqual([[], "No proposals", False], results["empty"])
+        self.assertEqual([], results["emptyNav"])
+        self.assertEqual(0, results["disabled"])
+
+    def test_next_unmarked_skips_marked_and_unmarkable_rows_and_wraps(self):
+        # Given
+        body = r"""
+        const page = start({picker: async () => []});
+        page.box('m1-1', 'accept').tick(true);
+        out('marked', page.text());
+        page.ids['focus-unmarked'].click();
+        out('first', [page.selected(), page.text()]);
+        page.box('m1-2', 'reject').tick(true);
+        out('bothMarked', page.text());
+        page.ids['focus-unmarked'].click();
+        out('none', [page.selected(), page.text()]);
+        page.listBox('m1-1', 'accept').tick(false);
+        page.ids['focus-unmarked'].click();
+        out('wrapped', [page.selected(), page.text()]);
+        """
+        # When
+        results = self.run_js(body)
+        # Then
+        self.assertEqual("1 of 3 \u00b7 2 markable \u00b7 1 marked", results["marked"])
+        self.assertEqual([[1], "2 of 3 \u00b7 2 markable \u00b7 1 marked"], results["first"])
+        self.assertEqual("2 of 3 \u00b7 2 markable \u00b7 2 marked", results["bothMarked"])
+        self.assertEqual([[1], "2 of 3 \u00b7 2 markable \u00b7 2 marked \u00b7 nothing left to mark here"], results["none"])
+        self.assertEqual([[0], "1 of 3 \u00b7 2 markable \u00b7 1 marked"], results["wrapped"])
+
+    def test_keys_navigate_toggle_and_keep_out_of_the_way(self):
+        # Given
+        body = r"""
+        const page = start({tab: 'tab-proposals', picker: async () => []});
+        const ev = (key, extra) => page.key(key, extra);
+        out('j', [ev('j').prevented, page.selected()]);
+        out('right', [ev('ArrowRight').prevented, page.selected()]);
+        out('k', [ev('K').prevented, page.selected()]);
+        out('left', [ev('ArrowLeft').prevented, page.selected()]);
+        out('n', [ev('n').prevented, page.selected()]);
+        out('l', [ev('l').prevented, page.detail.classList.contains('drawer-open'), page.ids['focus-list'].attrs['aria-expanded']]);
+        ev('L');
+        out('lAgain', [page.detail.classList.contains('drawer-open'), page.ids['focus-list'].attrs['aria-expanded']]);
+        page.picks[0].emit('click');
+        ev('a');
+        out('a', [page.box('m1-1', 'accept').checked, page.lis[0].dataset.mark, page.msg()]);
+        ev('r');
+        out('r', [page.box('m1-1', 'accept').checked, page.box('m1-1', 'reject').checked, page.lis[0].dataset.mark]);
+        ev('r');
+        out('rOff', [page.box('m1-1', 'reject').checked, page.lis[0].dataset.mark]);
+        const before = page.selected();
+        const ignored = [
+          ev('j', {ctrlKey: true}), ev('j', {metaKey: true}), ev('j', {altKey: true}), ev('j', {shiftKey: true}),
+          ev('j', {target: {tagName: 'INPUT', type: 'text'}}), ev('a', {target: {tagName: 'TEXTAREA'}}), ev('n', {target: {tagName: 'SELECT'}}),
+          ev('l', {target: {tagName: 'DIV', isContentEditable: true}}), ev('j', {isComposing: true}), ev('x'), ev('a', {repeat: true}),
+        ].map((e) => e.prevented);
+        out('ignored', [ignored, page.selected().join() === before.join(), page.box('m1-1', 'accept').checked]);
+        ev('j', {repeat: true});
+        out('repeatNext', page.selected());
+        ev('3');
+        out('numbers', [page.tabs.filter((t) => t.checked).map((t) => t.id)]);
+        page.tabs[0].checked = true;
+        const off = [ev('j').prevented, ev('a').prevented, page.selected()];
+        out('otherTab', off);
+        page.tabs[4].checked = true;
+        page.picks[2].emit('click');
+        ev('a');
+        out('notMarkable', [page.selected(), page.lis.map((l) => l.dataset.mark), page.msg()]);
+        out('disabled', page.all.filter((e) => e.disabled === true).length);
+        """
+        # When
+        results = self.run_js(body)
+        # Then
+        self.assertEqual([1, [1]], results["j"])
+        self.assertEqual([1, [2]], results["right"])
+        self.assertEqual([1, [1]], results["k"])
+        self.assertEqual([1, [0]], results["left"])
+        self.assertEqual([1, [1]], results["n"])
+        self.assertEqual([1, True, "true"], results["l"])
+        self.assertEqual([False, "false"], results["lAgain"])
+        self.assertEqual([True, "accept", "1 marked, not saved yet. Pick review-marks.json to save."], results["a"])
+        self.assertEqual([False, True, "reject"], results["r"])
+        self.assertEqual([False, ""], results["rOff"])
+        self.assertEqual([[0] * 11, True, False], results["ignored"])
+        self.assertEqual([1], results["repeatNext"])
+        self.assertEqual([["tab-kb"]], results["numbers"])
+        self.assertEqual([0, 0, [1]], results["otherTab"])
+        self.assertEqual([[2], ["", "", None], "0 marked, not saved yet. Pick review-marks.json to save."], results["notMarkable"])
+        self.assertEqual(0, results["disabled"])
+
+    def test_a_key_tick_asks_for_write_access_before_anything_else(self):
+        # Given
+        body = r"""
+        const handle = makeHandle('review-marks.json', marksJson([]));
+        handle.perm = 'prompt';
+        handle.reqPerm = 'denied';
+        const page = start({tab: 'tab-proposals', picker: async () => [handle]});
+        page.ids['marks-pick'].click();
+        await settle();
+        handle.reqPerm = 'granted';
+        handle.log.length = 0;
+        page.key('a');
+        out('sync', handle.log.slice());
+        await settle();
+        out('log', handle.log.slice());
+        out('written', JSON.parse(handle.text).marks.map((m) => m.id + ':' + m.decision));
+        """
+        # When
+        results = self.run_js(body)
+        # Then
+        self.assertEqual(["request"], results["sync"])
+        self.assertEqual(["request", "write"], results["log"])
+        self.assertEqual(["m1-1:accept"], results["written"])
+
+    def test_the_drawer_toggles_and_a_row_click_closes_it_only_on_a_narrow_window(self):
+        # Given
+        body = r"""
+        const wide = start({picker: async () => []});
+        const open = (page) => page.detail.classList.contains('drawer-open');
+        out('closed', open(wide));
+        wide.ids['focus-list'].click();
+        out('opened', [open(wide), wide.ids['focus-list'].attrs['aria-expanded']]);
+        wide.picks[1].checked = true; wide.picks[1].emit('click');
+        out('wideRow', [open(wide), wide.selected()]);
+        wide.picks[1].emit('click');
+        out('sameRow', [open(wide), wide.selected()]);
+        wide.ids['focus-list'].click();
+        out('closedAgain', [open(wide), wide.ids['focus-list'].attrs['aria-expanded']]);
+        const narrow = start({innerWidth: 700, picker: async () => []});
+        narrow.ids['focus-list'].click();
+        narrow.picks[2].checked = true; narrow.picks[2].emit('click');
+        out('narrowRow', [open(narrow), narrow.selected(), narrow.ids['focus-list'].attrs['aria-expanded']]);
+        narrow.ids['focus-list'].click();
+        narrow.picks[2].emit('click');
+        out('narrowSame', open(narrow));
+        out('ticksKeepSelection', (() => { narrow.listBox('m1-1', 'accept').tick(true); return narrow.selected(); })());
+        """
+        # When
+        results = self.run_js(body)
+        # Then
+        self.assertFalse(results["closed"])
+        self.assertEqual([True, "true"], results["opened"])
+        self.assertEqual([True, [1]], results["wideRow"])
+        self.assertEqual([True, [1]], results["sameRow"])
+        self.assertEqual([False, "false"], results["closedAgain"])
+        self.assertEqual([False, [2], "false"], results["narrowRow"])
+        self.assertFalse(results["narrowSame"])
+        self.assertEqual([2], results["ticksKeepSelection"])
+
+    def test_a_missing_focus_bar_does_not_break_the_page(self):
+        # Given
+        body = r"""
+        const page = makeDoc({tab: 'tab-proposals', picker: async () => []});
+        ['focus-prev', 'focus-next', 'focus-unmarked', 'focus-list', 'focus-progress', 'focus-text'].forEach((k) => { delete page.ids[k]; });
+        page.doc.querySelector = (sel) => (sel === '.proposal-details' ? page.ids.details : null);
+        logic.startPage(page.doc, page.win);
+        page.doc.emit('keydown', {key: 'l', target: page.doc.body});
+        page.doc.emit('keydown', {key: 'j', target: page.doc.body});
+        out('js', page.doc.documentElement.classList.contains('js'));
+        out('selected', page.arts.map((a) => a.classList.contains('selected')));
+        """
+        # When
+        results = self.run_js(body)
+        # Then
+        self.assertTrue(results["js"])
+        self.assertEqual([False, True, False], results["selected"])
+
+    def test_key_actions_pure(self):
+        # Given
+        body = r"""
+        const k = (key, extra) => logic.keyToAction(Object.assign({key}, extra || {}));
+        out('actions', ['j', 'J', 'ArrowRight', 'k', 'ArrowLeft', 'a', 'R', 'n', 'l', 'x', 'constructor', '1', 'Enter'].map((key) => k(key)));
+        out('guards', [k('j', {ctrlKey: true}), k('j', {shiftKey: true}), k('j', {target: {tagName: 'INPUT', type: 'search'}}), k('j', {target: {tagName: 'INPUT', type: 'checkbox'}}), k('j', {target: {tagName: 'INPUT', type: 'radio'}}), k('j', {target: {tagName: 'BUTTON'}}), logic.keyToAction(null), logic.keyToAction({})]);
+        """
+        # When
+        results = self.run_js(body)
+        # Then
+        self.assertEqual(["next", "next", "next", "prev", "prev", "accept", "reject", "unmarked", "list", None, None, None, None], results["actions"])
+        self.assertEqual([None, None, None, "next", "next", "next", None, None], results["guards"])
+
+
 class PageTests(ReportMarksTestCase):
     def test_start_enables_and_unhides_everything(self):
         # Given
@@ -314,7 +544,7 @@ class PageTests(ReportMarksTestCase):
         const page = start({picker: async () => []});
         out('disabled', page.all.filter((e) => e.disabled === true).length);
         out('js', page.doc.documentElement.classList.contains('js'));
-        out('hidden', ['marks-bar', 'proposal-list', 'proposal-filter'].map((k) => page.ids[k].hidden));
+        out('hidden', ['marks-bar', 'proposal-list', 'proposal-filter', 'focus-nav'].map((k) => page.ids[k].hidden));
         out('rows', page.rowEls.map((r) => r.hidden));
         out('fallback', page.ids['marks-fallback'].hidden);
         out('pick', page.ids['marks-pick'].hidden);
@@ -326,7 +556,7 @@ class PageTests(ReportMarksTestCase):
         # Then
         self.assertEqual(0, results["disabled"])
         self.assertTrue(results["js"])
-        self.assertEqual([False] * 3, results["hidden"])
+        self.assertEqual([False] * 4, results["hidden"])
         self.assertEqual([False] * 3, results["rows"])
         self.assertTrue(results["fallback"])
         self.assertFalse(results["pick"])
@@ -404,7 +634,7 @@ class PageTests(ReportMarksTestCase):
         page.tabs[3].emit('change');
         out('replace', page.win.history.calls);
         out('firstSelected', page.arts.map((a) => a.classList.contains('selected')));
-        page.picks[1].checked = true; page.picks[1].emit('change');
+        page.picks[1].checked = true; page.picks[1].emit('click');
         out('picked', page.arts.map((a) => a.classList.contains('selected')));
         page.filters[1].checked = true; page.filters[0].checked = false; page.filters[1].emit('change');
         out('filtered', [page.lis.map((l) => l.hidden), page.arts.map((a) => a.classList.contains('selected'))]);
@@ -470,7 +700,9 @@ class PageTests(ReportMarksTestCase):
         body = r"""
         const page = start({picker: async () => []});
         out('start', [page.ids['proposal-empty'].hidden, page.lis[0].scrolled.slice()]);
-        page.picks[1].checked = true; page.picks[1].emit('change');
+        page.ids['focus-list'].click();
+        out('opened', page.lis[0].scrolled.slice());
+        page.picks[1].checked = true; page.picks[1].emit('click');
         out('picked', page.lis[1].scrolled.slice());
         page.lis.forEach((l) => { l.attrs['data-source'] = 'other'; });
         page.filters[1].checked = true; page.filters[0].checked = false; page.filters[1].emit('change');
@@ -481,7 +713,8 @@ class PageTests(ReportMarksTestCase):
         # When
         results = self.run_js(body)
         # Then
-        self.assertEqual([True, [{"block": "nearest"}]], results["start"])
+        self.assertEqual([True, []], results["start"])
+        self.assertEqual([{"block": "nearest"}], results["opened"])
         self.assertEqual([{"block": "nearest"}], results["picked"])
         self.assertEqual([[True, True, True], False], results["none"])
         self.assertTrue(results["again"])
@@ -493,9 +726,9 @@ class PageTests(ReportMarksTestCase):
         const d = page.ids.details;
         out('start', d.scrollTop);
         d.scrollTop = 80;
-        page.picks[0].checked = true; page.picks[0].emit('change');
+        page.picks[0].checked = true; page.picks[0].emit('click');
         out('same', d.scrollTop);
-        page.picks[1].checked = true; page.picks[1].emit('change');
+        page.picks[1].checked = true; page.picks[1].emit('click');
         out('changed', d.scrollTop);
         d.scrollTop = 80;
         page.filters[0].emit('change');
