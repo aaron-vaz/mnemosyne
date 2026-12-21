@@ -201,7 +201,8 @@ pre { overflow: auto; white-space: pre; max-width: 100%; }
 .mark-row label { display: inline-block; padding: 0.45rem 1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); cursor: pointer; font-weight: 600; }
 .mark-row input, .proposal-list input, .proposal-filter input { margin-right: 0.4rem; }
 .mark-state { color: var(--neutral); font-size: 0.85em; }
-.marks-bar { position: sticky; bottom: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.8rem; background: var(--card); border-top: 2px solid var(--line); padding: 0.3rem 1rem; margin-top: 0.5rem; }
+.marks-bar { display: none; position: sticky; bottom: 0; z-index: 10; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.8rem; background: var(--card); border-top: 2px solid var(--line); padding: 0.3rem 1rem; margin-top: 0.5rem; }
+#tab-proposals:checked ~ .marks-bar { display: flex; }
 .marks-bar button { font: inherit; padding: 0.15rem 0.8rem; border-radius: 6px; border: 1px solid var(--line); background: var(--soft); color: inherit; cursor: pointer; }
 .marks-bar button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
 .marks-bar p, .marks-bar #marks-fallback { flex-basis: 100%; margin: 0; font-size: 0.75em; color: var(--neutral); }
@@ -826,7 +827,7 @@ def _marks_bar(marks_path=None):
 
 
 def _proposals_section(queue, marks_path=None):
-    """The Proposals section. An untrusted or missing queue gives 'not available yet'; bad items are skipped. The marks footer is built apart (_marks_bar), since it sits after the tabs."""
+    """The Proposals section. An untrusted or missing queue gives 'not available yet'; bad items are skipped. The marks footer is built apart (_marks_bar) and sits last in the tab set."""
     head = '<section id="proposals" class="panel"><h2>Proposals</h2>%s</section>'
     if not isinstance(queue, dict) or type(queue.get("version")) is not int or queue["version"] != 1 or not isinstance(queue.get("items"), list):
         return head % '<p class="muted">Proposals: not available yet</p>', []
@@ -904,13 +905,13 @@ def _proposal_count(queue):
     return max(shown, int(waiting) if waiting is not None else 0)
 
 
-def _tabs(panels, queue):
-    """The CSS-only tab set: radios first, then the labels, then the panels, so :checked ~ reaches both."""
+def _tabs(panels, queue, bar=""):
+    """The CSS-only tab set: radios first, then the labels, then the panels, then the marks footer, so :checked ~ reaches all of them. The footer is shown by CSS only on the Proposals tab."""
     count = _proposal_count(queue)
     radios = "".join('<input type="radio" name="tab" id="tab-%s" class="tab-input"%s>' % (name, " checked" if n == 0 else "") for n, (name, _) in enumerate(TABS))
     labels = "".join('<label for="tab-%s" class="tab" data-tab="%s"><kbd>%d</kbd> %s%s</label>' % (
         name, name, n + 1, title, '<span class="count"> %d</span>' % count if name == "proposals" and count > 0 else "") for n, (name, title) in enumerate(TABS))
-    return '<div class="tabs">%s<nav class="tab-bar">%s</nav><main>%s</main></div>' % (radios, labels, "".join(panels))
+    return '<div class="tabs">%s<nav class="tab-bar">%s</nav><main>%s</main>%s</div>' % (radios, labels, "".join(panels), bar)
 
 
 PAGE_MSG = ('<p id="page-msg" class="page-msg">The page script did not run. Tabs still work; to mark proposals use the kb-learn review commands shown on each proposal.</p>')
@@ -931,4 +932,4 @@ def render(snapshot, insights=None, queue=None, marks_path=None):
             '<header>%s<div class="title"><h1>Mnemosyne</h1><span class="muted">Snapshot %s. Terminal view: <code>kb/mnemosyne status</code></span></div>%s</header>'
             '%s%s%s%s<script>%s</script></body></html>\n') % (
         csp_for(script), "" if rows else '<meta http-equiv="refresh" content="%d">' % REFRESH_SECONDS, icon_link(), STYLE, ' class="has-marks"' if rows else "", icon_inline(), esc(snap.get("generated", "unknown")), _badge(snap.get("level")),
-        _strip(snap.get("cards")), PAGE_MSG, _tabs(panels, queue), _marks_bar(marks_path) + data_block(rows) if rows else data_block(rows), script)
+        _strip(snap.get("cards")), PAGE_MSG, _tabs(panels, queue, _marks_bar(marks_path) if rows else ""), data_block(rows), script)

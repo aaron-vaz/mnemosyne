@@ -929,6 +929,21 @@ class MarksPageTests(UrlAsserts, unittest.TestCase):
         self.assertGreater(text.index('id="marks-bar"'), text.index("</main>"))
         self.assertIn("1 Pick review-marks.json (type the path with Ctrl+L on Linux, ~/.local/state/mnemosyne/monitor/review-marks.json) &middot; 2 tick Approve or Reject &middot; 3 Done reviewing", text)
 
+    def test_the_footer_shows_only_on_the_proposals_tab(self):
+        # Given
+        text = self.render()
+        shell = without_page_script(text)
+        # When
+        tabs = shell[shell.index('<div class="tabs">'):shell.index("</main>")]
+        # Then
+        self.assertRegex(html.STYLE, r"(?m)^\.marks-bar \{ display: none;")
+        self.assertIn("#tab-proposals:checked ~ .marks-bar { display: flex; }", html.STYLE)
+        self.assertNotIn("marks-bar", tabs)
+        footer_at = shell.index('id="marks-bar"')
+        self.assertGreater(footer_at, shell.index("</main>"))
+        self.assertLess(footer_at, shell.index("</div>", shell.index("</main>")))
+        self.assertLess(shell.index('id="tab-proposals"'), footer_at)
+
     def test_the_marks_path_is_shown_escaped(self):
         # When
         text = html.render(test_cli.snapshot("ok"), None, marks_queue(), marks_path="/x/<script>&'\"")
