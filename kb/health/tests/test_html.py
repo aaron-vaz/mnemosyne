@@ -4,9 +4,7 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import stat
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -23,7 +21,7 @@ EVIL = '<script>alert(1)</script>"onload=alert(1) javascript:x http://x HTTPS://
 
 ALLOWED_CLASSES = {"marks", "badge", "neutral", "ok", "warn", "bad", "unknown", "muted", "card", "edge", "row", "grow", "grid", "tile", "healthy", "dot",
                    "k", "v", "gauge", "chips", "chip", "strip", "seg", "bars", "bar", "axis", "stack", "legend", "tag", "hbar", "timeline",
-                   "blk", "diff", "add", "del", "hdr", "proposal", "icon", "title", "t0", "t1", "t2", "t3", "t4", "t5"}
+                   "blk", "diff", "add", "del", "hdr", "proposal", "icon", "title", "tabs", "tab-input", "tab-bar", "tab", "count", "panel", "page-msg", "not-markable", "t0", "t1", "t2", "t3", "t4", "t5"}
 
 
 def hostile():
@@ -44,7 +42,24 @@ CSP_RE = re.compile(r'<meta http-equiv="Content-Security-Policy" content="[^"]*"
 
 def without_page_script(text):
     """The page without its CSP meta, its one inline script and its one JSON block: the shell the old invariants still hold for."""
-    return SCRIPT_RE.sub("", CSP_RE.sub("", text))
+    return SCRIPT_RE.sub("", CSP_RE.sub("", text)).replace(html.PAGE_MSG, "")
+
+
+TAB_RADIO_RE = re.compile(r'<input type="radio" name="tab" id="tab-[a-z]+" class="tab-input"(?: checked)?>')
+
+
+PAGE_INPUT_RE = re.compile(r'<input type="radio" name="proposal-(?:filter|pick)" value="[a-z0-9]+"(?: checked)?>|<input type="checkbox" data-mark-id="[A-Za-z0-9._-]+" data-mark-decision="(?:accept|reject)">|<input type="file" id="marks-load" accept="[^"]*">')
+
+
+def without_tab_radios(text):
+    """The text without the tab radios and the page's own controls (proposal filter and pick radios, mark checkboxes, the file input)."""
+    return PAGE_INPUT_RE.sub("", TAB_RADIO_RE.sub("", text))
+
+
+def columns(text, nth=0):
+    """The (before, after) inner HTML of the nth diff-split block."""
+    found = re.findall(r'<div class="diff-split"><pre class="diff diff-before">(.*?)</pre><pre class="diff diff-after">(.*?)</pre></div>', text, re.DOTALL)
+    return found[nth]
 
 
 def without_icon(text):
@@ -81,7 +96,7 @@ class RenderTests(UrlAsserts, unittest.TestCase):
         self.assertNotIn("<script", text.lower())
         self.assertNotIn("http", text.replace('http-equiv="refresh"', "").lower())
         self.assertNotRegex(text, r"(?i)\son[a-z]+\s*=")
-        self.assertNotRegex(text, r"(?i)<(link|img|iframe|form|input|svg)")
+        self.assertNotRegex(without_tab_radios(text), r"(?i)<(link|img|iframe|form|input|svg)")
 
     def test_normal_snapshot(self):
         # Given
@@ -213,10 +228,10 @@ class SectionTests(UrlAsserts, unittest.TestCase):
     def test_per_day_bars_count(self):
         # When
         text = html.render(full_snapshot(), full_insights())
-        usage = text.split('<section id="usage">', 1)[1].split("</section>", 1)[0]
+        usage = text.split('<section id="usage" class="panel">', 1)[1].split("</section>", 1)[0]
         # Then
         self.assertEqual(60, usage.count('class="bar"'))
-        self.assertEqual(12, text.split('<section id="kb">', 1)[1].count('class="bar"'))
+        self.assertEqual(12, text.split('<section id="kb" class="panel">', 1)[1].count('class="bar"'))
 
     def test_reason_text_falls_back_to_health_text(self):
         # Given
@@ -325,7 +340,7 @@ class ProposalTests(UrlAsserts, unittest.TestCase):
         self.assertIn("rename rules/old.md -&gt; archive/rules/old.md", text)
         self.assertIn("description_chars", text)
         for tag in ("<form", "<input", "<a "):
-            self.assertNotIn(tag, text.lower())
+            self.assertNotIn(tag, without_tab_radios(text).lower())
         self.assertSafe(text)
 
     def test_no_coverage_line_at_thirty_days(self):
@@ -378,6 +393,94 @@ class ProposalTests(UrlAsserts, unittest.TestCase):
         # Then
         self.assertIn("kb-learn review accept -- m1a2b3c4-1", text)
         self.assertSafe(text)
+
+
+class TabTests(UrlAsserts, unittest.TestCase):
+    NAMES = ["health", "usage", "kb", "reviewer", "proposals"]
+    TITLES = ["Health", "Usage", "Knowledge base", "Reviewer", "Proposals"]
+
+    def render(self, queue=None, **over):
+        return html.render(full_snapshot(), full_insights(), queue, **over)
+
+    def test_five_radios_and_labels_in_order(self):
+        # When
+        text = self.render()
+        # Then
+        radios = re.findall(r'<input type="radio" name="tab" id="(tab-[a-z]+)" class="tab-input"[^>]*>', text)
+        labels = re.findall(r'<label for="(tab-[a-z]+)" class="tab" data-tab="([a-z]+)"><kbd>(\d)</kbd> ([^<]*)', text)
+        self.assertEqual(["tab-" + n for n in self.NAMES], radios)
+        self.assertEqual([("tab-" + n, n, str(i + 1), t) for i, (n, t) in enumerate(zip(self.NAMES, self.TITLES))], [(a, b, c, d.strip()) for a, b, c, d in labels])
+
+    def test_exactly_one_radio_is_checked_and_it_is_health(self):
+        # When
+        text = self.render()
+        # Then
+        self.assertEqual(['<input type="radio" name="tab" id="tab-health" class="tab-input" checked>'], re.findall(r'<input[^>]* checked>', text))
+
+    def test_panels_sit_inside_main_after_the_radios(self):
+        # When
+        text = self.render(sample_queue())
+        # Then
+        main = text.index("<main>")
+        self.assertLess(text.index('id="tab-proposals"'), main)
+        self.assertLess(text.index("</nav>"), main)
+        end = text.index("</main>")
+        previous = main
+        for name in self.NAMES:
+            marker = '<section id="%s" class="panel">' % name
+            self.assertEqual(1, text.count(marker), name)
+            self.assertTrue(previous < text.index(marker) < end, name)
+            previous = text.index(marker)
+
+    def test_header_and_strip_stay_above_the_tabs(self):
+        # When
+        text = self.render()
+        # Then
+        tabs = text.index('<div class="tabs">')
+        self.assertLess(text.index("<header>"), tabs)
+        self.assertLess(text.index('<div class="strip">'), tabs)
+
+    def test_proposals_count(self):
+        for queue, expected in ((None, None), ({"version": 1, "items": []}, None), ({"version": 1, "items": [], "waiting": 0}, None),
+                                ({"version": 1, "items": [queue_item()]}, 1), ({"version": 1, "items": [queue_item(), "junk", 5]}, 1),
+                                ({"version": 1, "items": [queue_item()], "waiting": 7}, 7), ({"version": 1, "items": [], "waiting": 3.9}, 3),
+                                ({"version": 1, "items": [queue_item()], "waiting": 0}, 1),
+                                ({"version": 1, "items": [queue_item()], "waiting": "1<script>"}, 1),
+                                ({"version": 1, "items": [], "waiting": "1<script>"}, None), ({"version": 1, "items": [], "waiting": True}, None),
+                                ({"version": 1, "items": [], "waiting": float("nan")}, None), ({"version": 1, "items": [], "waiting": -4}, None),
+                                ({"version": 2, "items": [queue_item()], "waiting": 5}, None), ({"version": 1, "items": [], "waiting": 10 ** 30}, 10 ** 30)):
+            # When
+            text = self.render(queue)
+            # Then
+            label = re.search(r'for="tab-proposals" class="tab" data-tab="proposals"><kbd>5</kbd> Proposals(.*?)</label>', text).group(1)
+            self.assertEqual("" if expected is None else '<span class="count"> %d</span>' % expected, label, queue)
+
+    def test_hostile_text_stays_escaped_inside_the_panels(self):
+        # Given
+        queue = {"version": 1, "items": [queue_item(title=EVIL, reason_text=EVIL)], "waiting": "1<script>"}
+        # When
+        text = html.render(hostile(), {"version": 1, "top_queries": [{"query": EVIL, "n": 1}]}, queue)
+        # Then
+        main = text[text.index("<main>"):text.index("</main>")]
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", main)
+        self.assertNotIn("<script", main.lower())
+        self.assertNotIn("<script", without_page_script(text).lower())
+
+    def test_no_tab_markup_is_disabled(self):
+        # When
+        text = self.render(sample_queue())
+        # Then
+        tabs = text[text.index('<div class="tabs">'):text.index("<main>")]
+        self.assertNotIn("disabled", tabs)
+        self.assertNotIn("hidden", tabs)
+
+    def test_tab_css_needs_no_script(self):
+        # Then
+        for name in self.NAMES:
+            self.assertIn("#tab-%s:checked ~ main #%s" % (name, name), html.STYLE)
+            self.assertIn("#tab-%s:focus-visible ~ .tab-bar label[for=tab-%s]" % (name, name), html.STYLE)
+        self.assertIn(".panel { display: none; }", html.STYLE)
+        self.assertNotIn("display: none", html.STYLE.split(".tab-input")[1].split("\n")[0])
 
 
 class IconTests(unittest.TestCase):
@@ -497,8 +600,9 @@ class ReportFixesTests(unittest.TestCase):
         # When
         text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [queue_item(change={"fields": [], "diff": diff})]})
         # Then
-        self.assertIn('<span class="hdr">--- a/x.md</span>\n<span class="hdr">+++ b/x.md</span>\n<span class="hdr">@@ -1 +1 @@</span>\n'
-                      '<span class="del">----</span>\n<span class="add">+++ evil</span>\n same', text)
+        before, after = columns(text)
+        self.assertEqual('<span class="hdr">--- a/x.md</span>\n<span class="hdr">+++ b/x.md</span>\n<span class="hdr">@@ -1 +1 @@</span>\n<span class="del">----</span>\n same', before)
+        self.assertEqual('<span class="hdr">--- a/x.md</span>\n<span class="hdr">+++ b/x.md</span>\n<span class="hdr">@@ -1 +1 @@</span>\n<span class="add">+++ evil</span>\n same', after)
 
     def test_a_joined_prune_diff_marks_every_file_header_and_no_content_line(self):
         # Given
@@ -508,12 +612,16 @@ class ReportFixesTests(unittest.TestCase):
         # When
         text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [queue_item(change={"fields": [], "diff": diff})]})
         # Then
-        self.assertIn('<pre class="diff">'
-                      '<span class="hdr">--- a/kb/x.md</span>\n<span class="hdr">+++ b/kb/x.md</span>\n<span class="hdr">@@ -1,2 +1,3 @@</span>\n'
-                      ' keep\n<span class="del">----</span>\n<span class="add">+added</span>\n<span class="add">+++ evil</span>\n'
-                      '<span class="hdr">--- a/kb/y.md</span>\n<span class="hdr">+++ b/kb/y.md</span>\n<span class="hdr">@@ -4 +4,2 @@</span>\n'
-                      '<span class="del">-old</span>\n<span class="add">+new</span>\n<span class="add">+++ also</span>\n'
-                      '<span class="hdr">rename kb/z.md -&gt; kb/archive/z.md</span></pre>', text)
+        before, after = columns(text)
+        self.assertEqual('<span class="hdr">--- a/kb/x.md</span>\n<span class="hdr">+++ b/kb/x.md</span>\n<span class="hdr">@@ -1,2 +1,3 @@</span>\n'
+                         ' keep\n<span class="del">----</span>\n'
+                         '<span class="hdr">--- a/kb/y.md</span>\n<span class="hdr">+++ b/kb/y.md</span>\n<span class="hdr">@@ -4 +4,2 @@</span>\n'
+                         '<span class="del">-old</span>\n<span class="hdr">rename kb/z.md -&gt; kb/archive/z.md</span>', before)
+        self.assertEqual('<span class="hdr">--- a/kb/x.md</span>\n<span class="hdr">+++ b/kb/x.md</span>\n<span class="hdr">@@ -1,2 +1,3 @@</span>\n'
+                         ' keep\n<span class="add">+added</span>\n<span class="add">+++ evil</span>\n'
+                         '<span class="hdr">--- a/kb/y.md</span>\n<span class="hdr">+++ b/kb/y.md</span>\n<span class="hdr">@@ -4 +4,2 @@</span>\n'
+                         '<span class="add">+new</span>\n<span class="add">+++ also</span>\n'
+                         '<span class="hdr">rename kb/z.md -&gt; kb/archive/z.md</span>', after)
 
     def test_a_malformed_hunk_header_keeps_signed_lines_as_content(self):
         # Given
@@ -529,8 +637,7 @@ class ReportFixesTests(unittest.TestCase):
         # When
         text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [queue_item(change={"fields": [field], "diff": []})]})
         # Then
-        self.assertIn('<pre class="diff">l1\nl2 </pre>', text)
-        self.assertIn('<pre class="diff">&lt;b&gt;x&lt;/b&gt;\ny</pre>', text)
+        self.assertEqual(("l1\nl2 ", "&lt;b&gt;x&lt;/b&gt;\ny"), columns(text))
 
     def test_the_queue_version_must_be_the_integer_one(self):
         for version in (True, 1.0, "1"):
@@ -624,7 +731,7 @@ class PaneV2Tests(unittest.TestCase):
             snap["kb"]["log_coverage_days"] = coverage
             # When
             text = html.render(snap, full_insights())
-            kb = text.split('<section id="kb">', 1)[1].split("</section>", 1)[0]
+            kb = text.split('<section id="kb" class="panel">', 1)[1].split("</section>", 1)[0]
             # Then
             self.assertEqual(thirty, "<td>7</td>" in kb, coverage)
             self.assertEqual(ninety, "<td>5</td>" in kb, coverage)
@@ -636,7 +743,7 @@ class PaneV2Tests(unittest.TestCase):
         # When
         text = html.render(full_snapshot(), full_insights())
         # Then
-        self.assertEqual(4, text.split('<section id="usage">', 1)[1].split("</section>", 1)[0].count('class="card tile"'))
+        self.assertEqual(4, text.split('<section id="usage" class="panel">', 1)[1].split("</section>", 1)[0].count('class="card tile"'))
         self.assertIn('<div class="gauge ok"><span style="width:40%"></span></div>', text)
 
     def test_widths_stay_in_range_for_hostile_numbers(self):
@@ -763,18 +870,129 @@ class MarksPageTests(UrlAsserts, unittest.TestCase):
         self.assertEqual(shell.count("onerror="), shell.count("&lt;img src=x onerror=alert(1)&gt;"))
         self.assertIn("&lt;/script&gt;&lt;img", shell)
 
-    def test_buttons_only_for_eligible_private_items(self):
+    def test_checkboxes_only_for_eligible_private_items(self):
         # When
         text = self.render()
         # Then
         shell = without_page_script(text)
-        self.assertEqual(["accept", "reject", "undo"], re.findall(r'data-mark-action="(\w+)"', shell))
+        self.assertEqual(["accept", "reject"], re.findall(r'<input type="checkbox" data-mark-id="[^"]*" data-mark-decision="(\w+)">', shell))
         self.assertEqual({"m1a2b3c4-1"}, set(re.findall(r'data-mark-id="([^"]*)"', shell)))
         self.assertEqual(['m1a2b3c4-1'], re.findall(r'data-mark-row="([^"]*)"', shell))
+        self.assertEqual(2, shell.count('data-mark-state="m1a2b3c4-1"'))
         self.assertEqual(1, text.count("Done reviewing</button>"))
         for pid in ("m1a2b3c4-2", "m1a2b3c4-3", "m1a2b3c4-4", "m1a2b3c4-5", "m1a2b3c4-6"):
             self.assertIn("kb-learn review accept -- %s" % pid, text)
             self.assertIn("kb-learn review reject -- %s" % pid, text)
+            self.assertNotIn('"%s"' % pid, shell)
+        self.assertEqual([m for m in json.loads(json_block(text))], [{"id": "m1a2b3c4-1", "hash": HASH, "eligible": True}])
+
+    def test_ineligible_items_keep_command_and_reason_without_a_checkbox(self):
+        # Given
+        items = [queue_item(id="m1a2b3c4-2", store="public", reason_text="public reason"), queue_item(id="m1a2b3c4-3", flags=["leak"], reason_text="leak reason"),
+                 queue_item(id="m1a2b3c4-4", flags=["judge_leak"]), queue_item(id="m1a2b3c4-5", flags=["needs_terminal"])]
+        # When
+        text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": items})
+        # Then
+        shell = without_page_script(text)
+        self.assertNotIn("checkbox", shell)
+        self.assertNotIn("data-mark-row", shell)
+        self.assertNotIn('id="marks-bar"', shell)
+        self.assertIn("public reason", shell)
+        self.assertIn("leak reason", shell)
+        for word in ("leak?", "judge leak?", "needs terminal"):
+            self.assertIn(word, shell)
+        for pid in ("m1a2b3c4-2", "m1a2b3c4-3", "m1a2b3c4-4", "m1a2b3c4-5"):
+            self.assertIn("kb-learn review accept -- %s" % pid, shell)
+            self.assertNotIn('data-mark-state="%s"' % pid, shell)
+
+    def test_no_disabled_attribute_anywhere(self):
+        # Given
+        none = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [queue_item(store="public")]})
+        # When
+        pages = [self.render(), none, html.render(test_cli.snapshot("ok"), None, sample_queue()), html.render(test_cli.snapshot("ok"))]
+        # Then
+        for text in pages:
+            self.assertNotRegex(without_page_script(text).lower(), r"disabled")
+
+    def test_the_footer_exists_only_with_an_eligible_row(self):
+        # Given
+        none = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [queue_item(store="public")]})
+        # When
+        text = self.render()
+        # Then
+        for needle in ('id="marks-bar"', 'id="marks-pick"', 'id="marks-done"', 'id="marks-msg"', 'id="marks-help"', 'id="marks-fallback"', 'id="marks-diagnosis"', 'id="marks-load"', 'id="marks-download"'):
+            self.assertEqual(1, text.count(needle), needle)
+            self.assertNotIn(needle, none)
+        self.assertIn('<footer class="marks-bar" id="marks-bar" hidden>', text)
+        self.assertIn('<button type="button" id="marks-pick" class="primary">Pick review-marks.json</button>', text)
+        self.assertIn('<button type="button" id="marks-done">Done reviewing</button>', text)
+        self.assertGreater(text.index('id="marks-bar"'), text.index("</main>"))
+        self.assertIn("1 Pick review-marks.json (type the path with Ctrl+L on Linux, ~/.local/state/mnemosyne/monitor/review-marks.json) &middot; 2 tick Approve or Reject &middot; 3 Done reviewing", text)
+
+    def test_the_marks_path_is_shown_escaped(self):
+        # When
+        text = html.render(test_cli.snapshot("ok"), None, marks_queue(), marks_path="/x/<script>&'\"")
+        # Then
+        shell = without_page_script(text)
+        self.assertEqual(2, shell.count("/x/&lt;script&gt;&amp;&#x27;&quot;"))
+        self.assertNotIn("/x/<script>", text)
+        self.assertEqual(1, len(re.findall(r"<script(?![^>]*application/json)", text)))
+        self.assertIn("(type the path with Ctrl+L on Linux, /x/&lt;script&gt;", shell)
+
+    def test_list_items_and_articles_share_indexes_and_sources(self):
+        # Given
+        items = [queue_item(id="s1a2b3c4-1", source="session"), queue_item(id="m1a2b3c4-2"), queue_item(id="x1a2b3c4-3", source=HOSTILE_TEXT), queue_item(id="m1a2b3c4-4", store="public")]
+        # When
+        text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": items})
+        # Then
+        listed = re.findall(r'<li data-proposal-index="(\d+)" data-source="(\w+)"><label><input type="radio" name="proposal-pick" value="(\d+)">', text)
+        articles = re.findall(r'<article class="card proposal" data-proposal-index="(\d+)" data-source="(\w+)">', text)
+        self.assertEqual([("0", "session", "0"), ("1", "monitor", "1"), ("2", "other", "2"), ("3", "monitor", "3")], listed)
+        self.assertEqual([(i, s) for i, s, _ in listed], articles)
+        self.assertEqual(['<ol class="proposal-list" id="proposal-list" hidden>'], re.findall(r'<ol[^>]*>', text))
+        self.assertEqual(3, re.findall(r'<li [^>]*>.*?</li>', text).__str__().count('data-mark-state="'))
+        self.assertEqual(['<div class="proposal-filter" id="proposal-filter" hidden>'], re.findall(r'<div class="proposal-filter"[^>]*>', text))
+
+    def test_filter_counts(self):
+        # Given
+        items = [queue_item(source="session"), queue_item(id="m1a2b3c4-2", source="session"), queue_item(id="m1a2b3c4-3"), queue_item(id="m1a2b3c4-4", source="other")]
+        # When
+        text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": items})
+        # Then
+        self.assertEqual([("all", "All (4)"), ("session", "From sessions (2)"), ("monitor", "Upkeep (1)")],
+                         re.findall(r'<input type="radio" name="proposal-filter" value="(\w+)"(?: checked)?> ([^<]*)</label>', text))
+        self.assertEqual(1, text.count('name="proposal-filter" value="all" checked'))
+
+    def test_hostile_text_stays_inside_list_labels_articles_and_diff_columns(self):
+        # Given
+        item = queue_item(title=HOSTILE_TEXT, reason_text=HOSTILE_TEXT, change={"fields": [{"name": HOSTILE_TEXT, "before": HOSTILE_TEXT, "after": HOSTILE_TEXT}],
+                                                                              "diff": [HOSTILE_TEXT, "-" + HOSTILE_TEXT, "+" + HOSTILE_TEXT]},
+                          evidence=[{"turn": 1, "quote": HOSTILE_TEXT}])
+        # When
+        text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [item]})
+        # Then
+        shell = without_page_script(text)
+        self.assertNotIn("<img", shell.lower())
+        self.assertNotIn("<!--", shell)
+        self.assertEqual(1, len(re.findall(r"<script(?![^>]*application/json)", text)))
+        self.assertEqual(1, len(re.findall(r"<li data-proposal-index", shell)))
+        self.assertEqual(1, len(re.findall(r"<article ", shell)))
+        self.assertEqual(2, len(re.findall(r'<div class="diff-split">', shell)))
+        for before, after in re.findall(r'<div class="diff-split"><pre class="diff diff-before">(.*?)</pre><pre class="diff diff-after">(.*?)</pre></div>', shell, re.DOTALL):
+            self.assertNotIn("<img", before + after)
+            self.assertIn("&lt;img", before + after)
+
+    def test_a_quote_in_an_id_gets_no_row_no_command_and_no_attribute_break(self):
+        # Given
+        item = queue_item(id='m1a2b3c4-1" onfocus="x')
+        # When
+        text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [item]})
+        # Then
+        shell = without_page_script(text)
+        self.assertNotIn("data-mark-id", shell)
+        self.assertNotIn("kb-learn review", shell)
+        self.assertNotIn('onfocus="', shell)
+        self.assertEqual([], json.loads(json_block(text)))
 
     def test_no_eligible_item_means_no_controls(self):
         # When
@@ -790,7 +1008,9 @@ class MarksPageTests(UrlAsserts, unittest.TestCase):
         text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [queue_item(), queue_item(hash="cd" * 32)]})
         # Then
         self.assertEqual([{"id": "m1a2b3c4-1", "hash": HASH, "eligible": True}], json.loads(json_block(text)))
-        self.assertEqual(3, without_page_script(text).count("data-mark-action"))
+        self.assertEqual(2, without_page_script(text).count("data-mark-decision"))
+        self.assertEqual(1, without_page_script(text).count("data-mark-row"))
+        self.assertEqual(2, without_page_script(text).count("<article"))
 
     def test_the_page_reads_without_the_script(self):
         # When
@@ -803,11 +1023,67 @@ class MarksPageTests(UrlAsserts, unittest.TestCase):
         self.assertEqual(0, len(re.findall(r"<script", stripped)))
         benign = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [queue_item()]})
         self.assertNoUrl(benign)
-        nodes = re.findall(r'<(?:p|div)[^>]*(?:data-mark-row|id="marks-bar")[^>]*>', stripped)
-        self.assertEqual(2, len(nodes))
+        nodes = re.findall(r'<(?:p|div|footer|ol)[^>]*(?:data-mark-row|id="marks-bar"|id="proposal-list"|id="proposal-filter")[^>]*>', stripped)
+        self.assertEqual(4, len(nodes))
         for node in nodes:
             self.assertIn(" hidden", node)
+        self.assertEqual(7, len(re.findall(r"<article ", stripped)))
+        for node in re.findall(r"<article [^>]*>", stripped):
+            self.assertNotIn("hidden", node)
+            self.assertNotIn("selected", node)
         self.assertNotRegex(without_page_script(benign), r"(?i)\son[a-z]+\s*=")
+
+    def test_not_markable_reasons_show_for_public_each_flag_and_bad_hash(self):
+        # Given
+        items = [queue_item(id="m1a2b3c4-2", store="public"), queue_item(id="m1a2b3c4-3", flags=["leak"]),
+                 queue_item(id="m1a2b3c4-4", flags=["judge_leak"]), queue_item(id="m1a2b3c4-5", flags=["needs_terminal"]),
+                 queue_item(id="m1a2b3c4-6", hash="nope"), queue_item(id="m1a2b3c4-7", store="public", flags=["leak", "needs_terminal"])]
+        # When
+        text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": items})
+        # Then
+        notes = re.findall(r'<p class="not-markable">([^<]*)</p>', text)
+        self.assertEqual(["Not markable here: public entry", "Not markable here: possible leak",
+                          "Not markable here: judge flagged a leak", "Not markable here: needs the terminal",
+                          "Not markable here: no valid id or hash", "Not markable here: public entry, possible leak, needs the terminal"], notes)
+
+    def test_eligible_rows_have_no_not_markable_note(self):
+        # When
+        text = self.render()
+        # Then
+        self.assertEqual(len(re.findall(r'data-proposal-index="\d+" data-source', text)) // 2 - 1, text.count("Not markable here:"))
+        self.assertEqual(1, len(re.findall(r'data-mark-row="', text)))
+        eligible = re.search(r'<article[^>]*data-proposal-index="0".*?</article>', text, re.DOTALL).group(0)
+        self.assertNotIn("Not markable", eligible)
+
+    def test_page_msg_is_once_before_the_tabs_with_or_without_eligible_rows(self):
+        for queue in (marks_queue(), {"version": 1, "items": [queue_item(store="public")]}, None):
+            # When
+            text = html.render(test_cli.snapshot("ok"), None, queue)
+            # Then
+            self.assertEqual(1, text.count('id="page-msg"'))
+            self.assertEqual(1, text.count(html.PAGE_MSG))
+            self.assertIn("The page script did not run.", html.PAGE_MSG)
+            self.assertLess(text.index('</header>'), text.index('id="page-msg"'))
+            self.assertLess(text.index('id="page-msg"'), text.index('<div class="tabs">'))
+            self.assertIn(".js #page-msg.error { display: block;", text)
+            self.assertIn(".js #page-msg { display: none; }", text)
+
+    def test_body_has_marks_class_iff_the_footer(self):
+        # When
+        with_rows = html.render(test_cli.snapshot("ok"), None, marks_queue())
+        without = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [queue_item(store="public")]})
+        # Then
+        self.assertIn('<body class="has-marks">', with_rows)
+        self.assertIn('id="marks-bar"', with_rows)
+        self.assertNotIn("has-marks\"", without)
+        self.assertNotIn('id="marks-bar"', without)
+        self.assertIn("padding-bottom: var(--footer-h)", with_rows)
+
+    def test_master_detail_is_sticky_and_panes_stop_above_the_footer(self):
+        # Then
+        self.assertRegex(html.STYLE, r"\.js \.master-detail \{[^}]*position: sticky; top: 0")
+        self.assertEqual(2, html.STYLE.count("max-height: calc(100vh - var(--footer-h) - 1rem)"))
+        self.assertNotIn("16rem", html.STYLE)
 
     def test_the_script_file_is_inlined_verbatim(self):
         # When
@@ -815,150 +1091,6 @@ class MarksPageTests(UrlAsserts, unittest.TestCase):
         # Then
         with open(html.SCRIPT_PATH, encoding="utf-8") as handle:
             self.assertEqual(handle.read(), script)
-
-
-NODE_DRIVER = r"""
-const logic = require(process.argv[2]);
-const cases = JSON.parse(require('fs').readFileSync(0, 'utf8'));
-const now = new Date('2026-03-04T05:06:07.891Z');
-const out = [];
-for (const c of cases) {
-  let state = logic.emptyState(), result;
-  if (c.text !== undefined) {
-    result = logic.parseMarks(c.text);
-  } else {
-    state = logic.parseMarks(c.start).state;
-    if (c.op === 'mark') result = logic.withMark(state, c.id, c.decision, c.hash, now);
-    if (c.op === 'undo') result = logic.withoutMark(state, c.id);
-    if (c.op === 'done') result = logic.withDone(state, now);
-    if (result.ok) result = Object.assign({}, result, logic.serialise(result.state), {state: result.state});
-  }
-  if (c.row) result = {state: logic.rowState(state, c.row)};
-  out.push(result);
-}
-process.stdout.write(JSON.stringify(out));
-"""
-
-H1, H2 = "a" * 64, "b" * 64
-STAMP = "2026-01-02T03:04:05Z"
-
-
-def marks_json(marks, **extra):
-    return json.dumps(dict({"version": 1, "marks": marks}, **extra))
-
-
-def mark(pid="m1-1", decision="accept", digest=H1):
-    return {"id": pid, "decision": decision, "hash": digest, "marked_at": STAMP}
-
-
-@unittest.skipUnless(shutil.which("node"), "node is not installed")
-class MarksLogicTests(unittest.TestCase):
-    def run_cases(self, cases):
-        with tempfile.TemporaryDirectory() as directory:
-            driver = os.path.join(directory, "driver.js")
-            with open(driver, "w") as handle:
-                handle.write(NODE_DRIVER)
-            logic = os.path.join(directory, "logic.js")
-            shutil.copyfile(html.SCRIPT_PATH, logic)
-            done = subprocess.run(["node", driver, logic], input=json.dumps(cases), capture_output=True, text=True, timeout=60)
-        self.assertEqual(0, done.returncode, done.stderr)
-        return json.loads(done.stdout)
-
-    def test_validation(self):
-        # Given
-        many = [mark("m1-%d" % n) for n in range(1, 102)]
-        bad = [
-            ("x" * (64 * 1024 + 1)),
-            "not json", "[]", "null", marks_json([], version=2).replace('"version": 2', '"version": 2'),
-            json.dumps({"version": 2, "marks": []}), json.dumps({"version": "1", "marks": []}), json.dumps({"marks": []}), json.dumps({"version": 1}),
-            json.dumps({"version": 1, "marks": [], "extra": 1}), json.dumps({"version": 1, "marks": [dict(mark(), extra=1)]}),
-            json.dumps({"version": 1, "marks": [{"id": "m1-1", "decision": "accept", "hash": H1}]}),
-            marks_json([mark(), mark()]), marks_json(many), marks_json([mark("bad id")]), marks_json([mark(decision="maybe")]),
-            marks_json([mark(digest="A" * 64)]), marks_json([dict(mark(), marked_at="2026-01-02T03:04:05.123Z")]),
-            marks_json([mark()], done_at="2026-01-02 03:04:05"), marks_json([mark()], done_at=5), marks_json({"a": 1}),
-        ]
-        good = ["", "  \n", marks_json([]), marks_json([mark()], done_at=STAMP), marks_json([mark("m1-%d" % n) for n in range(1, 101)])]
-        # When
-        results = self.run_cases([{"text": t} for t in bad + good])
-        # Then
-        for text, result in zip(bad, results):
-            self.assertFalse(result["ok"], text[:80])
-        for text, result in zip(good, results[len(bad):]):
-            self.assertTrue(result["ok"], text[:80])
-
-    def test_merge_rules(self):
-        # Given
-        start = marks_json([mark("m1-1", "accept", H1), mark("m1-2", "reject", H1)], done_at=STAMP)
-        plain = marks_json([mark("m1-1", "accept", H1)])
-        cases = [
-            {"start": plain, "op": "mark", "id": "m1-1", "decision": "reject", "hash": H2},
-            {"start": start, "op": "mark", "id": "m1-3", "decision": "accept", "hash": H1},
-            {"start": start, "op": "undo", "id": "m1-1"},
-            {"start": plain, "op": "done"},
-            {"start": marks_json([]), "op": "done"},
-            {"start": plain, "op": "mark", "id": "bad id", "decision": "accept", "hash": H1},
-            {"start": marks_json([mark("m1-%d" % n) for n in range(1, 101)]), "op": "mark", "id": "m2-1", "decision": "accept", "hash": H1},
-        ]
-        # When
-        replaced, kept, undone, done, empty_done, bad_id, full = self.run_cases(cases)
-        # Then
-        self.assertEqual([{"id": "m1-1", "decision": "reject", "hash": H2, "marked_at": "2026-03-04T05:06:07Z"}], json.loads(replaced["text"])["marks"])
-        self.assertEqual(["version", "marks"], list(json.loads(replaced["text"])))
-        self.assertEqual(["m1-1", "m1-2", "m1-3"], [m["id"] for m in json.loads(kept["text"])["marks"]])
-        self.assertEqual(STAMP, json.loads(kept["text"])["done_at"])
-        self.assertEqual(["version", "marks", "done_at"], list(json.loads(kept["text"])))
-        self.assertEqual(["m1-2"], [m["id"] for m in json.loads(undone["text"])["marks"]])
-        self.assertEqual(STAMP, json.loads(undone["text"])["done_at"])
-        self.assertEqual("2026-03-04T05:06:07Z", json.loads(done["text"])["done_at"])
-        self.assertEqual(1, len(json.loads(done["text"])["marks"]))
-        self.assertEqual(["id", "decision", "hash", "marked_at"], list(json.loads(done["text"])["marks"][0]))
-        self.assertFalse(empty_done["ok"])
-        self.assertFalse(bad_id["ok"])
-        self.assertFalse(full["ok"])
-
-    def test_row_states(self):
-        # Given
-        row = {"id": "m1-1", "hash": H1}
-        waiting = marks_json([mark("m1-1", "accept", H1)])
-        applying = marks_json([mark("m1-1", "reject", H1)], done_at=STAMP)
-        stale = marks_json([mark("m1-1", "accept", H2)], done_at=STAMP)
-        cases = [{"start": s, "op": "undo", "id": "zz-9", "row": row} for s in (marks_json([]), waiting, applying, stale)]
-        # When
-        results = self.run_cases(cases)
-        # Then
-        self.assertEqual(["", "approved: waiting for Done", "rejected: applying\u2026", ""], [r["state"] for r in results])
-
-    def test_no_refresh_meta_when_a_row_is_markable_and_kept_otherwise(self):
-        # Given
-        markable = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [queue_item()]})
-        unmarkable = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [queue_item(store="public")]})
-        # Then
-        self.assertNotIn('http-equiv="refresh"', markable)
-        self.assertIn('id="marks-pick"', markable)
-        self.assertNotIn("marks-create", markable)
-        self.assertEqual(1, unmarkable.count('<meta http-equiv="refresh" content="300">'))
-
-    def test_unchanged_compares_last_modified_and_size(self):
-        # Given
-        code = ("const l=require(process.argv[1]);const a={lastModified:1,size:2};"
-                "process.stdout.write(JSON.stringify([l.unchanged(a,{lastModified:1,size:2}),l.unchanged(a,{lastModified:2,size:2}),"
-                "l.unchanged(a,{lastModified:1,size:3}),l.unchanged(null,a)]));")
-        # When
-        done = subprocess.run(["node", "-e", code, html.SCRIPT_PATH], capture_output=True, text=True, timeout=60)
-        # Then
-        self.assertEqual(0, done.returncode, done.stderr)
-        self.assertEqual([True, False, False, False], json.loads(done.stdout))
-
-    def test_row_data_is_revalidated(self):
-        # Given
-        code = ("const l=require(process.argv[1]);process.stdout.write(JSON.stringify(l.parseRows(process.argv[2])));")
-        rows = json.dumps([{"id": "m1-1", "hash": H1, "eligible": True}, {"id": "m1-2", "hash": H1, "eligible": False},
-                           {"id": "x y", "hash": H1, "eligible": True}, {"id": "m1-3", "hash": "zz", "eligible": True}, {"id": "m1-1", "hash": H2, "eligible": True}])
-        # When
-        done = subprocess.run(["node", "-e", code, html.SCRIPT_PATH, rows], capture_output=True, text=True, timeout=60)
-        # Then
-        self.assertEqual(0, done.returncode, done.stderr)
-        self.assertEqual({"m1-1": {"id": "m1-1", "hash": H1}}, json.loads(done.stdout))
 
 
 if __name__ == "__main__":

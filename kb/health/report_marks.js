@@ -34,17 +34,74 @@ function emptyState() {
   return { marks: [], doneAt: null };
 }
 
+function isSpace(c) {
+  return c === ' ' || c === '\n' || c === '\r' || c === '\t';
+}
+
+// Checks valid JSON text for what JSON.parse hides: a repeated key at any depth, and a version token that is not exactly 1.
+function scanJson(text) {
+  var stack = [];
+  var i = 0;
+  var n = text.length;
+  while (i < n) {
+    var c = text.charAt(i);
+    if (c === '"') {
+      var j = i + 1;
+      while (j < n && text.charAt(j) !== '"') j += text.charAt(j) === '\\' ? 2 : 1;
+      var literal = text.slice(i, j + 1);
+      i = j + 1;
+      var k = i;
+      while (k < n && isSpace(text.charAt(k))) k++;
+      if (text.charAt(k) !== ':' || stack.length === 0) continue;
+      var key = JSON.parse(literal);
+      var top = stack[stack.length - 1];
+      if (top.keys[key] === true) return { ok: false, error: 'the marks file repeats a key' };
+      top.keys[key] = true;
+      i = k + 1;
+      if (stack.length === 1 && key === 'version') {
+        while (i < n && isSpace(text.charAt(i))) i++;
+        var start = i;
+        while (i < n && !isSpace(text.charAt(i)) && text.charAt(i) !== ',' && text.charAt(i) !== '}') i++;
+        if (text.slice(start, i) !== '1') return { ok: false, error: 'the marks file version is not the integer 1' };
+      }
+    } else if (c === '{' || c === '[') {
+      stack.push({ keys: Object.create(null) });
+      i++;
+    } else {
+      if (c === '}' || c === ']') stack.pop();
+      i++;
+    }
+  }
+  return { ok: true };
+}
+
+// Bytes in, same refusals as text. Invalid UTF-8 and a leading BOM are refused, as marks.py does.
+function parseMarkBytes(buffer) {
+  if (!buffer || typeof buffer.byteLength !== 'number') return { ok: false, error: 'the marks file is not readable' };
+  if (buffer.byteLength > MAX_BYTES) return { ok: false, error: 'the marks file is larger than 64 KiB' };
+  var text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer);
+  } catch (error) {
+    return { ok: false, error: 'the marks file is not valid UTF-8' };
+  }
+  return parseMarks(text);
+}
+
 // Returns {ok: true, state} or {ok: false, error}. An empty file is no marks.
 function parseMarks(text) {
   if (typeof text !== 'string') return { ok: false, error: 'the marks file is not text' };
   if (byteLength(text) > MAX_BYTES) return { ok: false, error: 'the marks file is larger than 64 KiB' };
-  if (text.trim() === '') return { ok: true, state: emptyState() };
+  if (text.charCodeAt(0) === 0xFEFF) return { ok: false, error: 'the marks file starts with a byte order mark' };
+  if (/^[ \t\n\r\v\f]*$/.test(text)) return { ok: true, state: emptyState() };
   var data;
   try {
     data = JSON.parse(text);
   } catch (error) {
     return { ok: false, error: 'the marks file is not valid JSON' };
   }
+  var scan = scanJson(text);
+  if (!scan.ok) return scan;
   if (!isPlainObject(data)) return { ok: false, error: 'the marks file is not a JSON object' };
   if (!sameKeys(data, ['version', 'marks', 'done_at'], ['version', 'marks'])) return { ok: false, error: 'the marks file has the wrong keys' };
   if (data.version !== 1) return { ok: false, error: 'the marks file version is not 1' };
@@ -147,170 +204,503 @@ function parseRows(text) {
   return rows;
 }
 
+function has(map, key) {
+  return Object.prototype.hasOwnProperty.call(map, key);
+}
+
+// ticks: {id: 'accept' | 'reject' | null}. null is an explicit untick. Returns a new map.
+function applyTick(ticks, id, decision) {
+  var out = {};
+  Object.keys(ticks).forEach(function (key) { out[key] = ticks[key]; });
+  out[id] = decision === 'accept' || decision === 'reject' ? decision : null;
+  return out;
+}
+
+// Before any file is read an untick only forgets the tick: it must not delete a mark the user never saw in the file.
+function dropTick(ticks, id) {
+  var out = {};
+  Object.keys(ticks).forEach(function (key) { if (key !== id) out[key] = ticks[key]; });
+  return out;
+}
+
+// Ticks win over the marks of the file for the same id; a null tick removes the mark. Ids not in rows are ignored.
+function mergeTicks(state, ticks, rows, now) {
+  var current = { marks: state.marks, doneAt: state.doneAt };
+  var ids = Object.keys(ticks);
+  for (var i = 0; i < ids.length; i++) {
+    var id = ids[i];
+    if (!has(rows, id)) continue;
+    var step = ticks[id] ? withMark(current, id, ticks[id], rows[id].hash, now) : withoutMark(current, id);
+    if (!step.ok) return step;
+    current = step.state;
+  }
+  return { ok: true, state: current };
+}
+
+// True when the file marks, changed by the ticks, leave at least one mark.
+function canDone(state, ticks) {
+  var count = 0;
+  state.marks.forEach(function (mark) { if (!has(ticks, mark.id)) count++; });
+  Object.keys(ticks).forEach(function (id) { if (ticks[id]) count++; });
+  return count > 0;
+}
+
+var TEXT_TYPES = ['text', 'search', 'email', 'url', 'tel', 'password', 'number', 'date', 'datetime-local', 'month', 'week', 'time'];
+var TAB_NAMES = ['health', 'usage', 'kb', 'reviewer', 'proposals'];
+
+function tabFromHash(hash) {
+  var name = typeof hash === 'string' ? hash.replace(/^#(tab=)?/, '') : '';
+  return TAB_NAMES.indexOf(name) >= 0 ? name : null;
+}
+
+// event: {key, ctrlKey, metaKey, altKey, target}. Typing in a text field never switches tab; a checkbox, radio or button is fine.
+function keyToTab(event) {
+  if (!event || event.ctrlKey || event.metaKey || event.altKey) return null;
+  var index = typeof event.key === 'string' && /^[1-5]$/.test(event.key) ? Number(event.key) - 1 : -1;
+  if (index < 0) return null;
+  var target = event.target;
+  if (target) {
+    var tag = String(target.tagName || '').toUpperCase();
+    var isTab = tag === 'INPUT' && target.name === 'tab';
+    var type = String(target.type || 'text').toLowerCase();
+    var typing = tag === 'INPUT' && TEXT_TYPES.indexOf(type) >= 0;
+    if (!isTab && (typing || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable)) return null;
+  }
+  return TAB_NAMES[index];
+}
+
+function browserName(userAgent) {
+  var ua = typeof userAgent === 'string' ? userAgent : '';
+  if (/Edg(e|A|iOS)?\//.test(ua)) return 'Edge';
+  if (/Firefox\//.test(ua)) return 'Firefox';
+  if (/OPR\//.test(ua)) return 'other';
+  if (/Chromium\//.test(ua)) return 'Chromium';
+  if (/Chrome\//.test(ua)) return 'Chrome';
+  if (/Safari\//.test(ua)) return 'Safari';
+  return 'other';
+}
+
+// One line. env: {protocol, userAgent}.
+function pickerDiagnosis(env) {
+  var protocol = typeof env.protocol === 'string' && /^[a-z][a-z0-9+.-]{0,15}:$/.test(env.protocol) ? env.protocol : 'other:';
+  return browserName(env.userAgent) + ', ' + protocol + ', file picker missing';
+}
+
+function reasonOf(error) {
+  return error && typeof error.name === 'string' && /^[A-Za-z]{1,40}$/.test(error.name) ? error.name : 'error';
+}
+
 function startPage(doc, win) {
-  var dataNode = doc.getElementById('marks-data');
-  var bar = doc.getElementById('marks-bar');
-  if (!dataNode || !bar) return;
-  var rows = parseRows(dataNode.textContent);
-  var message = doc.getElementById('marks-msg');
-  var pick = doc.getElementById('marks-pick');
-  var done = doc.getElementById('marks-done');
-  var rowBars = doc.querySelectorAll('[data-mark-row]');
-  var rowButtons = doc.querySelectorAll('[data-mark-action]');
-  var stateNodes = doc.querySelectorAll('[data-mark-state]');
-  var handle = null;
-  var state = emptyState();
-  var busy = false;
-
+  doc.documentElement.classList.add('js');
+  var messageNode = doc.getElementById('marks-msg');
   function say(text) {
-    message.textContent = text;
+    if (messageNode) messageNode.textContent = text;
   }
-
-  function refresh() {
-    var i;
-    for (i = 0; i < stateNodes.length; i++) {
-      var id = stateNodes[i].getAttribute('data-mark-state');
-      stateNodes[i].textContent = Object.prototype.hasOwnProperty.call(rows, id) ? rowState(state, rows[id]) : '';
+  try {
+    startAll(doc, win, say);
+  } catch (error) {
+    var text = 'The page script failed (' + reasonOf(error) + '). Use the commands under each proposal.';
+    doc.documentElement.classList.remove('js');
+    var pageNode = doc.getElementById('page-msg');
+    if (pageNode) {
+      pageNode.classList.add('error');
+      pageNode.textContent = text;
     }
-    for (i = 0; i < rowButtons.length; i++) rowButtons[i].disabled = !handle || busy;
-    done.disabled = !handle || busy || state.marks.length < 1;
+    say(text);
   }
+}
 
-  function reveal() {
-    bar.hidden = false;
-    for (var i = 0; i < rowBars.length; i++) rowBars[i].hidden = false;
+function startAll(doc, win, say) {
+  function unhide(nodes) {
+    for (var i = 0; i < nodes.length; i++) nodes[i].hidden = false;
   }
+  var early = [doc.getElementById('proposal-list'), doc.getElementById('proposal-filter')];
+  for (var e = 0; e < early.length; e++) if (early[e]) early[e].hidden = false;
+  unhide(doc.querySelectorAll('[data-mark-row]'));
+  startTabs(doc, win);
+  startProposals(doc);
+  startMarks(doc, win, say);
+}
 
-  if (typeof win.showOpenFilePicker !== 'function') {
-    reveal();
-    pick.disabled = true;
-    say('Marking needs a Chromium browser (Chrome, Edge); use the pane or `kb-learn review accept -- <id>`');
-    refresh();
-    return;
+function startTabs(doc, win) {
+  var radios = doc.querySelectorAll('input[name=tab]');
+  function show(name) {
+    var radio = doc.getElementById('tab-' + name);
+    if (radio) radio.checked = true;
   }
-
-  reveal();
-  refresh();
-
-  async function allowed(target) {
-    var options = { mode: 'readwrite' };
-    if (typeof target.queryPermission === 'function' && await target.queryPermission(options) === 'granted') return true;
-    if (typeof target.requestPermission !== 'function') return false;
-    return await target.requestPermission(options) === 'granted';
+  var startHash = win.location && win.location.hash;
+  var initial = tabFromHash(startHash);
+  if (initial) {
+    show(initial);
+    // The form #tab=<name> matches no id, so the browser does not scroll. A legacy bare #<name> matches a section id and does.
+    if (typeof startHash === 'string' && startHash.indexOf('#tab=') !== 0 && typeof win.scrollTo === 'function') {
+      try { win.scrollTo(0, 0); } catch (error) { /* the tab bar may stay out of view */ }
+    }
   }
-
-  async function readFresh() {
-    var file = await handle.getFile();
-    if (file.size > MAX_BYTES) return { ok: false, error: 'the marks file is larger than 64 KiB' };
-    var parsed = parseMarks(await file.text());
-    parsed.seen = { lastModified: file.lastModified, size: file.size };
-    return parsed;
-  }
-
-  async function guarded(work) {
-    if (busy) return;
-    busy = true;
-    refresh();
-    try {
-      await work();
-    } catch (error) {
-      if (!error || error.name !== 'AbortError') say('Could not use the marks file: ' + (error && error.name ? error.name : 'error'));
-    }
-    busy = false;
-    refresh();
-  }
-
-  async function adopt(chosen) {
-    if (!chosen || chosen.name !== MARKS_NAME) {
-      say('Refused: the file must be named exactly ' + MARKS_NAME + ', and it lives next to this report.html.');
-      return;
-    }
-    if (!await allowed(chosen)) {
-      say('Refused: the browser did not give read and write access to the file.');
-      return;
-    }
-    var previous = handle;
-    handle = chosen;
-    var read = await readFresh();
-    if (!read.ok) {
-      handle = previous;
-      state = emptyState();
-      say('Refused, the file was not changed: ' + read.error + '.');
-      return;
-    }
-    state = read.state;
-    say('Using ' + MARKS_NAME + '. Mark proposals, then press Done reviewing.');
-  }
-
-  // Read fresh, validate, change, write back. A bad file is never overwritten.
-  async function change(make) {
-    if (!handle) {
-      say('Pick review-marks.json first.');
-      return;
-    }
-    if (!await allowed(handle)) {
-      say('Refused: the browser did not give read and write access to the file.');
-      return;
-    }
-    var read = await readFresh();
-    if (!read.ok) {
-      say('Refused, the file was not changed: ' + read.error + '.');
-      return;
-    }
-    state = read.state;
-    var next = make(state);
-    if (!next.ok) {
-      say('Refused, the file was not changed: ' + next.error + '.');
-      return;
-    }
-    var out = serialise(next.state);
-    if (!out.ok) {
-      say('Refused, the file was not changed: ' + out.error + '.');
-      return;
-    }
-    var again = await handle.getFile();
-    if (!unchanged(read.seen, again)) {
-      say('review-marks.json changed; press again');
-      return;
-    }
-    var writable = await handle.createWritable();
-    await writable.write(out.text);
-    await writable.close();
-    state = next.state;
-    say('Saved.');
-  }
-
-  pick.addEventListener('click', function () {
-    guarded(async function () {
-      var chosen = await win.showOpenFilePicker({ multiple: false });
-      await adopt(chosen[0]);
+  for (var i = 0; i < radios.length; i++) {
+    radios[i].addEventListener('change', function (event) {
+      var id = event.currentTarget.id || '';
+      var name = id.indexOf('tab-') === 0 ? id.slice(4) : '';
+      if (!tabFromHash(name)) return;
+      try {
+        win.history.replaceState(null, '', '#tab=' + name);
+      } catch (error) {
+        try { win.location.hash = 'tab=' + name; } catch (inner) { return; }
+      }
     });
+  }
+  doc.addEventListener('keydown', function (event) {
+    var name = keyToTab(event);
+    if (!name) return;
+    show(name);
+    var radio = doc.getElementById('tab-' + name);
+    if (radio && typeof radio.dispatchEvent === 'function' && typeof win.Event === 'function') radio.dispatchEvent(new win.Event('change', { bubbles: true }));
   });
-
-  done.addEventListener('click', function () {
-    guarded(function () {
-      return change(function (current) { return withDone(current, new Date()); });
-    });
-  });
-
-  for (var i = 0; i < rowButtons.length; i++) {
-    rowButtons[i].addEventListener('click', function (event) {
-      var button = event.currentTarget;
-      var id = button.getAttribute('data-mark-id');
-      var action = button.getAttribute('data-mark-action');
-      if (!Object.prototype.hasOwnProperty.call(rows, id)) return;
-      var row = rows[id];
-      guarded(function () {
-        if (action === 'undo') return change(function (current) { return withoutMark(current, row.id); });
-        if (action !== 'accept' && action !== 'reject') return Promise.resolve();
-        return change(function (current) { return withMark(current, row.id, action, row.hash, new Date()); });
-      });
+  if (typeof win.addEventListener === 'function') {
+    win.addEventListener('hashchange', function () {
+      var name = tabFromHash(win.location.hash);
+      if (name) show(name);
     });
   }
 }
 
+function startProposals(doc) {
+  var items = doc.querySelectorAll('li[data-proposal-index]');
+  var articles = doc.querySelectorAll('article[data-proposal-index]');
+  var picks = doc.querySelectorAll('input[name=proposal-pick]');
+  var filters = doc.querySelectorAll('input[name=proposal-filter]');
+  var selected = null;
+
+  function select(index) {
+    selected = index;
+    var i;
+    for (i = 0; i < articles.length; i++) {
+      if (articles[i].getAttribute('data-proposal-index') === index) articles[i].classList.add('selected');
+      else articles[i].classList.remove('selected');
+    }
+    for (i = 0; i < picks.length; i++) picks[i].checked = picks[i].value === index;
+  }
+
+  function firstVisible() {
+    for (var i = 0; i < items.length; i++) if (!items[i].hidden) return items[i].getAttribute('data-proposal-index');
+    return null;
+  }
+
+  function applyFilter() {
+    var value = 'all';
+    for (var i = 0; i < filters.length; i++) if (filters[i].checked) value = filters[i].value;
+    var keep = false;
+    for (var j = 0; j < items.length; j++) {
+      var source = items[j].getAttribute('data-source');
+      items[j].hidden = !(value === 'all' || source === value);
+      if (!items[j].hidden && items[j].getAttribute('data-proposal-index') === selected) keep = true;
+    }
+    if (!keep) select(firstVisible());
+  }
+
+  for (var p = 0; p < picks.length; p++) {
+    picks[p].addEventListener('change', function (event) {
+      if (event.currentTarget.checked) select(event.currentTarget.value);
+    });
+  }
+  for (var f = 0; f < filters.length; f++) filters[f].addEventListener('change', applyFilter);
+  applyFilter();
+}
+
+function startMarks(doc, win, say) {
+  var dataNode = doc.getElementById('marks-data');
+  var bar = doc.getElementById('marks-bar');
+  if (!dataNode || !bar) return;
+  var rows = parseRows(dataNode.textContent);
+  var pick = doc.getElementById('marks-pick');
+  var done = doc.getElementById('marks-done');
+  var fallback = doc.getElementById('marks-fallback');
+  var boxes = doc.querySelectorAll('input[type=checkbox][data-mark-id]');
+  var stateNodes = doc.querySelectorAll('[data-mark-state]');
+  var hasPicker = typeof win.showOpenFilePicker === 'function';
+  var handle = null;
+  var writeGranted = false;
+  var fileSeen = false;
+  var state = emptyState();
+  var ticks = {};
+  var queue = Promise.resolve();
+
+  function view() {
+    var merged = mergeTicks(state, ticks, rows, new Date());
+    return merged.ok ? merged.state : state;
+  }
+
+  function decisionOf(current, id) {
+    for (var i = 0; i < current.marks.length; i++) {
+      if (current.marks[i].id === id) return current.marks[i].hash === rows[id].hash ? current.marks[i].decision : null;
+    }
+    return null;
+  }
+
+  function refresh() {
+    var current = view();
+    var i;
+    for (i = 0; i < boxes.length; i++) {
+      var id = boxes[i].getAttribute('data-mark-id');
+      boxes[i].checked = has(rows, id) && decisionOf(current, id) === boxes[i].getAttribute('data-mark-decision');
+    }
+    for (i = 0; i < stateNodes.length; i++) {
+      var rowId = stateNodes[i].getAttribute('data-mark-state');
+      stateNodes[i].textContent = has(rows, rowId) ? rowState(current, rows[rowId]) : '';
+    }
+    return current;
+  }
+
+  function enqueue(work) {
+    queue = queue.then(work, work).catch(function (error) { say('not saved: ' + reasonOf(error)); });
+    return queue;
+  }
+
+  async function grantNow(target) {
+    var options = { mode: 'readwrite' };
+    try {
+      if (typeof target.queryPermission === 'function' && await target.queryPermission(options) === 'granted') return true;
+      if (typeof target.requestPermission === 'function') return await target.requestPermission(options) === 'granted';
+    } catch (error) { /* not granted */ }
+    return false;
+  }
+
+  // Called first in a click or change handler, while the user activation lasts. The promise never rejects.
+  function askWrite() {
+    if (!handle || writeGranted || typeof handle.requestPermission !== 'function') return null;
+    try {
+      return handle.requestPermission({ mode: 'readwrite' }).then(function (answer) { return answer === 'granted'; }, function () { return false; });
+    } catch (error) {
+      return null;
+    }
+  }
+
+  async function ensureWrite(asked) {
+    if (writeGranted) return true;
+    var ok = asked ? await asked : false;
+    if (!ok && typeof handle.queryPermission === 'function') {
+      try { ok = await handle.queryPermission({ mode: 'readwrite' }) === 'granted'; } catch (error) { ok = false; }
+    }
+    writeGranted = ok;
+    return ok;
+  }
+
+  async function readFile(file) {
+    if (file.size > MAX_BYTES) return { ok: false, error: 'the marks file is larger than 64 KiB' };
+    var parsed = parseMarkBytes(await file.arrayBuffer());
+    parsed.seen = { lastModified: file.lastModified, size: file.size };
+    return parsed;
+  }
+
+  // Re-read just before the write; when the file changed meanwhile, read it again. Never writes over a bad file.
+  async function save(finish, asked) {
+    if (!handle) return;
+    if (!await ensureWrite(asked)) {
+      say('not saved: the browser did not give write access to the file. Your ticks are kept.');
+      return;
+    }
+    var snapshot = ticks;
+    for (var attempt = 0; attempt < 3; attempt++) {
+      var read = await readFile(await handle.getFile());
+      if (!read.ok) {
+        say('not saved: ' + read.error + '. The file was not changed.');
+        return;
+      }
+      var merged = mergeTicks(read.state, snapshot, rows, new Date());
+      if (merged.ok && finish && merged.state.marks.length < 1) {
+        say('Nothing is marked yet: tick at least one Approve or Reject, then press Done. Nothing was written.');
+        return;
+      }
+      if (merged.ok && finish) merged = withDone(merged.state, new Date());
+      if (!merged.ok) {
+        say('not saved: ' + merged.error);
+        return;
+      }
+      var out = serialise(merged.state);
+      if (!out.ok) {
+        say('not saved: ' + out.error);
+        return;
+      }
+      if (!unchanged(read.seen, await handle.getFile())) continue;
+      var writable = await handle.createWritable();
+      try {
+        await writable.write(out.text);
+        await writable.close();
+      } catch (error) {
+        try {
+          if (typeof writable.abort === 'function') await writable.abort();
+        } catch (inner) { /* the write already failed */ }
+        throw error;
+      }
+      state = merged.state;
+      var rest = {};
+      Object.keys(ticks).forEach(function (id) { if (!has(snapshot, id) || ticks[id] !== snapshot[id]) rest[id] = ticks[id]; });
+      ticks = rest;
+      var count = refresh().marks.length;
+      say(finish ? 'Done: ' + count + ' marked. kb-learn applies them next.' : 'Saved. ' + count + ' marked.');
+      return;
+    }
+    say('not saved: review-marks.json keeps changing, tick again');
+  }
+
+  // Validate a candidate file (name, size, content). Returns {ok, state} or {ok: false, error}.
+  async function check(file, name) {
+    if (name !== MARKS_NAME) return { ok: false, error: 'the file must be named exactly ' + MARKS_NAME };
+    return await readFile(file);
+  }
+
+  async function adopt(chosen) {
+    var read = await check(await chosen.getFile(), chosen.name);
+    if (!read.ok) {
+      say('Refused, nothing was written: ' + read.error + '.');
+      return false;
+    }
+    handle = chosen;
+    fileSeen = true;
+    state = read.state;
+    writeGranted = await grantNow(chosen);
+    refresh();
+    return true;
+  }
+
+  // The picker call is the first thing in the click handler, so it still has the click's user activation.
+  function pickThen(afterPick) {
+    var opened = win.showOpenFilePicker({ multiple: false });
+    return enqueue(async function () {
+      var chosen;
+      try {
+        chosen = await opened;
+      } catch (error) {
+        say(reasonOf(error) === 'AbortError' ? 'No file picked.' : 'Could not open the picker: ' + reasonOf(error));
+        return;
+      }
+      if (!chosen || !chosen[0] || !await adopt(chosen[0])) return;
+      if (!writeGranted) {
+        say('Read ' + MARKS_NAME + '. Write access not granted yet: tick a box or press Done to grant it.');
+        return;
+      }
+      if (afterPick === 'done' || Object.keys(ticks).length > 0) await save(afterPick === 'done');
+      else say('Using ' + MARKS_NAME + '. ' + state.marks.length + ' marked.');
+    });
+  }
+
+  function finishNeeds() {
+    if (canDone(state, ticks)) return true;
+    say('Tick at least one Approve or Reject first.');
+    return false;
+  }
+
+  function onTick(box, asked) {
+    var id = box.getAttribute('data-mark-id');
+    var decision = box.getAttribute('data-mark-decision');
+    if (!has(rows, id)) {
+      box.checked = false;
+      return;
+    }
+    var before = decisionOf(view(), id);
+    var next = box.checked ? decision : (before === decision ? null : before);
+    if (next === before) {
+      refresh();
+      return;
+    }
+    var candidate = next === null && !fileSeen ? dropTick(ticks, id) : applyTick(ticks, id, next);
+    var test = mergeTicks(state, candidate, rows, new Date());
+    if (!test.ok) {
+      refresh();
+      say('Not marked: ' + test.error + '.');
+      return;
+    }
+    ticks = candidate;
+    var count = refresh().marks.length;
+    if (!handle && hasPicker) say(count + ' marked, not saved yet. Pick ' + MARKS_NAME + ' to save.');
+    else if (!handle) say(count + ' marked. Load ' + MARKS_NAME + ' if it exists, then Download and save it over the path below.');
+    else enqueue(function () { return save(false, asked); });
+  }
+
+  for (var b = 0; b < boxes.length; b++) {
+    boxes[b].addEventListener('change', function (event) {
+      var asked = askWrite();
+      onTick(event.currentTarget, asked);
+    });
+  }
+
+  if (hasPicker) {
+    if (fallback) fallback.hidden = true;
+    pick.hidden = false;
+    pick.addEventListener('click', function () { pickThen('pick'); });
+    done.addEventListener('click', function () {
+      if (!handle) {
+        pickThen('done');
+        return;
+      }
+      var asked = askWrite();
+      if (finishNeeds()) enqueue(function () { return save(true, asked); });
+    });
+    bar.hidden = false;
+    say('Pick ' + MARKS_NAME + ' to save your ticks, or tick now and pick later.');
+    return;
+  }
+
+  // No picker: Load reads the file, ticks win over it, Download hands the result back. Nothing is written here.
+  pick.hidden = true;
+  if (fallback) fallback.hidden = false;
+  var diagnosis = doc.getElementById('marks-diagnosis');
+  if (diagnosis) diagnosis.textContent = pickerDiagnosis({ protocol: win.location && win.location.protocol, userAgent: win.navigator && win.navigator.userAgent });
+  var load = doc.getElementById('marks-load');
+  var download = doc.getElementById('marks-download');
+  if (load) {
+    load.addEventListener('change', function () {
+      var file = load.files && load.files[0];
+      if (!file) return;
+      enqueue(async function () {
+        var read = await check(file, file.name);
+        if (!read.ok) {
+          say('Refused: ' + read.error + '.');
+          return;
+        }
+        state = read.state;
+        fileSeen = true;
+        say('Loaded ' + MARKS_NAME + ': ' + refresh().marks.length + ' marked. Your ticks win over it.');
+      });
+    });
+  }
+  done.addEventListener('click', function () {
+    if (!finishNeeds()) return;
+    var merged = mergeTicks(state, ticks, rows, new Date());
+    var finished = merged.ok ? withDone(merged.state, new Date()) : merged;
+    if (!finished.ok) {
+      say('Not done: ' + finished.error + '.');
+      return;
+    }
+    state = finished.state;
+    ticks = {};
+    refresh();
+    say('Done is set in this page only. Press Download and save the file over the path shown below.');
+  });
+  if (download) {
+    download.addEventListener('click', function () {
+      var merged = mergeTicks(state, ticks, rows, new Date());
+      var out = merged.ok ? serialise(merged.state) : merged;
+      if (!out.ok) {
+        say('Not downloaded: ' + out.error + '.');
+        return;
+      }
+      var url = win.URL.createObjectURL(new win.Blob([out.text], { type: 'application/json' }));
+      var link = doc.createElement('a');
+      link.href = url;
+      link.download = MARKS_NAME;
+      if (doc.body) doc.body.appendChild(link);
+      link.click();
+      if (link.parentNode) link.parentNode.removeChild(link);
+      win.setTimeout(function () { win.URL.revokeObjectURL(url); }, 10000);
+      say('Downloaded ' + MARKS_NAME + '. Save it over the path shown below.');
+    });
+  }
+  bar.hidden = false;
+}
+
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { parseMarks: parseMarks, withMark: withMark, withoutMark: withoutMark, withDone: withDone, serialise: serialise, unchanged: unchanged, rowState: rowState, parseRows: parseRows, emptyState: emptyState };
+  module.exports = { parseMarks: parseMarks, parseMarkBytes: parseMarkBytes, withMark: withMark, withoutMark: withoutMark, withDone: withDone, serialise: serialise, unchanged: unchanged, rowState: rowState, parseRows: parseRows, emptyState: emptyState, startPage: startPage, applyTick: applyTick, mergeTicks: mergeTicks, canDone: canDone, tabFromHash: tabFromHash, keyToTab: keyToTab, browserName: browserName, pickerDiagnosis: pickerDiagnosis };
 }
 if (typeof document !== 'undefined' && typeof window !== 'undefined') {
   startPage(document, window);

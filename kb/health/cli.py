@@ -147,7 +147,7 @@ def _write_report(snapshot, environ, insights=None):
     """Render the snapshot and write report.html. Returns (path, None) or (None, the error message)."""
     try:
         from health import html
-        text = html.render(snapshot, insights, _load_queue(environ))
+        text = html.render(snapshot, insights, _load_queue(environ), marks_path=os.path.join(health.monitor_dir(environ), MARKS_NAME))
     except Exception:
         return None, "mnemosyne: could not render the report"
     try:

@@ -538,7 +538,7 @@ class ReportTests(CliBase):
         stub = types.ModuleType("health.html")
         self.rendered = []
 
-        def render(snap, insights=None, queue=None):
+        def render(snap, insights=None, queue=None, marks_path=None):
             self.rendered.append(insights)
             return "<!doctype html><p>stub %s</p>" % snap["level"]
 

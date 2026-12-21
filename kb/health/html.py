@@ -100,15 +100,15 @@ FIX = {
 STYLE = """
 :root { color-scheme: light dark; --bg: #f3f1ec; --card: #fffefb; --fg: #22211e; --line: #e4dfd5; --soft: #eeebe5; --neutral: #8f8a80; --ok: #2e8a4b; --warn: #b7791f; --bad: #cf222e; --unknown: #8f8a80; --accent: #3b6fb6; }
 @media (prefers-color-scheme: dark) { :root { --bg: #161616; --card: #1f1f1f; --fg: #e6e6e6; --line: #333; --soft: #2a2a2a; --neutral: #9a9a9a; --ok: #3fb950; --warn: #d29922; --bad: #f85149; --unknown: #9a9a9a; --accent: #6ea0e8; } }
-body { font: 14px/1.45 system-ui, sans-serif; background: var(--bg); color: var(--fg); max-width: 46rem; margin: 1.5rem auto; padding: 0 1rem; }
+body { font: 16.5px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--fg); max-width: 1600px; margin: 1.5rem auto; padding: 0 1.5rem; }
 header { display: flex; align-items: center; gap: 0.7rem; }
 header .icon svg { display: block; width: 28px; height: 28px; }
 header .title { flex: 1; }
-h1 { margin: 0; font-size: 1.2rem; line-height: 1.2; }
+h1 { margin: 0; font-size: 1.4rem; line-height: 1.2; }
 h2 { margin: 1.6rem 0 0.5rem; font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--neutral); }
 h3 { margin: 0.9rem 0 0.4rem; font-size: 0.95rem; }
 section { margin: 0; }
-.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 0.8rem 1rem; margin: 0.6rem 0; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 1rem 1.25rem; margin: 0.8rem 0; }
 .card h3:first-child { margin-top: 0; }
 .edge { border-left: 4px solid var(--neutral); }
 .edge.warn { border-left-color: var(--warn); } .edge.bad { border-left-color: var(--bad); }
@@ -125,9 +125,9 @@ tr:nth-child(even) td, tr:nth-child(even) th { background: var(--soft); }
 .chip { padding: 0 0.5rem; border-radius: 1rem; background: var(--soft); font-size: 0.8em; }
 .row { display: flex; align-items: center; gap: 0.5rem; }
 .row .grow { flex: 1; }
-.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: 0.8rem; }
 .grid .tile { margin: 0; }
-.healthy { display: grid; grid-template-columns: 1fr 1fr; gap: 0.3rem 1rem; }
+.healthy { display: grid; grid-template-columns: repeat(auto-fill, minmax(22rem, 1fr)); gap: 0.4rem 1.5rem; }
 .healthy span.dot { display: inline-block; width: 0.55rem; height: 0.55rem; border-radius: 50%; background: currentColor; margin-right: 0.4rem; }
 .k { font-size: 0.75em; letter-spacing: 0.05em; text-transform: uppercase; color: var(--neutral); }
 .v { font-size: 1.5rem; font-weight: 600; line-height: 1.2; }
@@ -149,9 +149,50 @@ tr:nth-child(even) td, tr:nth-child(even) th { background: var(--soft); }
 .diff .add { color: var(--ok); } .diff .del { color: var(--bad); } .diff .hdr { font-weight: bold; }
 code { font: 0.9em ui-monospace, monospace; }
 [hidden] { display: none !important; }
-.marks { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin: 0.4rem 0; }
-.marks button { font: inherit; padding: 0.15rem 0.7rem; border-radius: 6px; border: 1px solid var(--line); background: var(--soft); color: inherit; cursor: pointer; }
-.marks button:disabled { opacity: 0.5; cursor: default; }
+.tabs { position: relative; }
+.master-detail { margin: 0.8rem 0; }
+.master-detail > * { min-width: 0; }
+.proposal-list { list-style: none; margin: 0; padding: 0; }
+.proposal-list li label { display: block; padding: 0.4rem 0.6rem; cursor: pointer; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.proposal-list li:has(input:checked) label { background: var(--soft); box-shadow: inset 3px 0 0 var(--accent); }
+.proposal-filter { display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; margin: 0.6rem 0; }
+.proposal-filter label { padding: 0.3rem 0.6rem; cursor: pointer; }
+.proposal-details { overflow-wrap: anywhere; }
+.js .master-detail { display: grid; grid-template-columns: minmax(260px, 360px) minmax(0, 1fr); gap: 1rem; align-items: start; position: sticky; top: 0; background: var(--bg); }
+.js .proposal-list { max-height: calc(100vh - var(--footer-h) - 1rem); overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+.js .proposal-details { max-height: calc(100vh - var(--footer-h) - 1rem); overflow: auto; }
+:root { --footer-h: 0rem; }
+body.has-marks { --footer-h: 8rem; padding-bottom: var(--footer-h); }
+.not-markable { color: var(--neutral); font-size: 0.9em; margin: 0.6rem 0; }
+.page-msg { margin: 0.6rem 0; padding: 0.5rem 0.8rem; border: 1px solid var(--line); border-radius: 6px; background: var(--soft); color: var(--warn, var(--neutral)); }
+.js #page-msg { display: none; }
+.js #page-msg.error { display: block; color: var(--bad, var(--warn, inherit)); }
+.js .proposal { display: none; }
+.js .proposal.selected { display: block; }
+pre { overflow: auto; white-space: pre; max-width: 100%; }
+.diff-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.5rem; }
+.diff-split .diff { margin: 0.3rem 0; min-width: 0; }
+.diff-before::before, .diff-after::before { display: block; font: 0.75rem system-ui, sans-serif; color: var(--neutral); text-transform: uppercase; letter-spacing: 0.05em; }
+.diff-before::before { content: "before"; }
+.diff-after::before { content: "after"; }
+.mark-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; margin: 0.6rem 0; }
+.mark-row label { display: inline-block; padding: 0.45rem 1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); cursor: pointer; font-weight: 600; }
+.mark-row input, .proposal-list input, .proposal-filter input { margin-right: 0.4rem; }
+.mark-state { color: var(--neutral); font-size: 0.85em; }
+.marks-bar { position: sticky; bottom: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.8rem; background: var(--card); border-top: 2px solid var(--line); padding: 0.6rem 1rem; margin-top: 1rem; }
+.marks-bar button { font: inherit; padding: 0.35rem 1rem; border-radius: 6px; border: 1px solid var(--line); background: var(--soft); color: inherit; cursor: pointer; }
+.marks-bar button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+.marks-bar p, .marks-bar #marks-fallback { flex-basis: 100%; margin: 0; font-size: 0.85em; color: var(--neutral); }
+.tab-input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
+.tab-bar { display: flex; flex-wrap: wrap; gap: 0.3rem; border-bottom: 2px solid var(--line); margin: 0.8rem 0 1rem; }
+.tab { padding: 0.55rem 1.1rem; cursor: pointer; user-select: none; border: 1px solid transparent; border-bottom: none; border-radius: 8px 8px 0 0; color: var(--neutral); font-weight: 600; }
+.tab:hover { background: var(--soft); color: var(--fg); }
+.tab kbd { font: 0.75em ui-monospace, monospace; padding: 0 0.35rem; border: 1px solid var(--line); border-radius: 4px; background: var(--soft); margin-right: 0.3rem; }
+.tab .count { font-weight: 400; }
+.panel { display: none; }
+#tab-health:checked ~ main #health, #tab-usage:checked ~ main #usage, #tab-kb:checked ~ main #kb, #tab-reviewer:checked ~ main #reviewer, #tab-proposals:checked ~ main #proposals { display: block; }
+#tab-health:checked ~ .tab-bar label[for=tab-health], #tab-usage:checked ~ .tab-bar label[for=tab-usage], #tab-kb:checked ~ .tab-bar label[for=tab-kb], #tab-reviewer:checked ~ .tab-bar label[for=tab-reviewer], #tab-proposals:checked ~ .tab-bar label[for=tab-proposals] { background: var(--card); color: var(--fg); border-color: var(--line); box-shadow: 0 2px 0 var(--card), 0 3px 0 var(--accent); }
+#tab-health:focus-visible ~ .tab-bar label[for=tab-health], #tab-usage:focus-visible ~ .tab-bar label[for=tab-usage], #tab-kb:focus-visible ~ .tab-bar label[for=tab-kb], #tab-reviewer:focus-visible ~ .tab-bar label[for=tab-reviewer], #tab-proposals:focus-visible ~ .tab-bar label[for=tab-proposals] { outline: 3px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 34rem) { .grid, .healthy { grid-template-columns: 1fr; } }
 """.strip()
 
@@ -344,7 +385,7 @@ def _health_section(snap, reason_text):
         body += "<h3>Needs attention</h3>" + "".join(_attention_card(c, reason_text) for c in needs)
     if rest:
         body += '<h3>Healthy</h3><div class="card healthy">%s</div>' % "".join(_healthy_cell(c, reason_text) for c in rest)
-    return '<section id="health"><h2>Health</h2>%s</section>' % body
+    return '<section id="health" class="panel"><h2>Health</h2>%s</section>' % body
 
 
 def _scalars(section, skip=()):
@@ -444,7 +485,7 @@ def _top_list(raw, field, heading, private_mark):
 
 
 def _usage_section(snap, insights):
-    return ('<section id="usage"><h2>Usage (30 d)</h2>%s%s%s%s%s</section>') % (
+    return ('<section id="usage" class="panel"><h2>Usage (30 d)</h2>%s%s%s%s%s</section>') % (
         _usage30(snap.get("usage30")),
         _top_list(insights.get("top_queries") if insights else None, "query", "Top queries", False),
         _top_list(insights.get("top_reads") if insights else None, "slug", "Top reads", True),
@@ -514,7 +555,7 @@ def _kb_section(snap, insights):
         body += '<h3>By type</h3><div class="card"><div class="stack">%s</div><div class="legend">%s</div>%s</div>' % (stack, legend, _hbars(by_type))
         body += "<h3>Added per week</h3>" + (weeks or UNAVAILABLE)
         body += _reach(kb, insights)
-    return '<section id="kb"><h2>Knowledge base</h2>%s%s</section>' % (body, _quality(snap.get("cards")))
+    return '<section id="kb" class="panel"><h2>Knowledge base</h2>%s%s</section>' % (body, _quality(snap.get("cards")))
 
 
 def _token_days(cards):
@@ -528,7 +569,7 @@ def _token_days(cards):
 def _reviewer_section(snap, queue=None):
     runs = snap.get("reviewer_runs")
     if not isinstance(runs, (list, tuple)):
-        return '<section id="reviewer"><h2>Reviewer</h2>%s</section>' % UNAVAILABLE
+        return '<section id="reviewer" class="panel"><h2>Reviewer</h2>%s</section>' % UNAVAILABLE
     items = [_dict(r) for r in runs[:20]]
     rows, blocks = [], []
     for run in items:
@@ -551,7 +592,7 @@ def _reviewer_section(snap, queue=None):
     timeline = '<div class="timeline">%s</div>' % "".join(blocks) if blocks else ""
     repeats = snap.get("reviewer_repeat_failures")
     line = "<p>Sessions that failed more than once: %s</p>" % esc(_fmt(repeats)) if _num(repeats) is not None else ""
-    return '<section id="reviewer"><h2>Reviewer</h2>%s<div class="card"><h3>Last 20 runs (newest first)</h3>%s%s%s</div></section>' % (tiles, timeline, table, line)
+    return '<section id="reviewer" class="panel"><h2>Reviewer</h2>%s<div class="card"><h3>Last 20 runs (newest first)</h3>%s%s%s</div></section>' % (tiles, timeline, table, line)
 
 
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,7}-[1-9][0-9]{0,5}$")
@@ -633,7 +674,54 @@ def _markable(item):
     return item.get("store") == "private" and not flags.intersection(NO_MARK_FLAGS)
 
 
-def _proposal(raw, markable=False):
+def _unmarkable_reasons(item):
+    """Why a row cannot be marked on this page: every reason that applies, in a fixed order."""
+    reasons = []
+    pid, digest = item.get("id"), item.get("hash")
+    if not isinstance(pid, str) or not isinstance(digest, str) or not ID_RE.fullmatch(pid) or not HASH_RE.fullmatch(digest):
+        reasons.append("no valid id or hash")
+    if item.get("store") == "public":
+        reasons.append("public entry")
+    elif item.get("store") != "private":
+        reasons.append("store not private")
+    flags = set(f for f in _list(item.get("flags")) if isinstance(f, str))
+    for key, word in (("leak", "possible leak"), ("judge_leak", "judge flagged a leak"), ("needs_terminal", "needs the terminal")):
+        if key in flags:
+            reasons.append(word)
+    return reasons
+
+
+DEFAULT_MARKS_PATH = "~/.local/state/mnemosyne/monitor/review-marks.json"
+
+
+def _source(item):
+    """The source as a data-source value: session, monitor or other."""
+    return item.get("source") if item.get("source") in ("session", "monitor") else "other"
+
+
+def _split_diff(diff):
+    """Unified diff lines to (before, after) column text: header and context lines in both, '-' lines left only, '+' lines right only."""
+    before, after = [], []
+    for line, header in zip(diff, _header_flags(diff)):
+        cell = _diff_line(line, header)
+        text = _text(line, MAX_LINE)
+        if not header and text.startswith("-"):
+            before.append(cell)
+        elif not header and text.startswith("+"):
+            after.append(cell)
+        else:
+            before.append(cell)
+            after.append(cell)
+    return "\n".join(before), "\n".join(after)
+
+
+def _proposal_label(item):
+    pid = _text(item.get("id"), 40)
+    kind = item.get("kind") if item.get("kind") in KINDS else "unknown"
+    return "%s &middot; %s" % (esc(kind), esc(_text(item.get("title"), 300) or pid or "untitled"))
+
+
+def _proposal(raw, markable=False, index=0):
     item = _dict(raw)
     kind = item.get("kind") if item.get("kind") in KINDS else "unknown"
     pid = _text(item.get("id"), 40)
@@ -641,7 +729,8 @@ def _proposal(raw, markable=False):
     flag_set = set(f for f in _list(item.get("flags")) if isinstance(f, str))
     flags = [word for key, word in FLAG_WORDS if key in flag_set]
     numbers = [(k, v) for k, v in list(_dict(item.get("numbers")).items())[:MAX_FIELDS] if isinstance(k, str) and _num(v) is not None]
-    parts = ['<div class="card proposal"><h3><span class="badge neutral">%s</span> %s</h3>' % (esc(kind), esc(_text(item.get("title"), 300) or pid or "untitled"))]
+    parts = ['<article class="card proposal" data-proposal-index="%d" data-source="%s"><h3><span class="badge neutral">%s</span> %s</h3>' % (
+        index, _source(item), esc(kind), esc(_text(item.get("title"), 300) or pid or "untitled"))]
     parts.append('<p class="muted">id %s - store %s - %s</p>' % (esc(pid), esc(store), esc(item.get("source") if item.get("source") in ("session", "monitor") else "unknown")))
     reason = _text(item.get("reason_text"), 500)
     if reason:
@@ -656,37 +745,46 @@ def _proposal(raw, markable=False):
     change = _dict(item.get("change"))
     for raw_field in _list(change.get("fields"))[:MAX_FIELDS]:
         field = _dict(raw_field)
-        parts.append("<p><strong>%s</strong></p><p class=\"muted\">before:</p><pre class=\"diff\">%s</pre><p class=\"muted\">after:</p><pre class=\"diff\">%s</pre>" % (
+        parts.append('<p><strong>%s</strong></p><div class="diff-split"><pre class="diff diff-before">%s</pre><pre class="diff diff-after">%s</pre></div>' % (
             esc(_text(field.get("name"), 80)), esc(_text(field.get("before")), True), esc(_text(field.get("after")), True)))
     diff = [l for l in _list(change.get("diff")) if isinstance(l, str)][:MAX_DIFF_LINES]
     if diff:
-        parts.append('<pre class="diff">%s</pre>' % "\n".join(_diff_line(l, h) for l, h in zip(diff, _header_flags(diff))))
+        before, after = _split_diff(diff)
+        parts.append('<div class="diff-split"><pre class="diff diff-before">%s</pre><pre class="diff diff-after">%s</pre></div>' % (before, after))
     quotes = [_dict(q) for q in _list(item.get("evidence"))[:MAX_QUOTES]]
     quotes = [q for q in quotes if isinstance(q.get("quote"), str)]
     if quotes:
         parts.append("<ul>%s</ul>" % "".join("<li>turn %s: %s</li>" % (esc(_fmt(q.get("turn"))), esc(_text(q.get("quote"), 200))) for q in quotes))
+    if markable:
+        parts.append('<div class="mark-row" data-mark-row="%s" hidden>%s<span class="mark-state" data-mark-state="%s"></span></div>' % (
+            esc(pid), "".join('<label><input type="checkbox" data-mark-id="%s" data-mark-decision="%s"> %s</label>' % (esc(pid), decision, label)
+                              for decision, label in (("accept", "Approve"), ("reject", "Reject"))), esc(pid)))
+    if not markable:
+        reasons = _unmarkable_reasons(item) or ["duplicate id on this page"]
+        parts.append('<p class="not-markable">Not markable here: %s</p>' % esc(", ".join(reasons)))
     if ID_RE.match(pid):
         parts.append("<p>Accept: <code>kb-learn review accept -- %s</code><br>Reject: <code>kb-learn review reject -- %s</code></p>" % (esc(pid), esc(pid)))
-    if markable:
-        parts.append('<p class="marks" data-mark-row="%s" hidden>%s<span class="muted" data-mark-state="%s"></span></p>' % (
-            esc(pid), "".join('<button type="button" data-mark-action="%s" data-mark-id="%s" disabled>%s</button>' % (action, esc(pid), label)
-                              for action, label in (("accept", "Approve"), ("reject", "Reject"), ("undo", "Undo"))), esc(pid)))
-    parts.append("</div>")
+    parts.append("</article>")
     return "".join(parts)
 
 
-def _marks_bar():
-    return ('<div class="card marks" id="marks-bar" hidden>'
-            '<button type="button" id="marks-pick" disabled>Pick review-marks.json</button>'
-            '<button type="button" id="marks-done" disabled>Done reviewing</button>'
-            '<span class="muted" id="marks-msg"></span>'
-            '<p class="muted">Approve and Reject only tag a proposal in <code>review-marks.json</code>, which lives next to this report.html (<code>kb/mnemosyne report</code> creates it when it is missing; pick it here). '
-            'kb-learn applies the marks after you press Done reviewing.</p></div>')
+def _marks_bar(marks_path=None):
+    path = esc(marks_path if isinstance(marks_path, str) and marks_path else DEFAULT_MARKS_PATH)
+    return ('<footer class="marks-bar" id="marks-bar" hidden>'
+            '<span id="marks-msg" role="status"></span>'
+            '<button type="button" id="marks-pick" class="primary">Pick review-marks.json</button>'
+            '<button type="button" id="marks-done">Done reviewing</button>'
+            '<p id="marks-help">1 Pick review-marks.json (type the path with Ctrl+L on Linux, %s) &middot; 2 tick Approve or Reject &middot; 3 Done reviewing</p>'
+            '<div id="marks-fallback" hidden><span id="marks-diagnosis"></span>'
+            '<label>Load review-marks.json <input type="file" id="marks-load" accept=".json,application/json"></label>'
+            '<button type="button" id="marks-download">Download review-marks.json</button>'
+            '<p>Save the download over %s. Load the file first: without Load, the download drops marks already in the file.</p></div>'
+            '</footer>') % (path, path)
 
 
-def _proposals_section(queue):
-    """The Proposals section. An untrusted or missing queue gives 'not available yet'; bad items are skipped."""
-    head = '<section id="proposals"><h2>Proposals</h2>%s</section>'
+def _proposals_section(queue, marks_path=None):
+    """The Proposals section. An untrusted or missing queue gives 'not available yet'; bad items are skipped. The marks footer is built apart (_marks_bar), since it sits after the tabs."""
+    head = '<section id="proposals" class="panel"><h2>Proposals</h2>%s</section>'
     if not isinstance(queue, dict) or type(queue.get("version")) is not int or queue["version"] != 1 or not isinstance(queue.get("items"), list):
         return head % '<p class="muted">Proposals: not available yet</p>', []
     items = [i for i in queue["items"][:MAX_ITEMS] if isinstance(i, dict)]
@@ -700,20 +798,24 @@ def _proposals_section(queue):
     ready = _str(queue.get("upkeep_ready_on"))
     if days is not None and days < 30:
         lines.append('<p class="muted">Upkeep starts when the events log covers 30 days (about %s)</p>' % esc(ready or "unknown"))
-    groups = ""
     seen = set()
     markable = {}
     for index, item in enumerate(items):
         if _markable(item) and item["id"] not in seen:
             seen.add(item["id"])
             markable[index] = True
-    for heading, source in (("From sessions", "session"), ("Upkeep", "monitor"), ("Other", None)):
-        chosen = [(n, i) for n, i in enumerate(items) if i.get("source") == source] if source else [(n, i) for n, i in enumerate(items) if i.get("source") not in ("session", "monitor")]
-        if chosen:
-            groups += "<h3>%s</h3>%s" % (heading, "".join(_proposal(i, n in markable) for n, i in chosen))
     rows = [{"id": items[n]["id"], "hash": items[n]["hash"], "eligible": True} for n in sorted(markable)]
-    bar = _marks_bar() if rows else ""
-    return head % ('<div class="card">%s</div>' % "".join(lines) + bar + (groups or '<p class="muted">none</p>')), rows
+    body = '<div class="card">%s</div>' % "".join(lines)
+    if not items:
+        return head % (body + '<p class="muted">none</p>'), rows
+    filters = "".join('<label><input type="radio" name="proposal-filter" value="%s"%s> %s (%d)</label>' % (value, " checked" if value == "all" else "", label, count)
+                      for value, label, count in (("all", "All", len(items)), ("session", "From sessions", sessions), ("monitor", "Upkeep", upkeep)))
+    listing = "".join('<li data-proposal-index="%d" data-source="%s"><label><input type="radio" name="proposal-pick" value="%d"> %s%s</label></li>' % (
+        n, _source(i), n, _proposal_label(i), ' <span class="mark-state" data-mark-state="%s"></span>' % esc(i["id"]) if n in markable else "") for n, i in enumerate(items))
+    details = "".join(_proposal(i, n in markable, n) for n, i in enumerate(items))
+    body += ('<div class="proposal-filter" id="proposal-filter" hidden>%s</div>'
+             '<div class="master-detail"><ol class="proposal-list" id="proposal-list" hidden>%s</ol><div class="proposal-details">%s</div></div>') % (filters, listing, details)
+    return head % body, rows
 
 
 def _strip(cards):
@@ -747,19 +849,43 @@ def data_block(rows):
     return '<script type="application/json" id="marks-data">%s</script>' % text
 
 
-def render(snapshot, insights=None, queue=None):
+TABS = (("health", "Health"), ("usage", "Usage"), ("kb", "Knowledge base"), ("reviewer", "Reviewer"), ("proposals", "Proposals"))
+
+
+def _proposal_count(queue):
+    """The Proposals tab count: max(rendered items, the queue's own waiting figure). Zero for a missing or untrusted queue."""
+    if not isinstance(queue, dict) or type(queue.get("version")) is not int or queue["version"] != 1 or not isinstance(queue.get("items"), list):
+        return 0
+    shown = sum(1 for i in queue["items"][:MAX_ITEMS] if isinstance(i, dict))
+    waiting = _num(queue.get("waiting"))
+    return max(shown, int(waiting) if waiting is not None else 0)
+
+
+def _tabs(panels, queue):
+    """The CSS-only tab set: radios first, then the labels, then the panels, so :checked ~ reaches both."""
+    count = _proposal_count(queue)
+    radios = "".join('<input type="radio" name="tab" id="tab-%s" class="tab-input"%s>' % (name, " checked" if n == 0 else "") for n, (name, _) in enumerate(TABS))
+    labels = "".join('<label for="tab-%s" class="tab" data-tab="%s"><kbd>%d</kbd> %s%s</label>' % (
+        name, name, n + 1, title, '<span class="count"> %d</span>' % count if name == "proposals" and count > 0 else "") for n, (name, title) in enumerate(TABS))
+    return '<div class="tabs">%s<nav class="tab-bar">%s</nav><main>%s</main></div>' % (radios, labels, "".join(panels))
+
+
+PAGE_MSG = ('<p id="page-msg" class="page-msg">The page script did not run. Tabs still work; to mark proposals use the kb-learn review commands shown on each proposal.</p>')
+
+
+def render(snapshot, insights=None, queue=None, marks_path=None):
     """Render the snapshot as one HTML5 document. Missing keys, wrong types and extra keys never raise."""
     snap = _dict(snapshot)
     extra = insights if isinstance(insights, dict) and insights.get("version") == 1 else None
     reason_text = _dict(snap.get("reason_text"))
-    proposals, rows = _proposals_section(queue)
+    proposals, rows = _proposals_section(queue, marks_path)
     script = page_script()
+    panels = [_health_section(snap, reason_text), _usage_section(snap, extra), _kb_section(snap, extra), _reviewer_section(snap, queue), proposals]
     return ('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
             '<meta http-equiv="Content-Security-Policy" content="%s">'
             '%s%s'
-            '<title>Mnemosyne health</title><style>%s</style></head><body>'
+            '<title>Mnemosyne health</title><style>%s</style></head><body%s>'
             '<header>%s<div class="title"><h1>Mnemosyne</h1><span class="muted">Snapshot %s. Terminal view: <code>kb/mnemosyne status</code></span></div>%s</header>'
-            '%s%s%s%s%s%s%s<script>%s</script></body></html>\n') % (
-        csp_for(script), "" if rows else '<meta http-equiv="refresh" content="%d">' % REFRESH_SECONDS, icon_link(), STYLE, icon_inline(), esc(snap.get("generated", "unknown")), _badge(snap.get("level")),
-        _strip(snap.get("cards")), _health_section(snap, reason_text), _usage_section(snap, extra), _kb_section(snap, extra),
-        _reviewer_section(snap, queue), proposals, data_block(rows), script)
+            '%s%s%s%s<script>%s</script></body></html>\n') % (
+        csp_for(script), "" if rows else '<meta http-equiv="refresh" content="%d">' % REFRESH_SECONDS, icon_link(), STYLE, ' class="has-marks"' if rows else "", icon_inline(), esc(snap.get("generated", "unknown")), _badge(snap.get("level")),
+        _strip(snap.get("cards")), PAGE_MSG, _tabs(panels, queue), _marks_bar(marks_path) + data_block(rows) if rows else data_block(rows), script)
