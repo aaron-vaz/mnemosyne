@@ -137,6 +137,8 @@ function makeDoc(opts) {
     Blob: class { constructor(parts) { this.parts = parts; } },
     URL: {made: [], revoked: [], createObjectURL(b) { this.made.push(b); return 'blob:x'; }, revokeObjectURL(u) { this.revoked.push(u); }},
   };
+  if (typeof opts.narrow === 'boolean') win.matchMedia = (query) => { win.queries.push(query); return {matches: opts.narrow, media: query}; };
+  win.queries = [];
   if (opts.picker) win.showOpenFilePicker = opts.picker;
   if (opts.observer) win.ResizeObserver = class { constructor(fn) { this.fn = fn; opts.observer.push(this); } observe(n) { this.node = n; } };
   const everything = all.concat([doc, doc.documentElement, doc.body]);
@@ -411,6 +413,7 @@ class FocusTests(ReportMarksTestCase):
           ev('j', {ctrlKey: true}), ev('j', {metaKey: true}), ev('j', {altKey: true}), ev('j', {shiftKey: true}),
           ev('j', {target: {tagName: 'INPUT', type: 'text'}}), ev('a', {target: {tagName: 'TEXTAREA'}}), ev('n', {target: {tagName: 'SELECT'}}),
           ev('l', {target: {tagName: 'DIV', isContentEditable: true}}), ev('j', {isComposing: true}), ev('x'), ev('a', {repeat: true}),
+          ev('ArrowRight', {target: {tagName: 'INPUT', type: 'radio', name: 'tab'}}), ev('ArrowLeft', {target: {tagName: 'INPUT', type: 'radio', name: 'proposal-pick'}}),
         ].map((e) => e.prevented);
         out('ignored', [ignored, page.selected().join() === before.join(), page.box('m1-1', 'accept').checked]);
         ev('j', {repeat: true});
@@ -439,7 +442,7 @@ class FocusTests(ReportMarksTestCase):
         self.assertEqual([True, "accept", "1 marked, not saved yet. Pick review-marks.json to save."], results["a"])
         self.assertEqual([False, True, "reject"], results["r"])
         self.assertEqual([False, ""], results["rOff"])
-        self.assertEqual([[0] * 11, True, False], results["ignored"])
+        self.assertEqual([[0] * 13, True, False], results["ignored"])
         self.assertEqual([1], results["repeatNext"])
         self.assertEqual([["tab-kb"]], results["numbers"])
         self.assertEqual([0, 0, [1]], results["otherTab"])
@@ -492,6 +495,14 @@ class FocusTests(ReportMarksTestCase):
         narrow.picks[2].emit('click');
         out('narrowSame', open(narrow));
         out('ticksKeepSelection', (() => { narrow.listBox('m1-1', 'accept').tick(true); return narrow.selected(); })());
+        const bigFont = start({innerWidth: 1100, narrow: true, picker: async () => []});
+        bigFont.ids['focus-list'].click();
+        bigFont.picks[1].checked = true; bigFont.picks[1].emit('click');
+        out('mediaNarrow', [open(bigFont), bigFont.selected(), bigFont.win.queries]);
+        const smallFont = start({innerWidth: 500, narrow: false, picker: async () => []});
+        smallFont.ids['focus-list'].click();
+        smallFont.picks[1].checked = true; smallFont.picks[1].emit('click');
+        out('mediaWide', [open(smallFont), smallFont.selected()]);
         """
         # When
         results = self.run_js(body)
@@ -504,6 +515,8 @@ class FocusTests(ReportMarksTestCase):
         self.assertEqual([False, [2], "false"], results["narrowRow"])
         self.assertFalse(results["narrowSame"])
         self.assertEqual([2], results["ticksKeepSelection"])
+        self.assertEqual([False, [1], ["(max-width: 59.99rem)"]], results["mediaNarrow"])
+        self.assertEqual([True, [1]], results["mediaWide"])
 
     def test_a_missing_focus_bar_does_not_break_the_page(self):
         # Given
@@ -528,6 +541,7 @@ class FocusTests(ReportMarksTestCase):
         body = r"""
         const k = (key, extra) => logic.keyToAction(Object.assign({key}, extra || {}));
         out('actions', ['j', 'J', 'ArrowRight', 'k', 'ArrowLeft', 'a', 'R', 'n', 'l', 'x', 'constructor', '1', 'Enter'].map((key) => k(key)));
+        out('radioArrows', [k('ArrowRight', {target: {tagName: 'INPUT', type: 'radio', name: 'tab'}}), k('ArrowLeft', {target: {tagName: 'INPUT', type: 'radio', name: 'proposal-filter'}}), k('ArrowRight', {target: {tagName: 'INPUT', type: 'radio', name: 'proposal-pick'}}), k('j', {target: {tagName: 'INPUT', type: 'radio'}}), k('k', {target: {tagName: 'INPUT', type: 'radio'}}), k('ArrowRight', {target: {tagName: 'BUTTON'}}), k('ArrowLeft', {target: {tagName: 'INPUT', type: 'checkbox'}})]);
         out('guards', [k('j', {ctrlKey: true}), k('j', {shiftKey: true}), k('j', {target: {tagName: 'INPUT', type: 'search'}}), k('j', {target: {tagName: 'INPUT', type: 'checkbox'}}), k('j', {target: {tagName: 'INPUT', type: 'radio'}}), k('j', {target: {tagName: 'BUTTON'}}), logic.keyToAction(null), logic.keyToAction({})]);
         """
         # When
@@ -535,6 +549,7 @@ class FocusTests(ReportMarksTestCase):
         # Then
         self.assertEqual(["next", "next", "next", "prev", "prev", "accept", "reject", "unmarked", "list", None, None, None, None], results["actions"])
         self.assertEqual([None, None, None, "next", "next", "next", None, None], results["guards"])
+        self.assertEqual([None, None, None, "next", "prev", "next", "prev"], results["radioArrows"])
 
 
 class PageTests(ReportMarksTestCase):
@@ -791,7 +806,7 @@ class PageTests(ReportMarksTestCase):
         results = self.run_js(body)
         # Then
         self.assertEqual("540px", results["start"])
-        self.assertEqual("280px", results["clamped"])
+        self.assertEqual("240px", results["clamped"])
         self.assertTrue(results["otherTab"])
         self.assertEqual("596px", results["noFooter"])
         self.assertTrue(results["noBox"])

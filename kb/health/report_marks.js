@@ -246,7 +246,7 @@ function canDone(state, ticks) {
 }
 
 var TEXT_TYPES = ['text', 'search', 'email', 'url', 'tel', 'password', 'number', 'date', 'datetime-local', 'month', 'week', 'time'];
-var NARROW_PX = 960;
+var NARROW_QUERY = '(max-width: 59.99rem)';
 var TAB_NAMES = ['health', 'usage', 'kb', 'reviewer', 'proposals'];
 
 function tabFromHash(hash) {
@@ -275,10 +275,19 @@ function keyToTab(event) {
 
 var KEY_ACTIONS = { j: 'next', arrowright: 'next', k: 'prev', arrowleft: 'prev', a: 'accept', r: 'reject', n: 'unmarked', l: 'list' };
 
+// True when the window is narrow in the sense of the CSS overlay rule (same media query, so a bigger browser font moves both).
+function isNarrow(win) {
+  if (typeof win.matchMedia === 'function') return !!win.matchMedia(NARROW_QUERY).matches;
+  return win.innerWidth < 960;
+}
+
 // The Proposals-tab keys. No modifier, not in a text field, and a held key repeats only for next and previous.
+// A focused radio keeps both arrows (the group moves as a unit); J and K still work there.
 function keyToAction(event) {
   if (!plainKey(event) || event.shiftKey) return null;
   var name = event.key.toLowerCase();
+  var target = event.target;
+  if ((name === 'arrowleft' || name === 'arrowright') && target && String(target.type || '').toLowerCase() === 'radio') return null;
   var action = has(KEY_ACTIONS, name) ? KEY_ACTIONS[name] : null;
   if (event.repeat && action !== 'next' && action !== 'prev') return null;
   return action;
@@ -376,7 +385,7 @@ function makeSizer(doc, win) {
       var footerTop = footer.getBoundingClientRect().top;
       if (typeof boxBottom === 'number' && typeof footerTop === 'number' && boxBottom === boxBottom && footerTop === footerTop) gap = Math.max(0, footerTop - boxBottom);
     }
-    var height = Math.max(280, Math.floor(win.innerHeight - top - footerHeight - gap));
+    var height = Math.max(240, Math.floor(win.innerHeight - top - footerHeight - gap));
     doc.documentElement.style.setProperty('--md-h', height + 'px');
   };
 }
@@ -546,7 +555,7 @@ function startProposals(doc, win, size) {
   for (var p = 0; p < picks.length; p++) {
     picks[p].addEventListener('click', function (event) {
       select(event.currentTarget.value);
-      if (win.innerWidth < NARROW_PX) view.drawer(false);
+      if (isNarrow(win)) view.drawer(false);
     });
   }
   for (var f = 0; f < filters.length; f++) filters[f].addEventListener('change', applyFilter);

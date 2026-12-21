@@ -1,7 +1,7 @@
 """kb/mnemosyne: the self-contained HTML report. Python 3.9 stdlib only.
 
 One inline script (kb/health/report_marks.js, inlined verbatim), pinned by a sha256 in the CSP meta (default-src 'none', no network, no eval, no inline handler). It only tags proposals in review-marks.json; kb-learn applies the marks.
-The script reads only the one application/json block (ids and hashes checked by regex here and again in the script). No external URL, no form, no event handler attribute; the only href is the favicon data: URI. The refresh meta has no url, so an open tab only re-reads the same file; it is left out when the page has a markable proposal (a reload would drop the picked file). Every value is escaped; a level becomes a CSS class only from a fixed list.
+The script reads only the one application/json block (ids and hashes checked by regex here and again in the script). No external URL, no form, no event handler attribute; the only href is the favicon data: URI. The refresh meta has no url, so an open tab only re-reads the same file; it is left out when the queue has any proposal (a reload would drop the picked file, the selection, the drawer and the filter). Every value is escaped; a level becomes a CSS class only from a fixed list.
 Without the script the page is the same readable HTML: the mark controls stay hidden and the kb-learn commands are shown as text.
 The one URL-like text is the SVG namespace inside the icon (the inline copy and its data URI), read from docs/assets/mnemosyne.svg and checked before use.
 The escape is hand-rolled so a script run from kb/health cannot pick up the stdlib html module by accident.
@@ -25,6 +25,7 @@ ICON_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path
 SVG_NAMESPACE = "http://www.w3.org/2000/svg"
 SCRIPT_PATH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "report_marks.js")
 SCRIPT_MAX_BYTES = 36864
+FULL_TITLE_MIN = 48
 HASH_RE = re.compile(r"[0-9a-f]{64}")
 NO_MARK_FLAGS = ("leak", "judge_leak", "needs_terminal")
 ICON_MAX_BYTES = 8192
@@ -166,6 +167,9 @@ code { font: 0.9em ui-monospace, monospace; }
 .js .proposal-head { position: sticky; top: 0; z-index: 1; }
 .proposal-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 1.5rem; margin: -1.5rem -2rem 1.2rem; padding: 1.1rem 2rem 0.9rem; background: var(--card); border-bottom: 1px solid var(--line); border-radius: 12px 12px 0 0; }
 .proposal-head h3 { flex: 1 1 22rem; margin: 0; font-size: 1.45rem; line-height: 1.3; }
+.js .proposal-head h3 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.full-title { display: none; margin: 0 0 0.8rem; font-weight: 600; overflow-wrap: anywhere; }
+.js .full-title { display: block; }
 .proposal-head .mark-row { flex: 0 0 auto; margin: 0; }
 .proposal-head .not-markable { flex: 1 1 100%; margin: 0; }
 .proposals-bar { font-size: 0.85em; margin: 0.2rem 0; }
@@ -223,6 +227,7 @@ pre { overflow: auto; white-space: pre; max-width: 100%; }
 .mark-state { color: var(--neutral); font-size: 0.85em; }
 .marks-bar { display: none; position: sticky; bottom: 0; z-index: 10; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.8rem; background: var(--card); border-top: 2px solid var(--line); padding: 0.3rem 1rem; margin-top: 0.5rem; }
 #tab-proposals:checked ~ .marks-bar { display: flex; }
+@media (max-width: 39.99rem) { .marks-bar { position: static; } }
 .marks-bar button { font: inherit; padding: 0.15rem 0.8rem; border-radius: 6px; border: 1px solid var(--line); background: var(--soft); color: inherit; cursor: pointer; }
 .marks-bar button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
 .marks-bar p, .marks-bar #marks-fallback { flex-basis: 100%; margin: 0; font-size: 0.75em; color: var(--neutral); }
@@ -794,14 +799,17 @@ def _proposal(raw, markable=False, index=0):
     flag_set = set(f for f in _list(item.get("flags")) if isinstance(f, str))
     flags = [word for key, word in FLAG_WORDS if key in flag_set]
     numbers = [(k, v) for k, v in list(_dict(item.get("numbers")).items())[:MAX_FIELDS] if isinstance(k, str) and _num(v) is not None]
-    parts = ['<article class="card proposal" data-proposal-index="%d" data-source="%s"><h3><span class="badge neutral">%s</span> %s</h3>' % (
-        index, _source(item), esc(kind), esc(_text(item.get("title"), 300) or pid or "untitled"))]
-    parts[0] = parts[0].replace("<h3>", '<header class="proposal-head"><h3>', 1)
+    raw_title = _text(item.get("title"), 300) or pid or "untitled"
+    title = esc(raw_title)
+    parts = ['<article class="card proposal" data-proposal-index="%d" data-source="%s"><header class="proposal-head"><h3 title="%s"><span class="badge neutral">%s</span> %s</h3>' % (
+        index, _source(item), title, esc(kind), title)]
     if markable:
         parts.append(_mark_row(pid))
     else:
         parts.append('<p class="not-markable">Not markable here: %s</p>' % esc(", ".join(_unmarkable_reasons(item) or ["duplicate id on this page"])))
     parts.append("</header>")
+    if len(raw_title) > FULL_TITLE_MIN:
+        parts.append('<p class="full-title">%s</p>' % title)
     change = _dict(item.get("change"))
     for raw_field in _list(change.get("fields"))[:MAX_FIELDS]:
         field = _dict(raw_field)
@@ -838,7 +846,7 @@ def _marks_bar(marks_path=None):
             '<span id="marks-msg" role="status"></span>'
             '<button type="button" id="marks-pick" class="primary">Pick review-marks.json</button>'
             '<button type="button" id="marks-done">Done reviewing</button>'
-            '<p id="marks-help">1 Pick review-marks.json (type the path with Ctrl+L on Linux, %s) &middot; 2 tick Approve or Reject &middot; 3 Done reviewing &middot; keys: J or Right next, K or Left previous, A approve, R reject, N next unmarked, L list</p>'
+            '<p id="marks-help">1 Pick review-marks.json (type the path with Ctrl+L on Linux, %s) &middot; 2 tick Approve or Reject &middot; 3 Done reviewing</p>'
             '<div id="marks-fallback" hidden><span id="marks-diagnosis"></span>'
             '<label>Load review-marks.json <input type="file" id="marks-load" accept=".json,application/json"></label>'
             '<button type="button" id="marks-download">Download review-marks.json</button>'
@@ -951,6 +959,7 @@ def render(snapshot, insights=None, queue=None, marks_path=None):
     extra = insights if isinstance(insights, dict) and insights.get("version") == 1 else None
     reason_text = _dict(snap.get("reason_text"))
     proposals, rows = _proposals_section(queue, marks_path)
+    has_proposals = 'class="master-detail"' in proposals
     script = page_script()
     panels = [_health_section(snap, reason_text), _usage_section(snap, extra), _kb_section(snap, extra), _reviewer_section(snap, queue), proposals]
     return ('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
@@ -959,5 +968,5 @@ def render(snapshot, insights=None, queue=None, marks_path=None):
             '<title>Mnemosyne health</title><style>%s</style></head><body%s>'
             '<header>%s<div class="title"><h1>Mnemosyne</h1><span class="muted">Snapshot %s. Terminal view: <code>kb/mnemosyne status</code></span></div>%s</header>'
             '%s%s%s%s<script>%s</script></body></html>\n') % (
-        csp_for(script), "" if rows else '<meta http-equiv="refresh" content="%d">' % REFRESH_SECONDS, icon_link(), STYLE, ' class="has-marks"' if rows else "", icon_inline(), esc(snap.get("generated", "unknown")), _badge(snap.get("level")),
+        csp_for(script), "" if has_proposals else '<meta http-equiv="refresh" content="%d">' % REFRESH_SECONDS, icon_link(), STYLE, ' class="has-marks"' if rows else "", icon_inline(), esc(snap.get("generated", "unknown")), _badge(snap.get("level")),
         _strip(snap.get("cards")), PAGE_MSG, _tabs(panels, queue, _marks_bar(marks_path) if rows else ""), data_block(rows), script)

@@ -81,7 +81,7 @@ class UrlAsserts:
         self.assertNotRegex(text, r"(?i)\b(src|href)\s*=")
 
     def assertRefreshOnce(self, text):
-        has_rows = '<script type="application/json" id="marks-data">[]</script>' not in text
+        has_rows = 'class="master-detail"' in text
         text = without_icon(without_page_script(text))
         self.assertEqual(0 if has_rows else 1, text.count("http-equiv"))
         self.assertEqual([] if has_rows else ['<meta http-equiv="refresh" content="300">'], re.findall(r"<meta[^>]*>", text.replace('<meta charset="utf-8">', "")))
@@ -1147,9 +1147,56 @@ class MarksPageTests(UrlAsserts, unittest.TestCase):
         head = re.search(r'<header class="proposal-head">.*?</header>', text, re.DOTALL).group(0)
         self.assertRegex(head, r'data-mark-decision="accept"> Approve<kbd>A</kbd></label>')
         self.assertRegex(head, r'data-mark-decision="reject"> Reject<kbd>R</kbd></label>')
+        nav = re.search(r'<div class="focus-nav".*?</div>', text, re.DOTALL).group(0)
+        for hint in ("Previous<kbd>K</kbd>", "Next<kbd>J</kbd>", "Next unmarked<kbd>N</kbd>", "List<kbd>L</kbd>"):
+            self.assertIn(hint, nav)
         help_line = re.search(r'<p id="marks-help">.*?</p>', text, re.DOTALL).group(0)
-        for words in ("J or Right next", "K or Left previous", "A approve", "R reject", "N next unmarked", "L list"):
+        for words in ("1 Pick review-marks.json", "2 tick Approve or Reject", "3 Done reviewing"):
             self.assertIn(words, help_line)
+        self.assertNotIn("keys:", help_line)
+        self.assertNotIn("J or Right", help_line)
+        self.assertLess(len(help_line), 200)
+
+    def test_the_page_never_refreshes_while_the_queue_has_a_proposal(self):
+        # Given
+        unmarkable = {"version": 1, "items": [queue_item(store="public")]}
+        # When
+        with_unmarkable = html.render(test_cli.snapshot("ok"), None, unmarkable)
+        with_markable = self.render()
+        empty = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": []})
+        missing = html.render(test_cli.snapshot("ok"), None, None)
+        # Then
+        for text in (with_unmarkable, with_markable):
+            self.assertNotIn('http-equiv="refresh"', text)
+        for text in (empty, missing):
+            self.assertIn('<meta http-equiv="refresh" content="300">', text)
+
+    def test_a_long_title_is_clamped_in_the_sticky_header_and_shown_in_full_below_it(self):
+        # Given
+        long_title = "A very long proposal title that would fill a short pane " + "word " * 20
+        queue = {"version": 1, "items": [queue_item(title=long_title.strip()), queue_item(id="m1a2b3c4-2", title="Short title")]}
+        # When
+        text = html.render(test_cli.snapshot("ok"), None, queue)
+        # Then
+        heads = re.findall(r'<header class="proposal-head"><h3 title="([^"]*)">.*?</header>(<p class="full-title">[^<]*</p>)?', text, re.DOTALL)
+        self.assertEqual(long_title.strip(), heads[0][0])
+        self.assertEqual('<p class="full-title">%s</p>' % long_title.strip(), heads[0][1])
+        self.assertEqual("Short title", heads[1][0])
+        self.assertEqual("", heads[1][1])
+        self.assertRegex(html.STYLE, r"\.js \.proposal-head h3 \{[^}]*-webkit-line-clamp: 2")
+        self.assertRegex(html.STYLE, r"\.full-title \{ display: none;")
+        self.assertIn(".js .full-title { display: block; }", html.STYLE)
+
+    def test_a_narrow_window_has_a_static_footer_so_it_never_covers_the_proposal(self):
+        # Then
+        self.assertIn("@media (max-width: 39.99rem) { .marks-bar { position: static; } }", html.STYLE)
+        self.assertRegex(html.STYLE, r"(?m)^\.marks-bar \{[^}]*position: sticky")
+
+    def test_the_script_and_the_css_share_one_narrow_breakpoint(self):
+        # Then
+        self.assertIn("(max-width: 59.99rem)", html.page_script())
+        self.assertIn("@media (max-width: 59.99rem)", html.STYLE)
+        self.assertNotIn("NARROW_PX", html.page_script())
 
     def test_every_proposal_is_large_and_stacked_without_the_script(self):
         # Then
