@@ -875,9 +875,9 @@ class MarksPageTests(UrlAsserts, unittest.TestCase):
         text = self.render()
         # Then
         shell = without_page_script(text)
-        self.assertEqual(["accept", "reject"], re.findall(r'<input type="checkbox" data-mark-id="[^"]*" data-mark-decision="(\w+)">', shell))
+        self.assertEqual(["accept", "reject", "accept", "reject"], re.findall(r'<input type="checkbox" data-mark-id="[^"]*" data-mark-decision="(\w+)">', shell))
         self.assertEqual({"m1a2b3c4-1"}, set(re.findall(r'data-mark-id="([^"]*)"', shell)))
-        self.assertEqual(['m1a2b3c4-1'], re.findall(r'data-mark-row="([^"]*)"', shell))
+        self.assertEqual(['m1a2b3c4-1', 'm1a2b3c4-1'], re.findall(r'data-mark-row="([^"]*)"', shell))
         self.assertEqual(2, shell.count('data-mark-state="m1a2b3c4-1"'))
         self.assertEqual(1, text.count("Done reviewing</button>"))
         for pid in ("m1a2b3c4-2", "m1a2b3c4-3", "m1a2b3c4-4", "m1a2b3c4-5", "m1a2b3c4-6"):
@@ -945,7 +945,7 @@ class MarksPageTests(UrlAsserts, unittest.TestCase):
         # When
         text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": items})
         # Then
-        listed = re.findall(r'<li data-proposal-index="(\d+)" data-source="(\w+)"><label><input type="radio" name="proposal-pick" value="(\d+)">', text)
+        listed = re.findall(r'<li data-proposal-index="(\d+)" data-source="(\w+)"(?: data-mark-id="[^"]*")?><label class="pick"><input type="radio" name="proposal-pick" value="(\d+)">', text)
         articles = re.findall(r'<article class="card proposal" data-proposal-index="(\d+)" data-source="(\w+)">', text)
         self.assertEqual([("0", "session", "0"), ("1", "monitor", "1"), ("2", "other", "2"), ("3", "monitor", "3")], listed)
         self.assertEqual([(i, s) for i, s, _ in listed], articles)
@@ -1008,8 +1008,10 @@ class MarksPageTests(UrlAsserts, unittest.TestCase):
         text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [queue_item(), queue_item(hash="cd" * 32)]})
         # Then
         self.assertEqual([{"id": "m1a2b3c4-1", "hash": HASH, "eligible": True}], json.loads(json_block(text)))
-        self.assertEqual(2, without_page_script(text).count("data-mark-decision"))
-        self.assertEqual(1, without_page_script(text).count("data-mark-row"))
+        self.assertEqual(4, without_page_script(text).count("data-mark-decision"))
+        self.assertEqual(2, without_page_script(text).count("data-mark-row"))
+        self.assertEqual(1, without_page_script(text).count('<li data-proposal-index="0" data-source="monitor" data-mark-id'))
+        self.assertEqual(1, without_page_script(text).count('class="list-marker"'))
         self.assertEqual(2, without_page_script(text).count("<article"))
 
     def test_the_page_reads_without_the_script(self):
@@ -1050,8 +1052,10 @@ class MarksPageTests(UrlAsserts, unittest.TestCase):
         # When
         text = self.render()
         # Then
-        self.assertEqual(len(re.findall(r'data-proposal-index="\d+" data-source', text)) // 2 - 1, text.count("Not markable here:"))
-        self.assertEqual(1, len(re.findall(r'data-mark-row="', text)))
+        ineligible = len(re.findall(r'data-proposal-index="\d+" data-source', text)) // 2 - 1
+        self.assertEqual(ineligible, len(re.findall(r'<p class="not-markable">Not markable here:', text)))
+        self.assertEqual(ineligible, len(re.findall(r'class="list-marker" title="Not markable here:', text)))
+        self.assertEqual(2, len(re.findall(r'data-mark-row="', text)))
         eligible = re.search(r'<article[^>]*data-proposal-index="0".*?</article>', text, re.DOTALL).group(0)
         self.assertNotIn("Not markable", eligible)
 
@@ -1077,13 +1081,75 @@ class MarksPageTests(UrlAsserts, unittest.TestCase):
         self.assertIn('id="marks-bar"', with_rows)
         self.assertNotIn("has-marks\"", without)
         self.assertNotIn('id="marks-bar"', without)
-        self.assertIn("padding-bottom: var(--footer-h)", with_rows)
+        self.assertNotRegex(with_rows, r"body\.has-marks \{[^}]*padding-bottom")
 
-    def test_master_detail_is_sticky_and_panes_stop_above_the_footer(self):
+    def test_master_detail_fills_the_viewport_without_sticky(self):
         # Then
-        self.assertRegex(html.STYLE, r"\.js \.master-detail \{[^}]*position: sticky; top: 0")
-        self.assertEqual(2, html.STYLE.count("max-height: calc(100vh - var(--footer-h) - 1rem)"))
-        self.assertNotIn("16rem", html.STYLE)
+        master = re.search(r"\.js \.master-detail \{[^}]*\}", html.STYLE).group(0)
+        self.assertNotIn("sticky", master)
+        self.assertIn("height: var(--md-h, calc(100vh - 18rem))", master)
+        self.assertNotRegex(html.STYLE, r"(?m)^\.master-detail[^{]*\{[^}]*sticky")
+        self.assertRegex(html.STYLE, r"\.js \.proposal-head \{[^}]*position: sticky; top: 0")
+        self.assertEqual(2, len(re.findall(r"\.js \.proposal-(?:list|details) \{[^}]*height: 100%; min-height: 0; overflow: auto", html.STYLE)))
+        self.assertNotRegex(html.STYLE, r"body\.has-marks \{[^}]*padding-bottom: var\(--footer-h\)")
+        self.assertRegex(html.STYLE, r"\.js \.proposal-list \{[^}]*overscroll-behavior: contain")
+        self.assertRegex(html.STYLE, r"\.js \.proposal-details \{[^}]*overscroll-behavior: contain")
+        self.assertRegex(html.STYLE, r"\.js \.master-detail \{ margin-bottom: 0; \}")
+        self.assertRegex(html.STYLE, r"\.js body \{ margin-bottom: 0; \}")
+        self.assertRegex(html.STYLE, r"\.proposal-list \.mark-state \{ display: none; \}")
+
+    def test_article_puts_the_change_before_the_reason(self):
+        # When
+        item = queue_item(id="m1a2b3c4-9", reason_text="A new rule.", change={"fields": [{"name": "description", "before": "", "after": "Pin it"}], "diff": []})
+        text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [item]})
+        article = re.search(r'<article.*?</article>', text, re.DOTALL).group(0)
+        # Then
+        self.assertLess(article.index("diff-split"), article.index("A new rule."))
+        self.assertLess(article.index("</header>"), article.index("diff-split"))
+        self.assertLess(article.index("A new rule."), article.index("id m1a2b3c4-9"))
+
+    def test_ticks_sit_in_the_detail_header_and_list_rows(self):
+        # When
+        text = self.render()
+        # Then
+        article = re.search(r'<article[^>]*data-proposal-index="0".*?</article>', text, re.DOTALL).group(0)
+        self.assertTrue(article.startswith('<article class="card proposal" data-proposal-index="0" data-source="monitor"><header class="proposal-head">'))
+        head = re.search(r'<header class="proposal-head">.*?</header>', article, re.DOTALL).group(0)
+        self.assertEqual(2, head.count('type="checkbox"'))
+        self.assertIn('data-mark-row="m1a2b3c4-1"', head)
+        self.assertLess(article.index("</header>"), article.index("<p>"))
+        row = re.search(r'<li data-proposal-index="0".*?</li>', text, re.DOTALL).group(0)
+        self.assertIn('data-mark-id="m1a2b3c4-1"', row.split(">", 1)[0])
+        pick = re.search(r'<label class="pick">.*?</label>', row, re.DOTALL).group(0)
+        self.assertNotIn("checkbox", pick)
+        self.assertEqual(2, row.count('type="checkbox"'))
+        self.assertIn('class="list-marks" data-mark-row="m1a2b3c4-1" hidden', row)
+        other = re.search(r'<li data-proposal-index="1".*?</li>', text, re.DOTALL).group(0)
+        self.assertNotIn("checkbox", other)
+        self.assertNotIn("data-mark-id", other)
+        self.assertIn('<span class="list-marker" title="Not markable here: ', other)
+
+    def test_bar_holds_counts_and_filter_and_empty_note_is_hidden(self):
+        # When
+        text = self.render()
+        # Then
+        bar = re.search(r'<div class="proposals-bar">.*?</div>', text, re.DOTALL).group(0)
+        self.assertIn("waiting", bar)
+        self.assertIn('id="proposal-filter" hidden', bar)
+        self.assertEqual(1, text.count('<p class="proposal-empty" id="proposal-empty" hidden>No proposals match this filter.</p>'))
+        self.assertLess(text.rindex("</article>"), text.index('id="proposal-empty"'))
+        self.assertNotIn("disabled", without_page_script(text))
+
+    def test_hostile_text_stays_escaped_in_list_title_and_header(self):
+        # Given
+        item = queue_item(id="m1a2b3c4-2", store="public", title=HOSTILE_TEXT)
+        # When
+        text = html.render(test_cli.snapshot("ok"), None, {"version": 1, "items": [item]})
+        # Then
+        shell = without_page_script(text)
+        self.assertNotIn("<img src=x", shell)
+        self.assertRegex(shell, r'<span class="list-marker" title="Not markable here: public entry">')
+        self.assertIn("&lt;/script&gt;", re.search(r'<header class="proposal-head">.*?</header>', shell, re.DOTALL).group(0))
 
     def test_the_script_file_is_inlined_verbatim(self):
         # When

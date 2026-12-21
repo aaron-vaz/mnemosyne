@@ -153,16 +153,38 @@ code { font: 0.9em ui-monospace, monospace; }
 .master-detail { margin: 0.8rem 0; }
 .master-detail > * { min-width: 0; }
 .proposal-list { list-style: none; margin: 0; padding: 0; }
-.proposal-list li label { display: block; padding: 0.4rem 0.6rem; cursor: pointer; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-.proposal-list li:has(input:checked) label { background: var(--soft); box-shadow: inset 3px 0 0 var(--accent); }
+.proposal-list li label.pick { display: block; padding: 0.4rem 0.6rem; cursor: pointer; overflow-wrap: anywhere; }
 .proposal-filter { display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; margin: 0.6rem 0; }
 .proposal-filter label { padding: 0.3rem 0.6rem; cursor: pointer; }
 .proposal-details { overflow-wrap: anywhere; }
-.js .master-detail { display: grid; grid-template-columns: minmax(260px, 360px) minmax(0, 1fr); gap: 1rem; align-items: start; position: sticky; top: 0; background: var(--bg); }
-.js .proposal-list { max-height: calc(100vh - var(--footer-h) - 1rem); overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
-.js .proposal-details { max-height: calc(100vh - var(--footer-h) - 1rem); overflow: auto; }
+.js .master-detail { display: grid; grid-template-columns: minmax(260px, 360px) minmax(0, 1fr); gap: 1rem; align-items: stretch; height: var(--md-h, calc(100vh - 18rem)); }
+.js .proposal-list { overscroll-behavior: contain; height: 100%; min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+.js .proposal-details { overscroll-behavior: contain; height: 100%; min-height: 0; overflow: auto; }
+.js .proposal-head { position: sticky; top: 0; z-index: 1; background: var(--card); }
+.proposal-head { display: block; }
+.proposal-head h3 { margin: 0 0 0.3rem; }
+.proposal-head .mark-row, .proposal-head .not-markable { margin: 0.3rem 0; }
+.proposals-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.2rem 1.2rem; font-size: 0.85em; margin: 0.2rem 0; }
+.proposals-bar .proposal-filter { margin: 0; gap: 0.2rem 0.6rem; }
+.proposals-bar .proposal-filter label { padding: 0.1rem 0.3rem; }
+#proposals h2 { margin: 0.3rem 0; }
+.proposal-list li { display: flex; flex-wrap: nowrap; align-items: center; gap: 0 0.4rem; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; font-size: 0.9em; }
+.proposal-list li > label.pick { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; flex: 1 1 0; min-width: 0; padding: 0.2rem 0.4rem; border-bottom: 0; line-height: 1.25; }
+.proposal-list li .list-marks, .proposal-list li .mark-state, .proposal-list li .list-marker { flex: 0 0 auto; font-size: 0.75em; }
+.proposal-list li .list-marks { flex-direction: column; gap: 0; }
+.proposal-list li.selected, .proposal-list li:has(input[type=radio]:checked) { background: var(--soft); border-left-color: var(--accent); }
+.proposal-list li[data-mark=accept] { border-left-color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, var(--card)); }
+.proposal-list li[data-mark=reject] { border-left-color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, var(--card)); }
+.list-marks { display: inline-flex; gap: 0.5rem; font-size: 0.85em; }
+.list-marks label { cursor: pointer; white-space: nowrap; }
+.list-marker { color: var(--neutral); font-size: 0.8em; padding-right: 0.5rem; }
+.proposal-empty { color: var(--neutral); padding: 1rem; }
 :root { --footer-h: 0rem; }
-body.has-marks { --footer-h: 8rem; padding-bottom: var(--footer-h); }
+body.has-marks { --footer-h: 4.5rem; }
+.js .master-detail { margin-bottom: 0; }
+.js body { margin-bottom: 0; }
+.proposal-list .mark-state { display: none; }
+.js .marks-bar { margin-top: 0; }
 .not-markable { color: var(--neutral); font-size: 0.9em; margin: 0.6rem 0; }
 .page-msg { margin: 0.6rem 0; padding: 0.5rem 0.8rem; border: 1px solid var(--line); border-radius: 6px; background: var(--soft); color: var(--warn, var(--neutral)); }
 .js #page-msg { display: none; }
@@ -179,10 +201,10 @@ pre { overflow: auto; white-space: pre; max-width: 100%; }
 .mark-row label { display: inline-block; padding: 0.45rem 1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); cursor: pointer; font-weight: 600; }
 .mark-row input, .proposal-list input, .proposal-filter input { margin-right: 0.4rem; }
 .mark-state { color: var(--neutral); font-size: 0.85em; }
-.marks-bar { position: sticky; bottom: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.8rem; background: var(--card); border-top: 2px solid var(--line); padding: 0.6rem 1rem; margin-top: 1rem; }
-.marks-bar button { font: inherit; padding: 0.35rem 1rem; border-radius: 6px; border: 1px solid var(--line); background: var(--soft); color: inherit; cursor: pointer; }
+.marks-bar { position: sticky; bottom: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.8rem; background: var(--card); border-top: 2px solid var(--line); padding: 0.3rem 1rem; margin-top: 0.5rem; }
+.marks-bar button { font: inherit; padding: 0.15rem 0.8rem; border-radius: 6px; border: 1px solid var(--line); background: var(--soft); color: inherit; cursor: pointer; }
 .marks-bar button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
-.marks-bar p, .marks-bar #marks-fallback { flex-basis: 100%; margin: 0; font-size: 0.85em; color: var(--neutral); }
+.marks-bar p, .marks-bar #marks-fallback { flex-basis: 100%; margin: 0; font-size: 0.75em; color: var(--neutral); }
 .tab-input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
 .tab-bar { display: flex; flex-wrap: wrap; gap: 0.3rem; border-bottom: 2px solid var(--line); margin: 0.8rem 0 1rem; }
 .tab { padding: 0.55rem 1.1rem; cursor: pointer; user-select: none; border: 1px solid transparent; border-bottom: none; border-radius: 8px 8px 0 0; color: var(--neutral); font-weight: 600; }
@@ -721,6 +743,28 @@ def _proposal_label(item):
     return "%s &middot; %s" % (esc(kind), esc(_text(item.get("title"), 300) or pid or "untitled"))
 
 
+def _mark_row(pid):
+    return '<div class="mark-row" data-mark-row="%s" hidden>%s<span class="mark-state" data-mark-state="%s"></span></div>' % (
+        esc(pid), "".join('<label><input type="checkbox" data-mark-id="%s" data-mark-decision="%s"> %s</label>' % (esc(pid), decision, label)
+                          for decision, label in (("accept", "Approve"), ("reject", "Reject"))), esc(pid))
+
+
+def _list_row(item, index, markable):
+    """One list row: the pick radio, then the compact ticks (eligible) or the muted marker (not)."""
+    pid = _text(item.get("id"), 40)
+    attrs = ' data-mark-id="%s"' % esc(pid) if markable else ""
+    row = '<li data-proposal-index="%d" data-source="%s"%s><label class="pick"><input type="radio" name="proposal-pick" value="%d"> %s</label>' % (
+        index, _source(item), attrs, index, _proposal_label(item))
+    if markable:
+        row += '<span class="list-marks" data-mark-row="%s" hidden>%s</span><span class="mark-state" data-mark-state="%s"></span>' % (
+            esc(pid), "".join('<label title="%s"><input type="checkbox" data-mark-id="%s" data-mark-decision="%s"><span>%s</span></label>' % (label, esc(pid), decision, label)
+                              for decision, label in (("accept", "Approve"), ("reject", "Reject"))), esc(pid))
+    else:
+        reasons = _unmarkable_reasons(item) or ["duplicate id on this page"]
+        row += '<span class="list-marker" title="Not markable here: %s">not markable</span>' % esc(", ".join(reasons))
+    return row + "</li>"
+
+
 def _proposal(raw, markable=False, index=0):
     item = _dict(raw)
     kind = item.get("kind") if item.get("kind") in KINDS else "unknown"
@@ -731,17 +775,12 @@ def _proposal(raw, markable=False, index=0):
     numbers = [(k, v) for k, v in list(_dict(item.get("numbers")).items())[:MAX_FIELDS] if isinstance(k, str) and _num(v) is not None]
     parts = ['<article class="card proposal" data-proposal-index="%d" data-source="%s"><h3><span class="badge neutral">%s</span> %s</h3>' % (
         index, _source(item), esc(kind), esc(_text(item.get("title"), 300) or pid or "untitled"))]
-    parts.append('<p class="muted">id %s - store %s - %s</p>' % (esc(pid), esc(store), esc(item.get("source") if item.get("source") in ("session", "monitor") else "unknown")))
-    reason = _text(item.get("reason_text"), 500)
-    if reason:
-        parts.append("<p>%s</p>" % esc(reason))
-    if numbers:
-        parts.append(_table([(k, _fmt(v)) for k, v in numbers]))
-    if flags:
-        parts.append('<p class="warn">%s</p>' % esc(", ".join(flags)))
-    note = _text(item.get("note"), 500)
-    if note:
-        parts.append("<p>Note: %s</p>" % esc(note))
+    parts[0] = parts[0].replace("<h3>", '<header class="proposal-head"><h3>', 1)
+    if markable:
+        parts.append(_mark_row(pid))
+    else:
+        parts.append('<p class="not-markable">Not markable here: %s</p>' % esc(", ".join(_unmarkable_reasons(item) or ["duplicate id on this page"])))
+    parts.append("</header>")
     change = _dict(item.get("change"))
     for raw_field in _list(change.get("fields"))[:MAX_FIELDS]:
         field = _dict(raw_field)
@@ -751,17 +790,21 @@ def _proposal(raw, markable=False, index=0):
     if diff:
         before, after = _split_diff(diff)
         parts.append('<div class="diff-split"><pre class="diff diff-before">%s</pre><pre class="diff diff-after">%s</pre></div>' % (before, after))
+    reason = _text(item.get("reason_text"), 500)
+    if reason:
+        parts.append("<p>%s</p>" % esc(reason))
+    if numbers:
+        parts.append(_table([(k, _fmt(v)) for k, v in numbers]))
+    parts.append('<p class="muted">id %s - store %s - %s</p>' % (esc(pid), esc(store), esc(item.get("source") if item.get("source") in ("session", "monitor") else "unknown")))
+    if flags:
+        parts.append('<p class="warn">%s</p>' % esc(", ".join(flags)))
+    note = _text(item.get("note"), 500)
+    if note:
+        parts.append("<p>Note: %s</p>" % esc(note))
     quotes = [_dict(q) for q in _list(item.get("evidence"))[:MAX_QUOTES]]
     quotes = [q for q in quotes if isinstance(q.get("quote"), str)]
     if quotes:
         parts.append("<ul>%s</ul>" % "".join("<li>turn %s: %s</li>" % (esc(_fmt(q.get("turn"))), esc(_text(q.get("quote"), 200))) for q in quotes))
-    if markable:
-        parts.append('<div class="mark-row" data-mark-row="%s" hidden>%s<span class="mark-state" data-mark-state="%s"></span></div>' % (
-            esc(pid), "".join('<label><input type="checkbox" data-mark-id="%s" data-mark-decision="%s"> %s</label>' % (esc(pid), decision, label)
-                              for decision, label in (("accept", "Approve"), ("reject", "Reject"))), esc(pid)))
-    if not markable:
-        reasons = _unmarkable_reasons(item) or ["duplicate id on this page"]
-        parts.append('<p class="not-markable">Not markable here: %s</p>' % esc(", ".join(reasons)))
     if ID_RE.match(pid):
         parts.append("<p>Accept: <code>kb-learn review accept -- %s</code><br>Reject: <code>kb-learn review reject -- %s</code></p>" % (esc(pid), esc(pid)))
     parts.append("</article>")
@@ -792,12 +835,12 @@ def _proposals_section(queue, marks_path=None):
     sessions = sum(1 for i in items if i.get("source") == "session")
     waiting = _num(queue.get("waiting"))
     dropped = _num(queue.get("filtered"))
-    lines = ["<p>%s waiting &middot; %s from sessions &middot; %s upkeep &middot; %s dropped by the judge</p>" % (
+    counts = ["%s waiting &middot; %s from sessions &middot; %s upkeep &middot; %s dropped by the judge" % (
         esc(_fmt(waiting if waiting is not None else len(items))), sessions, upkeep, esc(_fmt(dropped if dropped is not None else 0)))]
     days = _num(queue.get("coverage_days"))
     ready = _str(queue.get("upkeep_ready_on"))
     if days is not None and days < 30:
-        lines.append('<p class="muted">Upkeep starts when the events log covers 30 days (about %s)</p>' % esc(ready or "unknown"))
+        counts.append("Upkeep starts when the events log covers 30 days (about %s)" % esc(ready or "unknown"))
     seen = set()
     markable = {}
     for index, item in enumerate(items):
@@ -805,16 +848,16 @@ def _proposals_section(queue, marks_path=None):
             seen.add(item["id"])
             markable[index] = True
     rows = [{"id": items[n]["id"], "hash": items[n]["hash"], "eligible": True} for n in sorted(markable)]
-    body = '<div class="card">%s</div>' % "".join(lines)
+    counts_html = '<span class="proposals-counts">%s</span>' % " &middot; ".join(counts)
     if not items:
-        return head % (body + '<p class="muted">none</p>'), rows
+        return head % ('<div class="proposals-bar">%s</div><p class="muted">none</p>' % counts_html), rows
     filters = "".join('<label><input type="radio" name="proposal-filter" value="%s"%s> %s (%d)</label>' % (value, " checked" if value == "all" else "", label, count)
                       for value, label, count in (("all", "All", len(items)), ("session", "From sessions", sessions), ("monitor", "Upkeep", upkeep)))
-    listing = "".join('<li data-proposal-index="%d" data-source="%s"><label><input type="radio" name="proposal-pick" value="%d"> %s%s</label></li>' % (
-        n, _source(i), n, _proposal_label(i), ' <span class="mark-state" data-mark-state="%s"></span>' % esc(i["id"]) if n in markable else "") for n, i in enumerate(items))
+    listing = "".join(_list_row(i, n, n in markable) for n, i in enumerate(items))
     details = "".join(_proposal(i, n in markable, n) for n, i in enumerate(items))
-    body += ('<div class="proposal-filter" id="proposal-filter" hidden>%s</div>'
-             '<div class="master-detail"><ol class="proposal-list" id="proposal-list" hidden>%s</ol><div class="proposal-details">%s</div></div>') % (filters, listing, details)
+    body = ('<div class="proposals-bar">%s<div class="proposal-filter" id="proposal-filter" hidden>%s</div></div>'
+            '<div class="master-detail"><ol class="proposal-list" id="proposal-list" hidden>%s</ol><div class="proposal-details">%s'
+            '<p class="proposal-empty" id="proposal-empty" hidden>No proposals match this filter.</p></div></div>') % (counts_html, filters, listing, details)
     return head % body, rows
 
 

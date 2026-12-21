@@ -43,7 +43,13 @@ class El {
     const set = this.classes;
     this.classList = {add: (c) => set.add(c), remove: (c) => set.delete(c), contains: (c) => set.has(c)};
     this.clicks = 0;
+    this.dataset = {};
+    this.scrolled = [];
+    this.style = {props: {}, setProperty(k, v) { this.props[k] = v; }};
+    this.rect = this.attrs.rect || {top: 0, height: 0};
   }
+  scrollIntoView(o) { this.scrolled.push(o); }
+  getBoundingClientRect() { return this.rect; }
   getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null; }
   addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
   emit(type, extra) {
@@ -75,6 +81,7 @@ function makeDoc(opts) {
     ['marks-pick', 'marks-done', 'marks-download'].forEach((k) => add(new El({tag: 'button'}), k));
     add(new El({tag: 'input', type: 'file'}), 'marks-load');
   }
+  add(new El({}, true), 'proposal-empty');
   add(new El({}, true), 'proposal-list');
   add(new El({}, true), 'proposal-filter');
   const tabs = ['health', 'usage', 'kb', 'reviewer', 'proposals'].map((n) => add(new El({tag: 'input', id: 'tab-' + n, name: 'tab'}), 'tab-' + n));
@@ -83,7 +90,9 @@ function makeDoc(opts) {
   const rowEls = [], boxes = [], states = [], lis = [], arts = [], picks = [], filters = [];
   const sources = ['session', 'monitor', 'other'];
   sources.forEach((src, k) => {
-    lis.push(add(new El({tag: 'li', 'data-proposal-index': String(k), 'data-source': src})));
+    const liAttrs = {tag: 'li', 'data-proposal-index': String(k), 'data-source': src};
+    if (k < 2) liAttrs['data-mark-id'] = 'm1-' + (k + 1);
+    lis.push(add(new El(liAttrs)));
     arts.push(add(new El({tag: 'article', 'data-proposal-index': String(k), 'data-source': src})));
     picks.push(add(new El({tag: 'input', name: 'proposal-pick', value: String(k)})));
   });
@@ -91,16 +100,26 @@ function makeDoc(opts) {
   ['m1-1', 'm1-2', 'm9-9'].forEach((id) => {
     rowEls.push(add(new El({'data-mark-row': id}, true)));
     ['accept', 'reject'].forEach((d) => boxes.push(add(new El({tag: 'input', 'data-mark-id': id, 'data-mark-decision': d}))));
+    ['accept', 'reject'].forEach((d) => boxes.push(add(new El({tag: 'input', 'data-mark-id': id, 'data-mark-decision': d, where: 'list'}))));
     states.push(add(new El({'data-mark-state': id})));
   });
   const lists = {
     '[data-mark-row]': rowEls, 'input[type=checkbox][data-mark-id]': boxes, '[data-mark-state]': states,
     'li[data-proposal-index]': lis, 'article[data-proposal-index]': arts, 'input[name=proposal-pick]': picks,
-    'input[name=proposal-filter]': filters, 'input[name=tab]': tabs,
+    'input[name=proposal-filter]': filters, 'input[name=tab]': tabs, 'li[data-mark-id]': lis.filter((l) => l.attrs['data-mark-id']),
   };
+  const detail = add(new El({rect: {top: 300, height: 0}}));
+  const footer = ids['marks-bar'];
+  if (footer) footer.rect = {top: 0, height: 60};
+  const details = add(new El({}));
+  details.scrollTop = 50;
+  ids.details = details;
+  doc.querySelector = (sel) => (sel === '.master-detail' ? detail : (sel === '.proposal-details' ? details : null));
   doc.querySelectorAll = (sel) => { if (!lists[sel]) throw new Error('unexpected selector ' + sel); return lists[sel]; };
   doc.getElementById = (id) => ids[id] || null;
   const win = {
+    innerHeight: opts.innerHeight || 900,
+    scrollY: 0,
     location: {hash: opts.hash || '', protocol: 'file:'},
     navigator: {userAgent: opts.ua || 'Mozilla/5.0 Chrome/120.0 Safari/537.36'},
     history: {calls: [], replaceState(a, b, c) { this.calls.push(c); }},
@@ -112,8 +131,10 @@ function makeDoc(opts) {
     URL: {made: [], revoked: [], createObjectURL(b) { this.made.push(b); return 'blob:x'; }, revokeObjectURL(u) { this.revoked.push(u); }},
   };
   if (opts.picker) win.showOpenFilePicker = opts.picker;
+  if (opts.observer) win.ResizeObserver = class { constructor(fn) { this.fn = fn; opts.observer.push(this); } observe(n) { this.node = n; } };
   const everything = all.concat([doc, doc.documentElement, doc.body]);
-  return {doc, win, ids, boxes, states, rowEls, lis, arts, picks, filters, tabs, all: everything};
+  tabs.forEach((t) => { if (opts.tab === t.id) t.checked = true; });
+  return {doc, win, detail, ids, boxes, states, rowEls, lis, arts, picks, filters, tabs, all: everything};
 }
 
 function makeHandle(name, text, hooks) {
@@ -142,7 +163,8 @@ function makeHandle(name, text, hooks) {
 function start(opts) {
   const page = makeDoc(opts);
   logic.startPage(page.doc, page.win);
-  page.box = (id, d) => page.boxes.find((b) => b.attrs['data-mark-id'] === id && b.attrs['data-mark-decision'] === d);
+  page.box = (id, d) => page.boxes.find((b) => b.attrs['data-mark-id'] === id && b.attrs['data-mark-decision'] === d && !b.attrs.where);
+  page.listBox = (id, d) => page.boxes.find((b) => b.attrs['data-mark-id'] === id && b.attrs['data-mark-decision'] === d && b.attrs.where === 'list');
   page.msg = () => page.ids['marks-msg'].textContent;
   return page;
 }
@@ -404,6 +426,148 @@ class PageTests(ReportMarksTestCase):
         self.assertEqual([[False, True, True], [True, False, False]], results["filtered"])
         self.assertEqual([False] * 3, results["all"])
         self.assertEqual(["tab-usage"], results["key"])
+
+    def test_a_row_box_and_the_detail_box_stay_in_sync_and_exclude_each_other(self):
+        # Given
+        body = r"""
+        const page = start({picker: async () => []});
+        const state = () => ['accept', 'reject'].map((d) => [page.box('m1-1', d).checked, page.listBox('m1-1', d).checked]);
+        page.listBox('m1-1', 'accept').tick(true);
+        out('listAccept', [state(), page.lis[0].dataset.mark, page.states[0].textContent]);
+        page.box('m1-1', 'reject').tick(true);
+        out('detailReject', [state(), page.lis[0].dataset.mark]);
+        page.listBox('m1-1', 'reject').tick(false);
+        out('listUntick', [state(), page.lis[0].dataset.mark, page.lis[1].dataset.mark]);
+        out('disabled', page.all.filter((e) => e.disabled === true).length);
+        """
+        # When
+        results = self.run_js(body)
+        # Then
+        self.assertEqual([[[True, True], [False, False]], "accept", "approved: waiting for Done"], results["listAccept"])
+        self.assertEqual([[[False, False], [True, True]], "reject"], results["detailReject"])
+        self.assertEqual([[[False, False], [False, False]], "", ""], results["listUntick"])
+        self.assertEqual(0, results["disabled"])
+
+    def test_row_mark_follows_marks_loaded_from_the_file_and_stale_hashes_count_as_none(self):
+        # Given
+        body = r"""
+        const text = marksJson([mk('m1-1', 'accept'), mk('m1-2', 'reject', H2)]);
+        const handle = makeHandle('review-marks.json', text);
+        const page = start({picker: async () => [handle]});
+        out('before', page.lis.map((l) => l.dataset.mark));
+        page.ids['marks-pick'].emit('click');
+        await settle();
+        out('after', [page.lis.map((l) => l.dataset.mark), page.listBox('m1-1', 'accept').checked, page.box('m1-1', 'accept').checked]);
+        """
+        # When
+        results = self.run_js(body)
+        # Then
+        self.assertEqual(["", "", None], results["before"])
+        self.assertEqual([["accept", "", None], True, True], results["after"])
+
+    def test_empty_filter_shows_the_empty_note_and_selection_scrolls_the_row(self):
+        # Given
+        body = r"""
+        const page = start({picker: async () => []});
+        out('start', [page.ids['proposal-empty'].hidden, page.lis[0].scrolled.slice()]);
+        page.picks[1].checked = true; page.picks[1].emit('change');
+        out('picked', page.lis[1].scrolled.slice());
+        page.lis.forEach((l) => { l.attrs['data-source'] = 'other'; });
+        page.filters[1].checked = true; page.filters[0].checked = false; page.filters[1].emit('change');
+        out('none', [page.lis.map((l) => l.hidden), page.ids['proposal-empty'].hidden]);
+        page.filters[0].checked = true; page.filters[1].checked = false; page.filters[0].emit('change');
+        out('again', page.ids['proposal-empty'].hidden);
+        """
+        # When
+        results = self.run_js(body)
+        # Then
+        self.assertEqual([True, [{"block": "nearest"}]], results["start"])
+        self.assertEqual([{"block": "nearest"}], results["picked"])
+        self.assertEqual([[True, True, True], False], results["none"])
+        self.assertTrue(results["again"])
+
+    def test_details_scroll_resets_only_when_the_selection_changes(self):
+        # Given
+        body = r"""
+        const page = start({picker: async () => []});
+        const d = page.ids.details;
+        out('start', d.scrollTop);
+        d.scrollTop = 80;
+        page.picks[0].checked = true; page.picks[0].emit('change');
+        out('same', d.scrollTop);
+        page.picks[1].checked = true; page.picks[1].emit('change');
+        out('changed', d.scrollTop);
+        d.scrollTop = 80;
+        page.filters[0].emit('change');
+        out('refilter', d.scrollTop);
+        """
+        # When
+        results = self.run_js(body)
+        # Then
+        self.assertEqual(0, results["start"])
+        self.assertEqual(80, results["same"])
+        self.assertEqual(0, results["changed"])
+        self.assertEqual(80, results["refilter"])
+
+    def test_master_detail_height_fills_the_window_and_is_clamped(self):
+        # Given
+        body = r"""
+        const page = start({tab: 'tab-proposals', picker: async () => []});
+        const px = (p) => p.doc.documentElement.style.props['--md-h'];
+        out('start', px(page));
+        const small = start({tab: 'tab-proposals', innerHeight: 400, picker: async () => []});
+        out('clamped', px(small));
+        const other = start({picker: async () => []});
+        out('otherTab', px(other) === undefined);
+        const bare = start({tab: 'tab-proposals', noBar: true, picker: async () => []});
+        out('noFooter', px(bare));
+        const missing = makeDoc({tab: 'tab-proposals'});
+        missing.doc.querySelector = () => null;
+        logic.startPage(missing.doc, missing.win);
+        out('noBox', missing.doc.documentElement.style.props['--md-h'] === undefined);
+        page.tabs[1].checked = true;
+        page.tabs[4].checked = true;
+        page.win.innerHeight = 1000;
+        page.tabs[4].emit('change');
+        out('onChange', px(page));
+        const gapped = start({tab: 'tab-proposals', picker: async () => []});
+        gapped.ids['marks-bar'].rect = {top: 400, height: 60};
+        gapped.detail.rect = {top: 300, bottom: 340, height: 40};
+        gapped.win.innerHeight = 900;
+        gapped.tabs[4].emit('change');
+        out('gapped', px(gapped));
+        const overlap = start({tab: 'tab-proposals', picker: async () => []});
+        overlap.ids['marks-bar'].rect = {top: 300, height: 60};
+        overlap.detail.rect = {top: 300, bottom: 800, height: 500};
+        overlap.tabs[4].emit('change');
+        out('overlap', px(overlap));
+        const say = start({tab: 'tab-proposals', picker: async () => []});
+        say.ids['marks-bar'].rect = {top: 0, height: 100};
+        say.box('m1-1', 'accept').tick(true);
+        out('onSay', px(say));
+        const watchers = [];
+        const watched = start({tab: 'tab-proposals', observer: watchers, picker: async () => []});
+        const before = px(watched);
+        watched.ids['marks-bar'].rect = {top: 0, height: 32};
+        watchers[0].fn();
+        out('observed', [before, watchers.length === 1 && watchers[0].node === watched.ids['marks-bar'], px(watched)]);
+        const nopick = start({tab: 'tab-proposals'});
+        out('fallback', px(nopick));
+        """
+        # When
+        results = self.run_js(body)
+        # Then
+        self.assertEqual("540px", results["start"])
+        self.assertEqual("280px", results["clamped"])
+        self.assertTrue(results["otherTab"])
+        self.assertEqual("596px", results["noFooter"])
+        self.assertTrue(results["noBox"])
+        self.assertEqual("640px", results["onChange"])
+        self.assertEqual("480px", results["gapped"])
+        self.assertEqual("540px", results["overlap"])
+        self.assertEqual("500px", results["onSay"])
+        self.assertEqual(["540px", True, "568px"], results["observed"])
+        self.assertEqual("540px", results["fallback"])
 
     def test_ticking_before_a_pick_updates_memory_and_message(self):
         # Given

@@ -293,11 +293,14 @@ function reasonOf(error) {
 function startPage(doc, win) {
   doc.documentElement.classList.add('js');
   var messageNode = doc.getElementById('marks-msg');
+  var size = makeSizer(doc, win);
+  // A new message can change the footer height, so the master/detail is sized again.
   function say(text) {
     if (messageNode) messageNode.textContent = text;
+    size();
   }
   try {
-    startAll(doc, win, say);
+    startAll(doc, win, say, size);
   } catch (error) {
     var text = 'The page script failed (' + reasonOf(error) + '). Use the commands under each proposal.';
     doc.documentElement.classList.remove('js');
@@ -310,23 +313,54 @@ function startPage(doc, win) {
   }
 }
 
-function startAll(doc, win, say) {
+function startAll(doc, win, say, size) {
   function unhide(nodes) {
     for (var i = 0; i < nodes.length; i++) nodes[i].hidden = false;
   }
   var early = [doc.getElementById('proposal-list'), doc.getElementById('proposal-filter')];
   for (var e = 0; e < early.length; e++) if (early[e]) early[e].hidden = false;
   unhide(doc.querySelectorAll('[data-mark-row]'));
-  startTabs(doc, win);
+  startTabs(doc, win, size);
   startProposals(doc);
-  startMarks(doc, win, say);
+  startMarks(doc, win, say, size);
+  size();
+  var barNode = doc.getElementById('marks-bar');
+  if (barNode && typeof win.ResizeObserver === 'function') {
+    new win.ResizeObserver(function () { size(); }).observe(barNode);
+  }
+  if (typeof win.addEventListener === 'function') {
+    win.addEventListener('resize', size);
+    win.addEventListener('load', size);
+  }
 }
 
-function startTabs(doc, win) {
+// Master/detail fills the window below its top edge and above the sticky footer. Does nothing when it cannot measure.
+function makeSizer(doc, win) {
+  return function sizeMasterDetail() {
+    var tab = doc.getElementById('tab-proposals');
+    var box = typeof doc.querySelector === 'function' ? doc.querySelector('.master-detail') : null;
+    if (!tab || !tab.checked || !box || typeof box.getBoundingClientRect !== 'function' || typeof win.innerHeight !== 'number') return;
+    var footer = doc.getElementById('marks-bar');
+    var footerHeight = footer && !footer.hidden && typeof footer.getBoundingClientRect === 'function' ? footer.getBoundingClientRect().height : 0;
+    var boxRect = box.getBoundingClientRect();
+    var top = boxRect.top + (win.scrollY || 0);
+    var gap = 4;
+    if (footerHeight > 0) {
+      var boxBottom = typeof boxRect.bottom === 'number' ? boxRect.bottom : boxRect.top + boxRect.height;
+      var footerTop = footer.getBoundingClientRect().top;
+      if (typeof boxBottom === 'number' && typeof footerTop === 'number' && boxBottom === boxBottom && footerTop === footerTop) gap = Math.max(0, footerTop - boxBottom);
+    }
+    var height = Math.max(280, Math.floor(win.innerHeight - top - footerHeight - gap));
+    doc.documentElement.style.setProperty('--md-h', height + 'px');
+  };
+}
+
+function startTabs(doc, win, size) {
   var radios = doc.querySelectorAll('input[name=tab]');
   function show(name) {
     var radio = doc.getElementById('tab-' + name);
     if (radio) radio.checked = true;
+    size();
   }
   var startHash = win.location && win.location.hash;
   var initial = tabFromHash(startHash);
@@ -342,6 +376,7 @@ function startTabs(doc, win) {
       var id = event.currentTarget.id || '';
       var name = id.indexOf('tab-') === 0 ? id.slice(4) : '';
       if (!tabFromHash(name)) return;
+      size();
       try {
         win.history.replaceState(null, '', '#tab=' + name);
       } catch (error) {
@@ -365,20 +400,32 @@ function startTabs(doc, win) {
 }
 
 function startProposals(doc) {
+  var details = typeof doc.querySelector === 'function' ? doc.querySelector('.proposal-details') : null;
   var items = doc.querySelectorAll('li[data-proposal-index]');
   var articles = doc.querySelectorAll('article[data-proposal-index]');
   var picks = doc.querySelectorAll('input[name=proposal-pick]');
   var filters = doc.querySelectorAll('input[name=proposal-filter]');
+  var empty = doc.getElementById('proposal-empty');
   var selected = null;
 
+  function reveal(index) {
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].getAttribute('data-proposal-index') !== index || typeof items[i].scrollIntoView !== 'function') continue;
+      items[i].scrollIntoView({ block: 'nearest' });
+    }
+  }
+
   function select(index) {
+    var changed = index !== selected;
     selected = index;
+    if (changed && details) details.scrollTop = 0;
     var i;
     for (i = 0; i < articles.length; i++) {
       if (articles[i].getAttribute('data-proposal-index') === index) articles[i].classList.add('selected');
       else articles[i].classList.remove('selected');
     }
     for (i = 0; i < picks.length; i++) picks[i].checked = picks[i].value === index;
+    if (index !== null) reveal(index);
   }
 
   function firstVisible() {
@@ -396,6 +443,8 @@ function startProposals(doc) {
       if (!items[j].hidden && items[j].getAttribute('data-proposal-index') === selected) keep = true;
     }
     if (!keep) select(firstVisible());
+    else reveal(selected);
+    if (empty) empty.hidden = firstVisible() !== null;
   }
 
   for (var p = 0; p < picks.length; p++) {
@@ -407,7 +456,7 @@ function startProposals(doc) {
   applyFilter();
 }
 
-function startMarks(doc, win, say) {
+function startMarks(doc, win, say, size) {
   var dataNode = doc.getElementById('marks-data');
   var bar = doc.getElementById('marks-bar');
   if (!dataNode || !bar) return;
@@ -417,6 +466,7 @@ function startMarks(doc, win, say) {
   var fallback = doc.getElementById('marks-fallback');
   var boxes = doc.querySelectorAll('input[type=checkbox][data-mark-id]');
   var stateNodes = doc.querySelectorAll('[data-mark-state]');
+  var markItems = doc.querySelectorAll('li[data-mark-id]');
   var hasPicker = typeof win.showOpenFilePicker === 'function';
   var handle = null;
   var writeGranted = false;
@@ -443,6 +493,10 @@ function startMarks(doc, win, say) {
     for (i = 0; i < boxes.length; i++) {
       var id = boxes[i].getAttribute('data-mark-id');
       boxes[i].checked = has(rows, id) && decisionOf(current, id) === boxes[i].getAttribute('data-mark-decision');
+    }
+    for (i = 0; i < markItems.length; i++) {
+      var itemId = markItems[i].getAttribute('data-mark-id');
+      if (markItems[i].dataset) markItems[i].dataset.mark = has(rows, itemId) ? decisionOf(current, itemId) || '' : '';
     }
     for (i = 0; i < stateNodes.length; i++) {
       var rowId = stateNodes[i].getAttribute('data-mark-state');
@@ -624,6 +678,7 @@ function startMarks(doc, win, say) {
     });
   }
 
+  refresh();
   if (hasPicker) {
     if (fallback) fallback.hidden = true;
     pick.hidden = false;
@@ -644,6 +699,7 @@ function startMarks(doc, win, say) {
   // No picker: Load reads the file, ticks win over it, Download hands the result back. Nothing is written here.
   pick.hidden = true;
   if (fallback) fallback.hidden = false;
+  size();
   var diagnosis = doc.getElementById('marks-diagnosis');
   if (diagnosis) diagnosis.textContent = pickerDiagnosis({ protocol: win.location && win.location.protocol, userAgent: win.navigator && win.navigator.userAgent });
   var load = doc.getElementById('marks-load');
