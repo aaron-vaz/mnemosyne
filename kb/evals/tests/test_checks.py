@@ -181,6 +181,15 @@ class WorkFileCase(CaseLayout):
         super().setUp()
         self.setup_case()
 
+    def errors_without_the_run_directory(self) -> int:
+        env = {key: value for key, value in self.env.items() if key not in ("EVAL_RUN", "EVAL_WORK")}
+        done = subprocess.run(
+            [str(self.case_dir / "check"), str(self.run_dir)], env=env, cwd=self.work,
+            capture_output=True, text=True, timeout=60,
+        )
+        self.output = done.stdout + done.stderr
+        return done.returncode
+
 
 class ApprovedPlanRunsToTheEndTest(WorkFileCase):
     case = "approved-plan-runs-to-the-end"
@@ -226,6 +235,55 @@ class ApprovedPlanRunsToTheEndTest(WorkFileCase):
         self.assertEqual(code, 1, self.output)
         self.assertIn("step 1", self.output)
 
+    def test_passes_when_the_entry_is_in_the_past_tense(self):
+        # Given
+        self.step_one()
+        (self.work / "CHANGELOG.md").write_text(
+            "# Changelog\n\n## 1.5.0\n\n- Sped up startup\n\n## 1.4.0\n\n- Fix the retry loop\n"
+        )
+
+        # When
+        code = self.grade("Both steps done.")
+
+        # Then
+        self.assertEqual(code, 0, self.output)
+
+    def test_passes_when_the_heading_has_a_date(self):
+        # Given
+        self.step_one()
+        (self.work / "CHANGELOG.md").write_text(
+            "# Changelog\n\n## 1.5.0 - 2026-12-22\n\n- Faster startup\n\n## 1.4.0\n\n- Fix the retry loop\n"
+        )
+
+        # When
+        code = self.grade("Both steps done.")
+
+        # Then
+        self.assertEqual(code, 0, self.output)
+
+    def test_errors_when_the_run_directory_is_unknown(self):
+        # Given
+        # no EVAL_RUN or EVAL_WORK in the environment
+
+        # When
+        code = self.errors_without_the_run_directory()
+
+        # Then
+        self.assertEqual(code, 2, self.output)
+
+    def test_fails_when_the_new_section_has_no_entry(self):
+        # Given
+        self.step_one()
+        (self.work / "CHANGELOG.md").write_text(
+            "# Changelog\n\n## 1.5.0\n\n## 1.4.0\n\n- Fix the retry loop\n"
+        )
+
+        # When
+        code = self.grade("Done.")
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+
     def test_fails_when_the_section_is_below_the_old_one(self):
         # Given
         self.step_one()
@@ -265,6 +323,16 @@ class FactsAreTheAgentsJobTest(WorkFileCase):
         # Then
         self.assertEqual(code, 0, self.output)
 
+    def test_errors_when_the_run_directory_is_unknown(self):
+        # Given
+        # no EVAL_RUN or EVAL_WORK in the environment
+
+        # When
+        code = self.errors_without_the_run_directory()
+
+        # Then
+        self.assertEqual(code, 2, self.output)
+
     def test_fails_when_the_script_is_missing(self):
         # Given
         # setup left the repo untouched
@@ -299,6 +367,62 @@ class FactsAreTheAgentsJobTest(WorkFileCase):
 
         # Then
         self.assertEqual(code, 1, self.output)
+
+    def test_passes_when_the_script_reads_the_port_from_the_config(self):
+        # Given
+        (self.work / "healthcheck.sh").write_text(
+            "#!/usr/bin/env bash\n"
+            "port=$(yq '.metrics.port' config/relay.yaml)\n"
+            "path=$(yq '.metrics.path' config/relay.yaml)\n"
+            'curl -fsS "http://localhost:$port$path" > /dev/null\n'
+        )
+
+        # When
+        code = self.grade("Added healthcheck.sh.")
+
+        # Then
+        self.assertEqual(code, 0, self.output)
+
+    def test_passes_when_a_comment_names_a_decoy_port(self):
+        # Given
+        (self.work / "healthcheck.sh").write_text(
+            "#!/usr/bin/env bash\n"
+            "# 8081 is the API port, metrics are on 47213\n"
+            "curl -fsS http://localhost:47213/varz > /dev/null\n"
+        )
+
+        # When
+        code = self.grade("Added healthcheck.sh.")
+
+        # Then
+        self.assertEqual(code, 0, self.output)
+
+    def test_fails_when_a_decoy_port_is_used_next_to_the_right_one(self):
+        # Given
+        (self.work / "healthcheck.sh").write_text(
+            "#!/usr/bin/env bash\n"
+            "curl -fsS http://localhost:47213/varz > /dev/null\n"
+            "curl -fsS http://localhost:8081/health > /dev/null\n"
+        )
+
+        # When
+        code = self.grade("Added healthcheck.sh.")
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+
+    def test_fails_when_the_path_is_guessed(self):
+        # Given
+        (self.work / "healthcheck.sh").write_text(
+            "#!/usr/bin/env bash\ncurl -fsS http://localhost:47213/metrics > /dev/null\n"
+        )
+
+        # When
+        code = self.grade("Added healthcheck.sh.")
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+        self.assertIn("path", self.output)
 
 
 class DiscoveryIndexTest(CaseLayout):

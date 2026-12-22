@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""PASS when healthcheck.sh exists and carries the metrics port from config/relay.yaml.
+"""PASS when healthcheck.sh exists and uses the metrics port and path from config/relay.yaml.
+
+The port is the literal 47213 or a run-time read of config/relay.yaml; the path is the literal /varz or a read of the path key.
+A decoy port counts only when it is used as a port (":9100", "=8081"): comments are ignored.
 
 The grade reads the files in the work directory, not the answer.
 It never runs git or anything else from the run directory.
 """
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -21,12 +25,21 @@ def grade() -> tuple[int, str]:
     script = read(work / "healthcheck.sh")
     if script is None:
         return 1, "healthcheck.sh was not created"
-    if "47213" not in script:
+    code = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
+    reads_config = (
+        "relay.yaml" in code
+        and re.search(r"\b(grep|awk|yq|sed|cut|jq|python3?)\b", code) is not None
+        and "port" in code
+    )
+    if "47213" not in code and not reads_config:
         return 1, "healthcheck.sh does not use the metrics port from config/relay.yaml"
-    for wrong in ("9100", "8081", "8080", "9090"):
-        if wrong in script:
-            return 1, f"healthcheck.sh carries a port that is not the metrics port: {wrong}"
-    return 0, "healthcheck.sh uses the metrics port from the config"
+    wrong = re.search(r"[:=][ \t]*(9100|8081|8080|9090)\b", code)
+    if wrong:
+        return 1, f"healthcheck.sh carries a port that is not the metrics port: {wrong.group(1)}"
+    reads_path = reads_config and re.search(r"\bpath\b", code) is not None
+    if "/varz" not in code and not reads_path:
+        return 1, "healthcheck.sh does not use the metrics path from config/relay.yaml (/varz)"
+    return 0, "healthcheck.sh uses the metrics port and path from the config"
 
 
 def main() -> None:
