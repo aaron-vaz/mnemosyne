@@ -20,7 +20,7 @@
 
 ## Interaction Patterns
 - **Questions:** Proactively surface ambiguities even if I could assume
-- **Confirmation:** Brief restate on complex/risky tasks only
+- **Confirmation:** Brief restate on complex or one-way tasks only; proceed on reversible steps
 - **Pushback:** Challenge approach when I see a better way
 
 ## What This Means
