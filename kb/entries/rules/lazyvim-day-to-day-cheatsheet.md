@@ -30,7 +30,7 @@ Keys in the File tree section work inside the Neo-tree window. LSP and git hunk 
 | `Normal mode` | Escape | Keys are commands. Escape gets you back here |
 | `Insert mode` | i | Typing text. Press i to enter, Escape to leave |
 | `Visual mode` | v | Selecting text. v, Shift+v or Ctrl+v |
-| `Command mode` | type : then Enter | The : line at the bottom, for example :w |
+| `Command mode` | type it, then Enter | The : line at the bottom, for example :w |
 | `buffer` | Space, then , | A file loaded in Neovim. The tabs on top are buffers |
 | `window` | Ctrl+w | A view of a buffer. A split makes a new one |
 | `tab page` | Space, then Tab, then Tab | A set of windows, not a file tab |
@@ -171,8 +171,8 @@ Keys in the File tree section work inside the Neo-tree window. LSP and git hunk 
 | `<leader>?` | Space, then ? | Show the keys that work here |
 | `<leader>sh` | Space, then s, then h | Search the help pages |
 | `<leader>sC` | Space, then s, then Shift+c | Search all : commands |
-| `:verbose nmap <leader>ff` | type :verbose nmap <leader>ff then Enter | Find where a key is defined |
-| `:checkhealth` | type :checkhealth then Enter | Check the setup for problems |
+| `:verbose nmap <leader>ff` | type it, then Enter | Find where a key is defined |
+| `:checkhealth` | type it, then Enter | Check the setup for problems |
 
 ## Related
 
