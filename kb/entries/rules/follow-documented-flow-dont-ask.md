@@ -1,6 +1,6 @@
 ---
 name: follow-documented-flow-dont-ask
-description: "Do commit, push, self-review and your own verification without asking: a documented flow already allows them. Ask only for merge, PRs, external writes, project-repo main, cloud applies, deletion, force, billed runs, design."
+description: "Do commit, push, self-review and your own verification without asking: a documented flow already allows them. Ask only for merge, PRs, external writes, project-repo main, cloud applies, data deletion, force, billed runs, design."
 type: feedback
 tags: [workflow, git, commits, autonomy, permissions]
 status: active

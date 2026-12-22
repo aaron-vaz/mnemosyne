@@ -1,6 +1,6 @@
 ---
 name: never-commit-to-main
-description: "Never commit directly to main/master in project repos — move to a branch/worktree without asking. Exempt: personal single-author repos — dotfiles (straight to master), homelab, mnemosyne and the private KB repo (straight to the default branch). Commit and push are both allowed there."
+description: "Never commit directly to main/master in project repos: move to a branch/worktree without asking. Exempt: dotfiles, homelab, mnemosyne and the private KB repo (commit and push allowed), except a homelab push that triggers an apply: ask."
 type: feedback
 tags: [domain-rules, git, branches, main, dotfiles, homelab]
 status: active
