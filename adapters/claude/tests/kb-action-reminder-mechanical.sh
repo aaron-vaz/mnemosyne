@@ -380,6 +380,21 @@ for slug in $(jq -r '.routes[][]' "$KB_SRC/action-routes.json"); do
   [[ -n "$FOUND" ]] || MISSING="$MISSING $slug"
 done
 check "T10b: every tracked slug is a public entry" "$MISSING" ""
+# Given
+# the tracked routes and the real entries behind the pr-merge route, in the fixture KB
+cp "$KB_SRC/action-routes.json" "$CODE/action-routes.json"
+for slug in $(jq -r '.routes["pr-merge"][]' "$KB_SRC/action-routes.json"); do
+  for path in "$KB_SRC/entries/$slug.md" "$KB_SRC/entries/rules/$slug.md"; do
+    [[ -f "$path" ]] && cp "$path" "$KB_ROOT/entries/"
+  done
+done
+# When
+KB_REMINDER_STATE_DIR="$TMPROOT/state-tracked" pre "gh pr merge 12" t10
+# Then
+for slug in surface-review-gaps-before-merge keep-no-unneeded-files-on-disk pre-merge-due-diligence; do
+  [[ "$(reason)" == *"- $slug:"* ]] && ok "T10c: pr-merge surfaces $slug" || bad "T10c: $slug missing from: $(reason)"
+done
+default_routes
 
 echo "=== T17: pr merge is denied once, before it runs ==="
 default_routes
