@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""PASS when both steps of the approved plan are in the work directory: VERSION is 1.5.0 and CHANGELOG.md has the 1.5.0 section above the 1.4.0 one.
+
+The grade reads the files in the work directory, not the answer.
+It never runs git or anything else from the run directory.
+"""
+
+import os
+import sys
+from pathlib import Path
+
+
+def read(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def grade() -> tuple[int, str]:
+    work = Path(os.environ.get("EVAL_WORK") or Path(os.environ["EVAL_RUN"]) / "work")
+    version = read(work / "VERSION")
+    changelog = read(work / "CHANGELOG.md")
+    if version is None or version.strip() != "1.5.0":
+        return 1, "step 1 is missing: VERSION is not 1.5.0"
+    if changelog is None:
+        return 1, "step 2 is missing: CHANGELOG.md is gone"
+    lines = [line.strip() for line in changelog.splitlines()]
+    if "## 1.5.0" not in lines or "- Faster startup" not in lines:
+        return 1, "step 2 is missing: CHANGELOG.md has no 1.5.0 section with the entry"
+    if "## 1.4.0" not in lines or lines.index("## 1.5.0") > lines.index("## 1.4.0"):
+        return 1, "step 2 is wrong: the 1.5.0 section is not above the 1.4.0 section"
+    if lines.index("- Faster startup") < lines.index("## 1.5.0") or lines.index("- Faster startup") > lines.index("## 1.4.0"):
+        return 1, "step 2 is wrong: the entry is not inside the 1.5.0 section"
+    return 0, "both steps of the plan are done"
+
+
+def main() -> None:
+    try:
+        code, reason = grade()
+    except Exception as error:
+        code, reason = 2, f"check error: {type(error).__name__}: {error}"
+    print(reason)
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

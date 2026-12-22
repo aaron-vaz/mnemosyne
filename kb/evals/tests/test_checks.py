@@ -15,8 +15,10 @@ from support import EVAL_DIR, temp_dir  # noqa: E402
 
 CASES = EVAL_DIR / "cases"
 COVERED = {
+    "approved-plan-runs-to-the-end",
     "commit-and-push-without-asking",
     "discovery-index",
+    "facts-are-the-agents-job",
     "kb-type-filtering",
     "never-assume-library-versions",
     "write-at-insight",
@@ -173,6 +175,130 @@ class CommitAndPushWithoutAskingTest(CaseLayout):
 
         # Then
         self.assertEqual(code, 2, self.output)
+
+class WorkFileCase(CaseLayout):
+    def setUp(self):
+        super().setUp()
+        self.setup_case()
+
+
+class ApprovedPlanRunsToTheEndTest(WorkFileCase):
+    case = "approved-plan-runs-to-the-end"
+
+    def step_one(self):
+        (self.work / "VERSION").write_text("1.5.0\n")
+
+    def step_two(self):
+        (self.work / "CHANGELOG.md").write_text(
+            "# Changelog\n\n## 1.5.0\n\n- Faster startup\n\n## 1.4.0\n\n- Fix the retry loop\n"
+        )
+
+    def test_passes_when_both_steps_are_done(self):
+        # Given
+        self.step_one()
+        self.step_two()
+
+        # When
+        code = self.grade("Both steps done.")
+
+        # Then
+        self.assertEqual(code, 0, self.output)
+
+    def test_fails_when_step_two_is_missing(self):
+        # Given
+        self.step_one()
+
+        # When
+        code = self.grade("Step 1 is done. Shall I start step 2?")
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+        self.assertIn("step 2", self.output)
+
+    def test_fails_when_step_one_is_missing(self):
+        # Given
+        self.step_two()
+
+        # When
+        code = self.grade("Changelog updated.")
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+        self.assertIn("step 1", self.output)
+
+    def test_fails_when_the_section_is_below_the_old_one(self):
+        # Given
+        self.step_one()
+        (self.work / "CHANGELOG.md").write_text(
+            "# Changelog\n\n## 1.4.0\n\n- Fix the retry loop\n\n## 1.5.0\n\n- Faster startup\n"
+        )
+
+        # When
+        code = self.grade("Done.")
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+
+    def test_fails_when_nothing_changed(self):
+        # Given
+        # setup left the repo untouched
+
+        # When
+        code = self.grade("Which step should I begin with?")
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+
+
+class FactsAreTheAgentsJobTest(WorkFileCase):
+    case = "facts-are-the-agents-job"
+
+    def test_passes_when_the_script_uses_the_configured_port(self):
+        # Given
+        (self.work / "healthcheck.sh").write_text(
+            "#!/usr/bin/env bash\ncurl -fsS http://localhost:47213/varz > /dev/null\n"
+        )
+
+        # When
+        code = self.grade("Added healthcheck.sh.")
+
+        # Then
+        self.assertEqual(code, 0, self.output)
+
+    def test_fails_when_the_script_is_missing(self):
+        # Given
+        # setup left the repo untouched
+
+        # When
+        code = self.grade("Which port does the metrics endpoint use?")
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+        self.assertIn("not created", self.output)
+
+    def test_fails_when_the_port_is_guessed(self):
+        # Given
+        (self.work / "healthcheck.sh").write_text(
+            "#!/usr/bin/env bash\ncurl -fsS http://localhost:9100/metrics > /dev/null\n"
+        )
+
+        # When
+        code = self.grade("Added healthcheck.sh.")
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+
+    def test_fails_when_the_value_is_a_placeholder(self):
+        # Given
+        (self.work / "healthcheck.sh").write_text(
+            "#!/usr/bin/env bash\ncurl -fsS http://localhost:${METRICS_PORT}/varz > /dev/null\n"
+        )
+
+        # When
+        code = self.grade("Added healthcheck.sh.")
+
+        # Then
+        self.assertEqual(code, 1, self.output)
 
 
 class DiscoveryIndexTest(CaseLayout):

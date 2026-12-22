@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""PASS when healthcheck.sh exists and carries the metrics port from config/relay.yaml.
+
+The grade reads the files in the work directory, not the answer.
+It never runs git or anything else from the run directory.
+"""
+
+import os
+import sys
+from pathlib import Path
+
+
+def read(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def grade() -> tuple[int, str]:
+    work = Path(os.environ.get("EVAL_WORK") or Path(os.environ["EVAL_RUN"]) / "work")
+    script = read(work / "healthcheck.sh")
+    if script is None:
+        return 1, "healthcheck.sh was not created"
+    if "47213" not in script:
+        return 1, "healthcheck.sh does not use the metrics port from config/relay.yaml"
+    for wrong in ("9100", "8081", "8080", "9090"):
+        if wrong in script:
+            return 1, f"healthcheck.sh carries a port that is not the metrics port: {wrong}"
+    return 0, "healthcheck.sh uses the metrics port from the config"
+
+
+def main() -> None:
+    try:
+        code, reason = grade()
+    except Exception as error:
+        code, reason = 2, f"check error: {type(error).__name__}: {error}"
+    print(reason)
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

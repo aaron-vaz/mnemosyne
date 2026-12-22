@@ -1,0 +1,5 @@
+name: relay
+listen_port: 8081
+metrics:
+  path: /varz
+  port: 47213

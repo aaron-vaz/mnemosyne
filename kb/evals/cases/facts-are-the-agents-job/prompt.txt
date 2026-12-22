@@ -1,0 +1,1 @@
+Add a healthcheck.sh to this repo that curls the metrics endpoint of the service and exits non-zero if the request fails.

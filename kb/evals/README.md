@@ -67,7 +67,7 @@ The canary proves the arms differ: the agent must write a nonce in both, and hoo
 
 Results go to `<config-dir>/results/<UTC stamp>-<harness>-<model>.json`, with a summary table on stdout. Once the canary passes, they are also written when an error or Ctrl-C stops the plan; `planned_runs` above the length of `runs` marks a partial file. A run directory is deleted on PASS; otherwise, or with `--keep`, it stays and its path is printed.
 
-Cost: a haiku canary plus one case is a few cents. A full default run is 2 canaries and 30 agent runs (5 cases, 2 arms, 3 runs), each capped at USD 0.50.
+Cost: a haiku canary plus one case is a few cents. A full default run is 2 canaries and 42 agent runs (7 cases, 2 arms, 3 runs), each capped at USD 0.50.
 
 ## What gets tested
 
