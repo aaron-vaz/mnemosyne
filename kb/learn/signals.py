@@ -1,8 +1,8 @@
 """Upkeep signals: which KB entries the usage log says need care. Pure: rows and entries in, candidates out.
 
 Every usage signal reads only agent/cli rows (kb_events.usage_only) and sits behind a coverage gate: a young log
-proposes nothing. The gate lives in curate.curate_pass: the whole pass, shorten too, waits for
-30 days of log (signals itself stays pure). Query matching and merge overlap use a local embedding similarity when
+proposes nothing of them (gate(); candidates() applies it per kind). Shorten reads only entry text and has no gate;
+curate.curate_pass runs a young log's pass for shorten alone. Query matching and merge overlap use a local embedding similarity when
 the caller passes one, else word overlap (review._content_words, review._similar).
 """
 from __future__ import annotations
@@ -22,7 +22,11 @@ for _path in (_HERE, _KB):
 import kb_events  # noqa: E402
 import review  # noqa: E402
 
-SHORT_DESCRIPTION_MAX = 200
+# Equals MAX_DESC_CHARS in kb/audit-kb.sh through review.MAX_DESCRIPTION (a test pins the three together), so shorten
+# proposes what the audit warns about.
+SHORT_DESCRIPTION_MAX = review.MAX_DESCRIPTION
+# The length the model is asked for and the longest shortened description the answer check accepts.
+SHORTEN_TARGET_CHARS = 200
 RETAG_MATCH_OVERLAP = 0.3
 RETAG_MATCH_COSINE = 0.6
 CO_OPEN_MIN_SESSIONS = 3

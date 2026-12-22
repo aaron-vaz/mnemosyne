@@ -877,7 +877,7 @@ def _proposals_section(queue, marks_path=None):
     days = _num(queue.get("coverage_days"))
     ready = _str(queue.get("upkeep_ready_on"))
     if days is not None and days < 30:
-        counts.append("Upkeep starts when the events log covers 30 days (about %s)" % esc(ready or "unknown"))
+        counts.append("Usage upkeep (retag, rewrite, merge, gap) starts when the events log covers 30 days (about %s)" % esc(ready or "unknown"))
     seen = set()
     markable = {}
     for index, item in enumerate(items):

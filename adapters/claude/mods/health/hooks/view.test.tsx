@@ -405,7 +405,7 @@ test('the Proposals tab shows the counts header, filters and the coverage line',
   // Then
   expect(text).toContain('4 waiting · 3 from sessions · 1 upkeep · 2 dropped by the judge')
   for (const label of ['All', 'From sessions', 'Upkeep']) expect(await (mounted as never as { find: (q: object) => Promise<unknown> }).find({ type: 'Button', text: label })).toBeDefined()
-  expect(text).toContain('Upkeep starts when the events log covers 30 days (about 2027-01-18)')
+  expect(text).toContain('Usage upkeep (retag, rewrite, merge, gap) starts when the events log covers 30 days (about 2027-01-18)')
   await (mounted as never as { unmount: () => Promise<void> }).unmount()
 })
 

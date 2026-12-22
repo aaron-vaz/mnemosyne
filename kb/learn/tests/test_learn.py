@@ -23,6 +23,7 @@ import marks  # noqa: E402
 import normalize  # noqa: E402
 import review  # noqa: E402
 import review_queue  # noqa: E402
+import signals  # noqa: E402
 from readers import claude  # noqa: E402
 
 SESSION = "aaaa1111-0000-4000-8000-000000000001"
@@ -675,6 +676,26 @@ class UpkeepCliTest(TempDirCase):
         self.assertEqual(code, 0)
         self.assertIn("usage_ready: no (sessions 25, need 20; days 3, need 10)", out)
         self.assertIn("prune_ready: no (sessions 22, need 20; days 7, need 30)", out)
+
+    def test_curate_dry_run_says_which_families_are_still_gated(self):
+        # Given
+        gate = {"coverage_days": 3, "usage_sessions": 1, "usage_days": 1, "prune_sessions": 1, "prune_days": 1,
+                "usage_ready": False, "prune_ready": False}
+        cand = {"kind": "shorten", "reason": "long_description", "targets": [{"slug": "long-note", "store": "private"}],
+                "signals": dict(dict((key, 0) for key in signals.SIGNAL_KEYS), similarity_method="none"), "query": "", "queries": []}
+        result = {"status": "ok", "reason": None, "calls": 0, "staged": 0, "ids": [], "by_kind": {},
+                  "gate": gate, "candidates": [cand], "worst_case_usd": 0.3}
+
+        # When
+        with mock.patch.object(curate, "curate_pass", return_value=result):
+            code, out, _ = self.cli("curate", "--dry-run")
+
+        # Then
+        self.assertEqual(code, 0)
+        self.assertIn("gated: retag, rewrite, merge and gap wait for usage_ready", out)
+        self.assertIn("gated: prune waits for prune_ready", out)
+        self.assertIn("candidate: shorten  long-note(private)  long_description", out)
+        self.assertNotIn("would skip", out)
 
     def test_curate_dry_run_json_has_the_gate(self):
         # Given

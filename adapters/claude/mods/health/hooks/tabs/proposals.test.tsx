@@ -427,7 +427,7 @@ test('a missing queue says not available yet and the coverage line shows under t
 
   // Then
   expect(first.text).toContain('Proposals: not available yet')
-  expect(second.text).toContain('Upkeep starts when the events log covers 30 days (about 2027-01-18). It covers 12 now.')
+  expect(second.text).toContain('Usage upkeep (retag, rewrite, merge, gap) starts when the events log covers 30 days (about 2027-01-18). It covers 12 now.')
   await second.mounted.unmount()
 })
 

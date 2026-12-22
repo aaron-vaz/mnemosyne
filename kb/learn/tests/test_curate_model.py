@@ -27,7 +27,8 @@ from test_signals import DAY, NOW, pushes, ready_rows, row  # noqa: E402
 LONG_DESCRIPTION = (
     "Run the pre commit hook before every push to keep the shared repository history clean and readable for "
     "every reviewer and every agent who works in the repository after the hook has finished running in the "
-    "terminal window")
+    "terminal window and make sure the hook output stays visible in the terminal window until every reviewer has "
+    "read the whole report")
 SHORT_ANSWER = "Run the pre commit hook before every push to keep the repository history clean"
 BODY_SENTENCE = "Always run the formatter before you commit the change. "
 LONG_BODY = BODY_SENTENCE * 40
@@ -984,17 +985,54 @@ class LimitsTest(Case):
         self.assertEqual({"coverage_days": 0, "usage_sessions": 0, "usage_days": 0,
                           "prune_sessions": 0, "prune_days": 0, "usage_ready": False, "prune_ready": False}, result["gate"])
 
-    def test_a_one_day_log_with_a_long_description_calls_no_model(self):
+    def test_a_one_day_log_with_a_long_description_stages_a_shorten(self):
         # Given
         self.write("private", "long-note", description=LONG_DESCRIPTION)
         runner = FakeRunner({"description": SHORT_ANSWER})
         # When
         result = self.run_pass(runner, [row(DAY, "search", "list", session="s99")])
         # Then
+        self.assertEqual(("ok", None), (result["status"], result["reason"]))
+        self.assertEqual(["shorten"], [record["kind"] for record in self.staged()])
+        self.assertEqual(1, len(runner.calls))
+        self.assertEqual([], self.events("curate-skipped"))
+        self.assertEqual((1, False, False), (result["gate"]["coverage_days"], result["gate"]["usage_ready"],
+                                             result["gate"]["prune_ready"]))
+
+    def test_a_young_log_makes_no_usage_kind_candidate(self):
+        # Given
+        self.write("private", "long-note", description=LONG_DESCRIPTION)
+        self.write("private", "quiet-note", description="Short")
+        rows = [row(DAY, "search", "list", session="s99")] + pushes("quiet-note:p")
+        runner = FakeRunner({"description": SHORT_ANSWER})
+        # When
+        result = self.run_pass(runner, rows, dry_run=True)
+        # Then
+        self.assertEqual(["shorten"], [cand["kind"] for cand in result["candidates"]])
+
+    def test_a_young_log_restricts_the_requested_kinds_to_shorten(self):
+        # Given
+        self.write("private", "long-note", description=LONG_DESCRIPTION)
+        runner = FakeRunner()
+        # When
+        result = self.run_pass(runner, [row(DAY, "search", "list", session="s99")], kinds=("retag", "prune"))
+        # Then
         self.assertEqual(("skipped", "coverage"), (result["status"], result["reason"]))
         self.assertEqual([], runner.calls)
         self.assertEqual([], self.staged())
-        self.assertEqual(1, result["gate"]["coverage_days"])
+        self.assertEqual([{"reason": "coverage"}], self.events("curate-skipped"))
+
+    def test_a_young_log_whose_shorten_is_already_pending_skips_for_coverage(self):
+        # Given
+        self.write("private", "long-note", description=LONG_DESCRIPTION)
+        young = [row(DAY, "search", "list", session="s99")]
+        self.run_pass(FakeRunner({"description": SHORT_ANSWER}), young)
+        runner = FakeRunner()
+        # When
+        result = self.run_pass(runner, young)
+        # Then
+        self.assertEqual(("skipped", "coverage"), (result["status"], result["reason"]))
+        self.assertEqual([], runner.calls)
 
     def test_a_short_log_does_not_start_the_similarity_lookup(self):
         # Given

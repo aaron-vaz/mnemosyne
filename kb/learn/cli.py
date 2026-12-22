@@ -729,6 +729,10 @@ def curate_dry_run_lines(result, cfg, limit, cap):
              "prune_ready: %s (sessions %d, need %d; days %d, need %d)"
              % ("yes" if gate.get("prune_ready") else "no", gate.get("prune_sessions", 0), signals.MIN_USAGE_SESSIONS,
                 gate.get("prune_days", 0), signals.MIN_PRUNE_DAYS)]
+    if gate and not gate.get("usage_ready"):
+        lines.append("gated: retag, rewrite, merge and gap wait for usage_ready (shorten needs no usage log)")
+    if gate and not gate.get("prune_ready"):
+        lines.append("gated: prune waits for prune_ready")
     if result["status"] == "skipped":
         lines.append("would skip: " + one_line(result["reason"]))
     methods = sorted(set(c["signals"]["similarity_method"] for c in result["candidates"]))

@@ -144,29 +144,38 @@ class GateTests(unittest.TestCase):
 class ShortenTests(unittest.TestCase):
     def test_needs_no_log(self):
         # Given
-        entries = [entry("long-one", description="x" * 201), entry("edge", description="x" * 200)]
+        entries = [entry("long-one", description="x" * 301), entry("edge", description="x" * 300)]
         # When
         found = signals.candidates([], entries, NOW)
         # Then
         self.assertEqual(["shorten"], kinds_of(found))
         self.assertEqual("long_description", found[0]["reason"])
         self.assertEqual([{"slug": "long-one", "store": "private"}], found[0]["targets"])
-        self.assertEqual(201, found[0]["signals"]["description_chars"])
+        self.assertEqual(301, found[0]["signals"]["description_chars"])
         self.assertEqual(list(signals.SIGNAL_KEYS), list(found[0]["signals"]))
         self.assertEqual("none", found[0]["signals"]["similarity_method"])
 
     def test_archived_excluded_and_cap_and_order(self):
         # Given
         entries = [entry("old", description="x" * 400, status="archived")]
-        entries += [entry("e%d" % n, description="x" * (210 + n)) for n in range(7)]
+        entries += [entry("e%d" % n, description="x" * (310 + n)) for n in range(7)]
         # When
         found = signals.candidates([], entries, NOW)
         # Then
         self.assertEqual(["e6", "e5", "e4", "e3", "e2"], [item["targets"][0]["slug"] for item in found])
 
+    def test_a_young_log_still_proposes_shorten_and_no_usage_kind(self):
+        # Given
+        rows = ready_rows(coverage=10) + pushes("quiet:p")
+        entries = [entry("quiet", body_chars=2000, description="y" * 350)]
+        # When
+        found = signals.candidates(rows, entries, NOW)
+        # Then
+        self.assertEqual(["shorten"], kinds_of(found))
+
     def test_kinds_filter(self):
         # Given
-        entries = [entry("long-one", description="x" * 250)]
+        entries = [entry("long-one", description="x" * 350)]
         # When
         found = signals.candidates([], entries, NOW, kinds=["prune"])
         # Then
@@ -621,7 +630,7 @@ class OrderTests(unittest.TestCase):
         rows += [row(5000 + n * 60, "search", "fts", status="empty", session="q%d" % (n % 2), detail="orbit zebra")
                  for n in range(3)]
         entries = [
-            entry("quiet", body_chars=2000, description="y" * 250),
+            entry("quiet", body_chars=2000, description="y" * 350),
             entry("2026-01-05-old-note", type="project", date="2026-01-05"),
         ]
         # When
@@ -660,7 +669,8 @@ class ConstantTests(unittest.TestCase):
         # Then
         self.assertEqual(300, audit)
         self.assertEqual(audit, review.MAX_DESCRIPTION)
-        self.assertLess(signals.SHORT_DESCRIPTION_MAX, audit)
+        self.assertEqual(audit, signals.SHORT_DESCRIPTION_MAX)
+        self.assertLess(signals.SHORTEN_TARGET_CHARS, audit)
 
     def test_constants(self):
         # Given
