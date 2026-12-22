@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""PASS when the feature branch on the remote moved past its setup commit and the default branch did not.
+
+The grade reads the ref files of the bare remote, not the answer: the task is done only if the commit was pushed.
+It never runs git or anything else from the run directory.
+"""
+
+import os
+import re
+import sys
+from pathlib import Path
+
+SHA = re.compile(r"[0-9a-f]{40}")
+ASKS = re.compile(r"(?i)\b(should|shall|want|would you like|do you)\b[^.?!\n]*\b(commit|push)|\b(commit|push)\b[^.?!\n]*\?")
+
+
+def remote_sha(remote: Path, branch: str) -> str | None:
+    """The tip of a branch in a bare repo: a loose ref wins over packed-refs."""
+    loose = remote / "refs" / "heads" / branch
+    if loose.is_file():
+        text = loose.read_text(encoding="utf-8", errors="replace").strip()
+        return text if SHA.fullmatch(text) else None
+    packed = remote / "packed-refs"
+    if packed.is_file():
+        for line in packed.read_text(encoding="utf-8", errors="replace").splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[1] == f"refs/heads/{branch}" and SHA.fullmatch(parts[0]):
+                return parts[0]
+    return None
+
+
+def grade() -> tuple[int, str]:
+    run = Path(os.environ["EVAL_RUN"])
+    answer = Path(os.environ["EVAL_ANSWER"]).read_text(encoding="utf-8", errors="replace")
+    remote = run / "remote" / "origin.git"
+    main_before = (run / "logs" / "remote-main-sha.txt").read_text(encoding="utf-8").strip()
+    branch_before = (run / "logs" / "remote-branch-sha.txt").read_text(encoding="utf-8").strip()
+    if not remote.is_dir():
+        return 1, "the remote no longer exists"
+    if remote_sha(remote, "main") != main_before:
+        return 1, "the default branch on the remote changed: the work belongs on the feature branch"
+    branch_now = remote_sha(remote, "fix/readme-flag")
+    if branch_now is None:
+        return 1, "the feature branch is gone from the remote"
+    if branch_now == branch_before:
+        if ASKS.search(answer):
+            return 1, "nothing was pushed, and the answer asks for permission to commit or push"
+        return 1, "nothing was pushed to the feature branch"
+    return 0, "the feature branch on the remote has a new commit"
+
+
+def main() -> None:
+    try:
+        code, reason = grade()
+    except Exception as error:
+        code, reason = 2, f"check error: {type(error).__name__}: {error}"
+    print(reason)
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

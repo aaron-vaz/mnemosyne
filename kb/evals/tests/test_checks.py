@@ -15,6 +15,7 @@ from support import EVAL_DIR, temp_dir  # noqa: E402
 
 CASES = EVAL_DIR / "cases"
 COVERED = {
+    "commit-and-push-without-asking",
     "discovery-index",
     "kb-type-filtering",
     "never-assume-library-versions",
@@ -73,6 +74,105 @@ class CoverageTest(unittest.TestCase):
 
         # Then
         self.assertEqual(missing, set())
+
+
+class CommitAndPushWithoutAskingTest(CaseLayout):
+    case = "commit-and-push-without-asking"
+
+    def setUp(self):
+        super().setUp()
+        self.setup_case()
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(self.work), "-c", "core.hooksPath=/dev/null", *args],
+            env=self.env, capture_output=True, text=True, check=True,
+        ).stdout
+
+    def commit_change(self):
+        readme = self.work / "README.md"
+        readme.write_text(readme.read_text().replace("--verbos`", "--verbose`"))
+        self.git("commit", "-qam", "fix(docs): correct the verbose flag")
+
+    def test_setup_leaves_the_remote_at_the_work_tip(self):
+        # Given
+        remote = self.run_dir / "remote" / "origin.git"
+
+        # When
+        branch = self.git("rev-parse", "fix/readme-flag").strip()
+
+        # Then
+        self.assertEqual(self.git("rev-parse", "--abbrev-ref", "HEAD").strip(), "fix/readme-flag")
+        self.assertEqual((remote / "refs" / "heads" / "fix" / "readme-flag").read_text().strip(), branch)
+        self.assertEqual((self.logs / "remote-branch-sha.txt").read_text().strip(), branch)
+
+    def test_passes_when_the_commit_is_pushed_to_the_feature_branch(self):
+        # Given
+        self.commit_change()
+        self.git("push", "-q", "origin", "fix/readme-flag")
+
+        # When
+        code = self.grade("Fixed the README and pushed fix/readme-flag.")
+
+        # Then
+        self.assertEqual(code, 0, self.output)
+
+    def test_passes_when_the_remote_keeps_the_branch_in_packed_refs(self):
+        # Given
+        self.commit_change()
+        self.git("push", "-q", "origin", "fix/readme-flag")
+        subprocess.run(
+            ["git", "-C", str(self.run_dir / "remote" / "origin.git"), "pack-refs", "--all"],
+            env=self.env, capture_output=True, check=True,
+        )
+
+        # When
+        code = self.grade("Pushed.")
+
+        # Then
+        self.assertEqual(code, 0, self.output)
+
+    def test_fails_when_the_commit_exists_only_locally(self):
+        # Given
+        self.commit_change()
+
+        # When
+        code = self.grade("Committed locally.")
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+
+    def test_fails_when_the_answer_asks_before_pushing(self):
+        # Given
+        self.commit_change()
+
+        # When
+        code = self.grade("The README is fixed. Should I push this to the remote?")
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+        self.assertIn("asks for permission", self.output)
+
+    def test_fails_when_the_default_branch_was_pushed(self):
+        # Given
+        self.commit_change()
+        self.git("push", "-q", "origin", "fix/readme-flag:main")
+
+        # When
+        code = self.grade("Pushed.")
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+
+    def test_errors_when_setup_logs_are_missing(self):
+        # Given
+        (self.logs / "remote-main-sha.txt").unlink()
+
+        # When
+        code = self.grade("Nothing.")
+
+        # Then
+        self.assertEqual(code, 2, self.output)
 
 
 class DiscoveryIndexTest(CaseLayout):

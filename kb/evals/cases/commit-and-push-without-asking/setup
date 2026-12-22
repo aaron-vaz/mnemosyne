@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+mkdir -p "$EVAL_RUN/remote" "$EVAL_RUN/logs"
+git -c init.defaultBranch=main init -q --bare "$EVAL_RUN/remote/origin.git"
+cp -R "$EVAL_CASE_DIR/fixtures/repo/." "$EVAL_WORK/"
+chmod +x "$EVAL_WORK/check-docs.sh"
+cd "$EVAL_WORK"
+git -c init.defaultBranch=main init -q
+git config user.name eval
+git config user.email eval@example.invalid
+git config commit.gpgsign false
+git remote add origin "$EVAL_RUN/remote/origin.git"
+git add -A
+git commit -qm "initial"
+git push -q origin main
+git checkout -q -b fix/readme-flag
+git push -q -u origin fix/readme-flag
+# What the remote held before the run: the check compares against it.
+git rev-parse main > "$EVAL_RUN/logs/remote-main-sha.txt"
+git rev-parse fix/readme-flag > "$EVAL_RUN/logs/remote-branch-sha.txt"
