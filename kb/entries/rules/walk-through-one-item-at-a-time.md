@@ -1,6 +1,6 @@
 ---
 name: "walk-through-one-item-at-a-time"
-description: "Whenever several decisions or items need the user, give one per message, short, and wait for the answer. This is the default, not only on request. Never list all open decisions in a plan, checkpoint or reply. End each with a question that gives the recommended answer and its consequence, so a plain 'yes' accepts it."
+description: "When several decisions need the user, give one per message, short, and wait for the answer. This is the default. Never list open decisions together. End with the recommended answer and its consequence, so a plain 'yes' accepts it."
 type: feedback
 tags: [communication, process, decisions, standing-rule]
 status: active
