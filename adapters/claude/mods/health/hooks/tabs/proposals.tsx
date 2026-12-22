@@ -336,7 +336,7 @@ function coverageLine(queue: Queue): string {
   const date = queue.upkeep_ready_on ? ` (about ${queue.upkeep_ready_on})` : ''
   if (queue.upkeep_ready_on === null) return `The events log covers ${queue.coverage_days} days.`
 
-  return `Upkeep starts when the events log covers 30 days${date}. It covers ${queue.coverage_days} now.`
+  return `Usage upkeep (retag, rewrite, merge, gap) starts when the events log covers 30 days${date}. It covers ${queue.coverage_days} now.`
 }
 
 function segmented(ui: Ui, queue: Queue, opts: ProposalsOptions) {

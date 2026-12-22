@@ -574,7 +574,7 @@ SYSTEM_PROMPT_SHORTEN = (
     "You shorten the description line of one knowledge base entry so that an agent can decide from it alone "
     "whether to open the entry.\n" + _COMMON +
     "Answer schema: {\"description\": \"...\"}. The description is one line of at most "
-    + str(signals.SHORT_DESCRIPTION_MAX) + " characters. Keep what the entry is for and when it applies. "
+    + str(signals.SHORTEN_TARGET_CHARS) + " characters. Keep what the entry is for and when it applies. "
     "Reuse the entry's own words: a word that is not in the entry makes the answer invalid. Do not change the "
     "body.")
 
@@ -859,7 +859,7 @@ def parse_answer(kind, raw, source):
     note = _answer_note(data)
     if kind == "shorten":
         _exact(data, ("description",))
-        description = _field(data["description"], "description", signals.SHORT_DESCRIPTION_MAX, True)
+        description = _field(data["description"], "description", signals.SHORTEN_TARGET_CHARS, True)
         _grounded(description, source.text, kind)
         return {"description": description, "note": note}
     if kind == "retag":
@@ -1173,6 +1173,13 @@ def _wanted(state, entries, candidates, rejected, declined=()):
     return found
 
 
+def _skipped_for_coverage(out, log):
+    """The result of a young log's pass that has no shorten work: nothing is proposed or staged."""
+    log("curate-skipped", reason="coverage")
+    out.update(status="skipped", reason="coverage", candidates=[])
+    return out
+
+
 def _writer_ready(check):
     try:
         (check or review.read_token)()
@@ -1189,15 +1196,16 @@ def curate_pass(state, cfg, kb_root, runner, now, rows, allow_call, log, kinds=N
     "spend" or "time-cap" and is asked before every call. log(event, **fields) takes curate-ok, curate-fail and
     curate-skipped. rows is the usage log (None reads it). The seams similarity_fn (default semantic.similarity),
     scanner (default review.make_leak_scanner) and writer_check (default review.read_token) are for tests.
+    A log that covers less than USAGE_MIN_COVERAGE_DAYS runs for shorten alone (it reads only entry text; the usage
+    kinds and prune stay behind signals.gate); with no shorten candidate the pass is skipped with reason coverage.
     Raises review.AuthError only (after the proposals already made are staged).
     """
     out = _blank_result()
     if rows is None:
         rows = kb_events.read_events()[0]
-    if kb_events.coverage_days(rows, now) < signals.USAGE_MIN_COVERAGE_DAYS:
-        log("curate-skipped", reason="coverage")
-        out.update(status="skipped", reason="coverage", gate=signals.gate(rows, now))
-        return out
+    young = kb_events.coverage_days(rows, now) < signals.USAGE_MIN_COVERAGE_DAYS
+    if young:
+        kinds = ("shorten",) if kinds is None else tuple(kind for kind in kinds if kind == "shorten")
     private_dir = os.path.join(kb_root, STORE_DIRS["private"])
     try:
         entries = load_entries(kb_root)
@@ -1216,6 +1224,8 @@ def curate_pass(state, cfg, kb_root, runner, now, rows, allow_call, log, kinds=N
         except Exception:
             similarity = None
     candidates = signals.candidates(rows, entries, now, kinds=kinds, similarity=similarity)
+    if young and not candidates:
+        return _skipped_for_coverage(out, log)
     if dry_run:
         out["candidates"] = candidates
     if pending_count >= CURATE_MAX_PENDING:
@@ -1227,6 +1237,8 @@ def curate_pass(state, cfg, kb_root, runner, now, rows, allow_call, log, kinds=N
     except (review.ReviewError, OSError):
         log("curate-skipped", reason="state")
         return _blank_result("skipped", "state")
+    if young and not work:
+        return _skipped_for_coverage(out, log)
     writer = _writer_ready(writer_check)
     if not writer and any(cand["kind"] in MODEL_KINDS for cand, _items in work):
         log("curate-skipped", reason="no-writer")

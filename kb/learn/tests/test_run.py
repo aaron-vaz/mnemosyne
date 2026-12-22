@@ -1623,10 +1623,23 @@ class CurateRunTest(CurateRunCase):
         for line in self.log_lines():
             self.assertRegex(line, LINE_RE)
 
-    def test_a_young_log_skips_the_whole_pass_for_coverage(self):
+    def test_a_young_log_runs_the_pass_for_shorten_alone(self):
         # Given
         self.write_events_log(1)
         self.add_long_entry()
+
+        # When
+        runner, code, _, _ = self.run_cmd(runner=CurateRunner())
+
+        # Then
+        self.assertEqual((code, runner.roles), (0, ["curate"]))
+        self.assertEqual(self.events("curate-skipped"), [])
+        self.assertIn("kind=shorten", self.events("curate-ok")[0])
+        self.assertEqual(curate.count_pending(self.state), 1)
+
+    def test_a_young_log_with_no_long_description_skips_for_coverage(self):
+        # Given
+        self.write_events_log(1)
 
         # When
         runner, code, _, _ = self.run_cmd(runner=CurateRunner())
@@ -2073,10 +2086,23 @@ class CurateDryRunTest(CurateRunCase):
         self.assertRegex(out, r"curate: due, coverage 40 days, usage not ready, prune not ready, 1 candidates, "
                               r"up to 3 calls, USD 0.30 worst case")
 
-    def test_dry_run_on_a_young_log_shows_the_gate_and_no_candidates(self):
+    def test_dry_run_on_a_young_log_counts_the_shorten_candidate_only(self):
         # Given
         self.write_events_log(1)
         self.add_long_entry()
+
+        # When
+        runner, code, out, _ = self.run_cmd("--dry-run", "--json")
+
+        # Then
+        report = json.loads(out)["curate"]
+        self.assertEqual((code, runner.calls), (0, []))
+        self.assertEqual((report["gate"]["coverage_days"], report["candidates"], report["worst_case_usd"]),
+                         (1, 1, 0.3))
+
+    def test_dry_run_on_a_young_log_with_no_long_description_has_no_candidates(self):
+        # Given
+        self.write_events_log(1)
 
         # When
         runner, code, out, _ = self.run_cmd("--dry-run", "--json")

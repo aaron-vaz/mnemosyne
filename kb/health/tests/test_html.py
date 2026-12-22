@@ -327,7 +327,7 @@ class ProposalTests(UrlAsserts, unittest.TestCase):
         # Then
         self.assertLess(text.index('id="reviewer"'), text.index('id="proposals"'))
         self.assertIn("3 waiting &middot; 1 from sessions &middot; 2 upkeep &middot; 2 dropped by the judge", text)
-        self.assertIn("Upkeep starts when the events log covers 30 days (about 2026-02-01)", text)
+        self.assertIn("Usage upkeep (retag, rewrite, merge, gap) starts when the events log covers 30 days (about 2026-02-01)", text)
         self.assertIn("Pin the base", text)
         self.assertIn("needs terminal, leak?, marked, but changed since", text)
         self.assertIn("kb-learn review accept -- m1a2b3c4-1", text)
@@ -350,7 +350,7 @@ class ProposalTests(UrlAsserts, unittest.TestCase):
         # When
         text = html.render(test_cli.snapshot("ok"), None, queue)
         # Then
-        self.assertNotIn("Upkeep starts", text)
+        self.assertNotIn("starts when the events log covers", text)
 
     def test_hostile_item_is_escaped_everywhere(self):
         # Given
