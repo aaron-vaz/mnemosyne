@@ -1,6 +1,6 @@
 ---
 name: never-commit-to-main
-description: "Never commit directly to main/master in project repos — move to a branch/worktree without asking. Exempt: personal single-author repos — dotfiles (straight to master, then push) and homelab infra (straight to main)."
+description: "Never commit directly to main/master in project repos — move to a branch/worktree without asking. Exempt: personal single-author repos — dotfiles (straight to master), homelab, mnemosyne and the private KB repo (straight to the default branch). Commit and push are both allowed there."
 type: feedback
 tags: [domain-rules, git, branches, main, dotfiles, homelab]
 status: active
@@ -11,8 +11,8 @@ Never commit directly to main/master in a **project repo**, including when a ses
 
 **Exception — personal single-author repos.** The dotfiles repo
 (`aaron-vaz/dotfiles`) commits straight to `master`, the homelab
-infrastructure repo commits straight to `main`, and so does the mnemosyne
-repo (`${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}`, the clone next to the dotfiles repo; KB entries and agent config; default branch `main`). There is no review flow, no other
+infrastructure repo commits straight to `main`, and so do the mnemosyne
+repo and the private KB repo (mnemosyne: `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}`, the clone next to the dotfiles repo; KB entries and agent config; default branch `main`). Commit and push are allowed in both. There is no review flow, no other
 contributor, and no CI gate for a branch to protect; branching there is pure
 ceremony. Corrected by the user 2026-08-22 when a branch was created out of habit
 mid-task: "not for this repo", and again 2026-09-12 for homelab: "Homeland
@@ -23,7 +23,7 @@ person could be affected, and skip it in a repo only you commit to.
 For homelab, Aaron went further on 2026-10-30: "It's my personal repo you can commit
 and push as you go to main just make sure to do logical commits to mention good
 history not random commits." So in `~/Code/homelab`, commit **and push** to `main`
-as each piece of work finishes, without asking. Keep the history readable: one
+as each piece of work finishes, without asking. Caveat: a push to homelab `main` that triggers an apply counts as a cloud apply, so ask first. Keep the history readable: one
 commit per logical change (a rig, a harness repair, a docs fix), each with a
 conventional message that says why. Do not commit half-edited files that another
 agent is still changing, and do not make a catch-all "wip" commit.
@@ -36,12 +36,12 @@ because you happen to be its only committer this week.
 
 **How to apply:** Before the first commit in any session, check the current branch. If on main/master in a project repo, create and switch to a feature branch before committing — do this silently, as expected behavior, not as a question. If a violation already happened (commits landed on main), fix it immediately without waiting for confirmation: `git branch <name> HEAD`, `git checkout main && git reset --hard origin/main`, `git checkout <name>`. Only surface it after the fact as a one-line statement of what was done, not a question.
 
-In a personal repo you are the sole committer of (dotfiles, homelab, mnemosyne
-and the like), commit to the default branch directly and don't raise it. In the dotfiles
+In a personal repo you are the sole committer of (dotfiles, homelab, mnemosyne,
+the private KB repo and the like), commit to the default branch directly and don't raise it. In the dotfiles
 repo (`~/Code/shell/dotfiles`) also push straight to `master` — no feature branch
 or PR. The user's words: "that repo can go straight to main". That repo often has
 unrelated dirty files, so stage only the files relevant to the task before
-committing. Every repo other than dotfiles, homelab and mnemosyne keeps the rule.
+committing. Every repo other than dotfiles, homelab, mnemosyne and the private KB repo keeps the rule.
 
 The exemption covers briefs to subagents too. On 2026-12-15 I told a worker to build agent-home work on a feature branch, and the user said: "agent home like dotfiles shouldn't need a branch unless there is a good reason." Write "commit to main" in the brief for these repos. Sequential units need no branch. If a remote commit lands first, rebase onto it, re-run the tests, then push.
 
