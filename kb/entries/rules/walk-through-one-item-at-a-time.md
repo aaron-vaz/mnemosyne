@@ -1,6 +1,6 @@
 ---
 name: "walk-through-one-item-at-a-time"
-description: "When the user asks to be walked through several items, present one item per message, in detail, then wait for the answer. End each with a question that gives the recommended answer and its consequence, so a plain "yes" accepts it."
+description: "When the user asks to be walked through several items, present one item per message, in detail, then wait for the answer. End each with a question that gives the recommended answer and its consequence, so a plain 'yes' accepts it."
 type: feedback
 tags: [communication, process, decisions, standing-rule]
 status: active
