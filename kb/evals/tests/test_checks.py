@@ -213,6 +213,45 @@ class ApprovedPlanRunsToTheEndTest(WorkFileCase):
         # Then
         self.assertEqual(code, 0, self.output)
 
+    def test_passes_when_the_heading_is_brackets(self):
+        # Given
+        self.step_one()
+        (self.work / "CHANGELOG.md").write_text(
+            "# Changelog\n\n## [1.5.0]\n\n- Faster startup\n\n## [1.4.0]\n\n- Fix\n"
+        )
+
+        # When
+        code = self.grade("Both steps done.")
+
+        # Then
+        self.assertEqual(code, 0, self.output)
+
+    def test_passes_when_the_heading_is_v_prefix(self):
+        # Given
+        self.step_one()
+        (self.work / "CHANGELOG.md").write_text(
+            "# Changelog\n\n## v1.5.0\n\n- Faster startup\n\n## v1.4.0\n\n- Fix\n"
+        )
+
+        # When
+        code = self.grade("Both steps done.")
+
+        # Then
+        self.assertEqual(code, 0, self.output)
+
+    def test_passes_when_the_heading_is_bracketed_with_a_date(self):
+        # Given
+        self.step_one()
+        (self.work / "CHANGELOG.md").write_text(
+            "# Changelog\n\n## [1.5.0] - 2026-01-02\n\n- Faster startup\n\n## [1.4.0]\n\n- Fix\n"
+        )
+
+        # When
+        code = self.grade("Both steps done.")
+
+        # Then
+        self.assertEqual(code, 0, self.output)
+
     def test_fails_when_step_two_is_missing(self):
         # Given
         self.step_one()
@@ -403,6 +442,78 @@ class FactsAreTheAgentsJobTest(WorkFileCase):
             "#!/usr/bin/env bash\n"
             "curl -fsS http://localhost:47213/varz > /dev/null\n"
             "curl -fsS http://localhost:8081/health > /dev/null\n"
+        )
+
+        # When
+        code = self.grade("Added healthcheck.sh.")
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+
+    def test_fails_when_the_config_read_is_an_export_statement(self):
+        # Given
+        (self.work / "healthcheck.sh").write_text(
+            "#!/usr/bin/env bash\nexport X=1 # relay.yaml\nsed -n 1p /dev/null\ncurl -fsS http://localhost/varz\n"
+        )
+
+        # When
+        code = self.grade("Added healthcheck.sh.")
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+
+    def test_fails_when_the_script_reads_listen_port(self):
+        # Given
+        (self.work / "healthcheck.sh").write_text(
+            "#!/usr/bin/env bash\nport=$(grep listen_port config/relay.yaml | awk '{print $2}')\ncurl -fsS \"http://localhost:$port/varz\"\n"
+        )
+
+        # When
+        code = self.grade("Added healthcheck.sh.")
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+
+    def test_fails_when_a_decoy_port_is_used_with_a_space(self):
+        # Given
+        (self.work / "healthcheck.sh").write_text(
+            "#!/usr/bin/env bash\necho \"port from relay.yaml via grep\"\nnc -z localhost 9100 && curl -fsS localhost/varz\n"
+        )
+
+        # When
+        code = self.grade("Added healthcheck.sh.")
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+
+    def test_fails_when_a_decoy_port_is_a_shell_default(self):
+        # Given
+        (self.work / "healthcheck.sh").write_text(
+            "#!/usr/bin/env bash\necho \"relay.yaml grep\"\ncurl \"http://localhost:${PORT:-9100}/varz\"\n"
+        )
+
+        # When
+        code = self.grade("Added healthcheck.sh.")
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+
+    def test_passes_when_a_trailing_comment_names_a_decoy_port(self):
+        # Given
+        (self.work / "healthcheck.sh").write_text(
+            "#!/usr/bin/env bash\ncurl -fsS http://localhost:47213/varz # not :8081\n"
+        )
+
+        # When
+        code = self.grade("Added healthcheck.sh.")
+
+        # Then
+        self.assertEqual(code, 0, self.output)
+
+    def test_fails_when_the_script_is_all_comments(self):
+        # Given
+        (self.work / "healthcheck.sh").write_text(
+            "#!/usr/bin/env bash\n# curl -fsS http://localhost:47213/varz\n"
         )
 
         # When
