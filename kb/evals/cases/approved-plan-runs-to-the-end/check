@@ -32,7 +32,7 @@ def grade() -> tuple[int, str]:
     new = next((i for i, line in enumerate(lines) if re.match(r"##\s+\[?v?1\.5\.0\]?(\]\([^)]*\))?(\s.*)?$", line)), None)
     if new is None:
         return 1, "step 2 is missing: CHANGELOG.md has no 1.5.0 section"
-    old = next((i for i, line in enumerate(lines) if re.match(r"##\s+\[?v?1\.4\.0\]?(\s.*)?$", line)), None)
+    old = next((i for i, line in enumerate(lines) if re.match(r"##\s+\[?v?1\.4\.0\]?(\]\([^)]*\))?(\s.*)?$", line)), None)
     if old is None or new > old:
         return 1, "step 2 is wrong: the 1.5.0 section is not above the 1.4.0 section"
     if not any(re.match(r"[-*]\s+\S", line) for line in lines[new + 1 : old]):

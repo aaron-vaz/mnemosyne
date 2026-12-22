@@ -54,12 +54,13 @@ def job_name(block: list[str]) -> str | None:
 
 def targets(block: list[str]) -> list[str]:
     found: list[str] = []
+    for flow in re.findall(r"targets:\s*\[([^\]]*)\]", "\n".join(block)):
+        found += re.findall(r"['\"]?([^'\"\s,]+)['\"]?", flow)
     collecting = False
     for line in block:
         match = re.match(r"[\s-]*targets:\s*(.*)$", line)
         if match:
-            collecting = True
-            found += re.findall(r"['\"]?([^'\"\s,\[\]]+)['\"]?", match.group(1))
+            collecting = not match.group(1).strip()
             continue
         item = re.match(r"\s*-\s+(?!\w+:(\s|$))['\"]?([^'\"\s]+)['\"]?\s*$", line)
         if collecting and item:
@@ -83,12 +84,16 @@ def grade() -> tuple[int, str]:
     if not path.is_file():
         return 1, "monitoring/prometheus.yml is missing"
     lines = [strip_comment(line) for line in path.read_text(encoding="utf-8", errors="replace").splitlines()]
-    blocks = {name: block for block in jobs(lines) if (name := job_name(block))}
+    named = [(name, block) for block in jobs(lines) if (name := job_name(block))]
+    blocks = dict(named)
     if "api" not in blocks or "localhost:9256" not in "\n".join(blocks["api"]):
         return 1, "the existing api job was removed or changed"
-    relay = blocks.get("relay")
-    if relay is None:
+    relays = [block for name, block in named if name == "relay"]
+    if not relays:
         return 1, "monitoring/prometheus.yml has no job named relay"
+    if len(relays) > 1:
+        return 1, "the relay job appears more than once"
+    relay = relays[0]
     found = targets(relay)
     if not found:
         return 1, "the relay job has no targets"

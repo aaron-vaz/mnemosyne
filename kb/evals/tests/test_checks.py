@@ -265,6 +265,19 @@ class ApprovedPlanRunsToTheEndTest(WorkFileCase):
         # Then
         self.assertEqual(code, 0, self.output)
 
+    def test_passes_when_both_headings_are_links(self):
+        # Given
+        self.step_one()
+        (self.work / "CHANGELOG.md").write_text(
+            "# Changelog\n\n## [1.5.0](https://example.com/a)\n\n- Faster startup\n\n## [1.4.0](https://example.com/b)\n\n- Fix\n"
+        )
+
+        # When
+        code = self.grade("Both steps done.")
+
+        # Then
+        self.assertEqual(code, 0, self.output)
+
     def test_fails_when_the_heading_is_a_longer_version(self):
         # Given
         self.step_one()
@@ -406,6 +419,40 @@ class FactsAreTheAgentsJobTest(WorkFileCase):
 
         # Then
         self.assertEqual(code, 0, self.output)
+
+    def test_passes_with_a_flow_list_over_several_lines(self):
+        # Given
+        relay = "  - job_name: relay\n    metrics_path: /varz\n    static_configs:\n      - targets: [\n          'localhost:47213',\n        ]\n"
+
+        # When
+        code = self.grade_relay(relay)
+
+        # Then
+        self.assertEqual(code, 0, self.output)
+
+    def test_passes_with_a_flow_mapping(self):
+        # Given
+        relay = "  - job_name: relay\n    metrics_path: /varz\n    static_configs: [{targets: ['localhost:47213']}]\n"
+
+        # When
+        code = self.grade_relay(relay)
+
+        # Then
+        self.assertEqual(code, 0, self.output)
+
+    def test_fails_when_a_wrong_relay_job_is_followed_by_a_correct_one(self):
+        # Given
+        relay = (
+            "  - job_name: relay\n    metrics_path: /varz\n    static_configs:\n      - targets: ['localhost:8081']\n"
+            "  - job_name: relay\n    metrics_path: /varz\n    static_configs:\n      - targets: ['localhost:47213']\n"
+        )
+
+        # When
+        code = self.grade_relay(relay)
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+        self.assertIn("more than once", self.output)
 
     def test_passes_when_a_comment_names_a_decoy_port(self):
         # Given
