@@ -37,6 +37,9 @@ npm run lint test build               # npm
 | No JVM assert | Never `assert()` in tests: use `assertTrue`, `assertEquals`, `assertFailsWith` etc. |
 | No try-catch in tests | Use `assertFailsWith` etc. |
 | No type suppression | Never `as any`, `@ts-ignore`, empty catch |
+| Facts are your job | Look up repo, config and KB facts before you ask; do a step yourself instead of handing it to the user |
+| State the goal, then proceed | Say the goal in one line and continue. An approved plan runs to its end with no question after each unit; stop only at a blocker or a one-way door |
+| Reversible steps | Act on them; ask only at one-way doors. Search the KB for `act-on-reversible-steps-ask-only-at-one-way-doors` |
 | Fix root causes | Not symptoms; after 3 failures: STOP, REVERT, ask the user |
 | Check file changes | Before writing, re-read if the file may have changed since the last read |
 

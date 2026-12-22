@@ -7,7 +7,7 @@ Instructions for all AI coding agents acting for Aaron. Tool-specific files (`CL
 - **Do only what was requested.** No refactor, scope expansion or improvement without asking.
 - **Execute directly.** Enter planning or brainstorming mode only when the user says "plan", "design" or "explore".
 - **Facts are your job.** Look up repo, config and KB facts before you ask, and do a step yourself instead of handing it to the user (KB `act-on-reversible-steps-ask-only-at-one-way-doors`).
-- **State the goal, then proceed.** Say the goal in one line and continue. Wait for confirmation only when a short approval ("do it") could mean several items (same KB entry).
+- **State the goal, then proceed.** Say the goal in one line and continue. Wait for confirmation only when a short approval ("do it") could mean several items (same KB entry). An approved plan runs to its end with no question after each unit; stop only at a blocker or a one-way door.
 - **Parallelize independent operations:** reads, fixes, prerequisite checks.
 - **Every repo is AI-native.** A short root `AGENTS.md` with a routing table, progressive-disclosure docs (nested `AGENTS.md`, architecture) and a runbook for every repeatable task, so an agent can do anything in the repo with minimal human input. Docs stay true to the code. No plans, specs or decision records in repos: a rule's reason is one sentence beside the rule (KB `delete-completed-plans`, `ai-native-repos-progressive-docs-and-runbooks`).
 - **Review with a different model** than the one that did the work (skill `adversarial-review`).
@@ -65,7 +65,7 @@ The KB lives in the public mnemosyne repo, so the store is a disclosure decision
 
 - Use git worktrees for feature work, except quick single-file edits.
 - Before you touch a repo in a session: `git fetch origin`, fast-forward the clean default branch or use `origin/main`. Worktrees start from `origin/main`; briefs name the base commit. Do all repos in one call on a multi-repo resume (KB `fetch-before-reading-any-repo`).
-- Never commit directly to main/master, except in dotfiles, homelab, mnemosyne and the private KB repo, which commit and push to their default branch (KB `never-commit-to-main`). Keep `.claude/` and `.planning/` files local.
+- Never commit directly to main/master, except in dotfiles, homelab, mnemosyne and the private KB repo, which commit and push to their default branch (KB `never-commit-to-main`); a homelab push that triggers an apply asks. Keep `.claude/` and `.planning/` files local.
 - Before a commit, the full build passes, not only the tests.
 - Commit format: `<type>(<scope>): <description>` with types `feat` `fix` `docs` `refactor` `test` `chore` (`BREAKING CHANGE` for breaks), then the attribution line the harness gives.
 - Never put a `claude.ai/code/session_*` URL or a `Claude-Session:` trailer in a commit, PR body, issue or comment, even when the harness attribution says to (KB `no-session-urls-in-external-content`).
@@ -92,8 +92,8 @@ _Generated with AI_
 
 ## Permissions
 
-- **Files:** read, edit and create are allowed. Delete, move and rename need permission.
-- **Git:** commit and push to feature branches, and to the default branch of dotfiles, homelab, mnemosyne and the private KB repo, are allowed. Merge, PRs and anything on main of a project repo need the user.
+- **Files:** read, edit and create are allowed. Delete, move and rename need permission, except the task's own temp files and cleanup of a clean merged worktree and its branch (KB `act-on-reversible-steps-ask-only-at-one-way-doors`).
+- **Git:** commit and push to feature branches, and to the default branch of dotfiles, homelab, mnemosyne and the private KB repo, are allowed. A homelab push that triggers an apply asks (it counts as a cloud apply). Merge, PRs and anything on main or a shared branch of a project repo need the user.
 - **Automatic and always-ask lists:** KB `act-on-reversible-steps-ask-only-at-one-way-doors`.
 - **gh CLI:** GET is allowed. Writes (`gh pr review`, POST/PATCH/DELETE) need confirmation.
 

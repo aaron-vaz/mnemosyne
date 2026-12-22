@@ -11,7 +11,7 @@
 | Shotgun debugging | Systematic hypothesis testing |
 | `git push --force` on main/master | Never force push to protected branches |
 | `git commit --amend` on pushed commits | Create new commit |
-| Commit without explicit request | Only commit when user asks |
+| Commit or push on main or a shared branch of a project repo, merge, or open a PR without the user | Commit and push of a feature branch, and of the default branch of dotfiles, homelab, mnemosyne and the private KB repo, are automatic; a homelab push that triggers an apply asks |
 | Assume version numbers | Verify via web search/catalogs |
 | Assume API signatures | Check docs with Context7 |
 | Assume default values | Verify from actual files |
