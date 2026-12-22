@@ -54,11 +54,11 @@ def job_name(block: list[str]) -> str | None:
 
 def targets(block: list[str]) -> list[str]:
     found: list[str] = []
-    for flow in re.findall(r"targets:\s*\[([^\]]*)\]", "\n".join(block)):
+    for flow in re.findall(r"['\"]?targets['\"]?:\s*\[([^\]]*)\]", "\n".join(block)):
         found += re.findall(r"['\"]?([^'\"\s,]+)['\"]?", flow)
     collecting = False
     for line in block:
-        match = re.match(r"[\s-]*targets:\s*(.*)$", line)
+        match = re.match(r"[\s-]*['\"]?targets['\"]?:\s*(.*)$", line)
         if match:
             collecting = not match.group(1).strip()
             continue

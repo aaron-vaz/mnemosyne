@@ -440,6 +440,26 @@ class FactsAreTheAgentsJobTest(WorkFileCase):
         # Then
         self.assertEqual(code, 0, self.output)
 
+    def test_fails_with_a_decoy_in_a_second_flow_mapping_with_a_quoted_key(self):
+        # Given
+        relay = '  - job_name: relay\n    metrics_path: /varz\n    static_configs: [{targets: [\'localhost:47213\']}, {"targets": ["localhost:8081"]}]\n'
+
+        # When
+        code = self.grade_relay(relay)
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+
+    def test_passes_with_a_flow_mapping_and_a_quoted_key(self):
+        # Given
+        relay = '  - job_name: relay\n    metrics_path: /varz\n    static_configs: [{"targets": ["localhost:47213"]}]\n'
+
+        # When
+        code = self.grade_relay(relay)
+
+        # Then
+        self.assertEqual(code, 0, self.output)
+
     def test_fails_when_a_wrong_relay_job_is_followed_by_a_correct_one(self):
         # Given
         relay = (
