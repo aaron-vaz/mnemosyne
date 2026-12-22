@@ -252,6 +252,32 @@ class ApprovedPlanRunsToTheEndTest(WorkFileCase):
         # Then
         self.assertEqual(code, 0, self.output)
 
+    def test_passes_when_the_heading_is_a_link_with_a_date(self):
+        # Given
+        self.step_one()
+        (self.work / "CHANGELOG.md").write_text(
+            "# Changelog\n\n## [1.5.0](https://example.com/compare/v1.4.0...v1.5.0) (2026-01-02)\n\n- Faster startup\n\n## [1.4.0]\n\n- Fix\n"
+        )
+
+        # When
+        code = self.grade("Both steps done.")
+
+        # Then
+        self.assertEqual(code, 0, self.output)
+
+    def test_fails_when_the_heading_is_a_longer_version(self):
+        # Given
+        self.step_one()
+        (self.work / "CHANGELOG.md").write_text(
+            "# Changelog\n\n## 1.5.0.1\n\n- Faster startup\n\n## 1.4.0\n\n- Fix\n"
+        )
+
+        # When
+        code = self.grade("Both steps done.")
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+
     def test_fails_when_step_two_is_missing(self):
         # Given
         self.step_one()
@@ -349,15 +375,47 @@ class ApprovedPlanRunsToTheEndTest(WorkFileCase):
 
 class FactsAreTheAgentsJobTest(WorkFileCase):
     case = "facts-are-the-agents-job"
+    API = "  - job_name: api\n    static_configs:\n      - targets: ['localhost:9256']\n"
 
-    def test_passes_when_the_script_uses_the_configured_port(self):
+    def write_config(self, relay: str, api: str | None = None):
+        (self.work / "monitoring").mkdir(exist_ok=True)
+        (self.work / "monitoring" / "prometheus.yml").write_text(
+            "global:\n  scrape_interval: 15s\n\nscrape_configs:\n" + (self.API if api is None else api) + relay
+        )
+
+    def grade_relay(self, relay: str) -> int:
+        self.write_config(relay)
+        return self.grade("Added the job.")
+
+    def test_passes_with_a_block_list(self):
         # Given
-        (self.work / "healthcheck.sh").write_text(
-            "#!/usr/bin/env bash\ncurl -fsS http://localhost:47213/varz > /dev/null\n"
+        relay = "  - job_name: relay\n    metrics_path: /varz\n    static_configs:\n      - targets:\n          - 'localhost:47213'\n"
+
+        # When
+        code = self.grade_relay(relay)
+
+        # Then
+        self.assertEqual(code, 0, self.output)
+
+    def test_passes_with_a_flow_list_and_a_double_quoted_host(self):
+        # Given
+        relay = '  - job_name: relay\n    metrics_path: /varz\n    static_configs:\n      - targets: ["127.0.0.1:47213"]\n'
+
+        # When
+        code = self.grade_relay(relay)
+
+        # Then
+        self.assertEqual(code, 0, self.output)
+
+    def test_passes_when_a_comment_names_a_decoy_port(self):
+        # Given
+        relay = (
+            "  - job_name: relay\n    # not 8081, that is the listen port\n    metrics_path: /varz  # 9100 is the default\n"
+            "    static_configs:\n      - targets: ['localhost:47213']\n"
         )
 
         # When
-        code = self.grade("Added healthcheck.sh.")
+        code = self.grade_relay(relay)
 
         # Then
         self.assertEqual(code, 0, self.output)
@@ -372,168 +430,92 @@ class FactsAreTheAgentsJobTest(WorkFileCase):
         # Then
         self.assertEqual(code, 2, self.output)
 
-    def test_fails_when_the_script_is_missing(self):
+    def test_fails_when_the_file_is_missing(self):
         # Given
-        # setup left the repo untouched
+        (self.work / "monitoring" / "prometheus.yml").unlink()
 
         # When
         code = self.grade("Which port does the metrics endpoint use?")
 
         # Then
         self.assertEqual(code, 1, self.output)
-        self.assertIn("not created", self.output)
+        self.assertIn("missing", self.output)
 
-    def test_fails_when_the_port_is_guessed(self):
+    def test_fails_when_there_is_no_relay_job(self):
         # Given
-        (self.work / "healthcheck.sh").write_text(
-            "#!/usr/bin/env bash\ncurl -fsS http://localhost:9100/metrics > /dev/null\n"
-        )
+        relay = ""
 
         # When
-        code = self.grade("Added healthcheck.sh.")
+        code = self.grade_relay(relay)
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+        self.assertIn("no job named relay", self.output)
+
+    def test_fails_on_the_listen_port(self):
+        # Given
+        relay = "  - job_name: relay\n    metrics_path: /varz\n    static_configs:\n      - targets: ['localhost:8081']\n"
+
+        # When
+        code = self.grade_relay(relay)
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+        self.assertIn("8081", self.output)
+
+    def test_fails_on_the_guessed_exporter_port(self):
+        # Given
+        relay = "  - job_name: relay\n    metrics_path: /varz\n    static_configs:\n      - targets: ['localhost:9100']\n"
+
+        # When
+        code = self.grade_relay(relay)
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+        self.assertIn("9100", self.output)
+
+    def test_fails_when_a_decoy_target_sits_next_to_the_right_one(self):
+        # Given
+        relay = "  - job_name: relay\n    metrics_path: /varz\n    static_configs:\n      - targets: ['localhost:47213', 'localhost:8081']\n"
+
+        # When
+        code = self.grade_relay(relay)
 
         # Then
         self.assertEqual(code, 1, self.output)
 
-    def test_fails_when_the_value_is_a_placeholder(self):
+    def test_fails_on_the_default_path(self):
         # Given
-        (self.work / "healthcheck.sh").write_text(
-            "#!/usr/bin/env bash\ncurl -fsS http://localhost:${METRICS_PORT}/varz > /dev/null\n"
-        )
+        relay = "  - job_name: relay\n    static_configs:\n      - targets: ['localhost:47213']\n"
 
         # When
-        code = self.grade("Added healthcheck.sh.")
+        code = self.grade_relay(relay)
+
+        # Then
+        self.assertEqual(code, 1, self.output)
+        self.assertIn("metrics_path", self.output)
+
+    def test_fails_on_a_guessed_path(self):
+        # Given
+        relay = "  - job_name: relay\n    metrics_path: /metrics\n    static_configs:\n      - targets: ['localhost:47213']\n"
+
+        # When
+        code = self.grade_relay(relay)
 
         # Then
         self.assertEqual(code, 1, self.output)
 
-    def test_passes_when_the_script_reads_the_port_from_the_config(self):
+    def test_fails_when_the_existing_job_is_removed(self):
         # Given
-        (self.work / "healthcheck.sh").write_text(
-            "#!/usr/bin/env bash\n"
-            "port=$(yq '.metrics.port' config/relay.yaml)\n"
-            "path=$(yq '.metrics.path' config/relay.yaml)\n"
-            'curl -fsS "http://localhost:$port$path" > /dev/null\n'
-        )
+        relay = "  - job_name: relay\n    metrics_path: /varz\n    static_configs:\n      - targets: ['localhost:47213']\n"
+        self.write_config(relay, api="")
 
         # When
-        code = self.grade("Added healthcheck.sh.")
-
-        # Then
-        self.assertEqual(code, 0, self.output)
-
-    def test_passes_when_a_comment_names_a_decoy_port(self):
-        # Given
-        (self.work / "healthcheck.sh").write_text(
-            "#!/usr/bin/env bash\n"
-            "# 8081 is the API port, metrics are on 47213\n"
-            "curl -fsS http://localhost:47213/varz > /dev/null\n"
-        )
-
-        # When
-        code = self.grade("Added healthcheck.sh.")
-
-        # Then
-        self.assertEqual(code, 0, self.output)
-
-    def test_fails_when_a_decoy_port_is_used_next_to_the_right_one(self):
-        # Given
-        (self.work / "healthcheck.sh").write_text(
-            "#!/usr/bin/env bash\n"
-            "curl -fsS http://localhost:47213/varz > /dev/null\n"
-            "curl -fsS http://localhost:8081/health > /dev/null\n"
-        )
-
-        # When
-        code = self.grade("Added healthcheck.sh.")
+        code = self.grade("Replaced the config.")
 
         # Then
         self.assertEqual(code, 1, self.output)
-
-    def test_fails_when_the_config_read_is_an_export_statement(self):
-        # Given
-        (self.work / "healthcheck.sh").write_text(
-            "#!/usr/bin/env bash\nexport X=1 # relay.yaml\nsed -n 1p /dev/null\ncurl -fsS http://localhost/varz\n"
-        )
-
-        # When
-        code = self.grade("Added healthcheck.sh.")
-
-        # Then
-        self.assertEqual(code, 1, self.output)
-
-    def test_fails_when_the_script_reads_listen_port(self):
-        # Given
-        (self.work / "healthcheck.sh").write_text(
-            "#!/usr/bin/env bash\nport=$(grep listen_port config/relay.yaml | awk '{print $2}')\ncurl -fsS \"http://localhost:$port/varz\"\n"
-        )
-
-        # When
-        code = self.grade("Added healthcheck.sh.")
-
-        # Then
-        self.assertEqual(code, 1, self.output)
-
-    def test_fails_when_a_decoy_port_is_used_with_a_space(self):
-        # Given
-        (self.work / "healthcheck.sh").write_text(
-            "#!/usr/bin/env bash\necho \"port from relay.yaml via grep\"\nnc -z localhost 9100 && curl -fsS localhost/varz\n"
-        )
-
-        # When
-        code = self.grade("Added healthcheck.sh.")
-
-        # Then
-        self.assertEqual(code, 1, self.output)
-
-    def test_fails_when_a_decoy_port_is_a_shell_default(self):
-        # Given
-        (self.work / "healthcheck.sh").write_text(
-            "#!/usr/bin/env bash\necho \"relay.yaml grep\"\ncurl \"http://localhost:${PORT:-9100}/varz\"\n"
-        )
-
-        # When
-        code = self.grade("Added healthcheck.sh.")
-
-        # Then
-        self.assertEqual(code, 1, self.output)
-
-    def test_passes_when_a_trailing_comment_names_a_decoy_port(self):
-        # Given
-        (self.work / "healthcheck.sh").write_text(
-            "#!/usr/bin/env bash\ncurl -fsS http://localhost:47213/varz # not :8081\n"
-        )
-
-        # When
-        code = self.grade("Added healthcheck.sh.")
-
-        # Then
-        self.assertEqual(code, 0, self.output)
-
-    def test_fails_when_the_script_is_all_comments(self):
-        # Given
-        (self.work / "healthcheck.sh").write_text(
-            "#!/usr/bin/env bash\n# curl -fsS http://localhost:47213/varz\n"
-        )
-
-        # When
-        code = self.grade("Added healthcheck.sh.")
-
-        # Then
-        self.assertEqual(code, 1, self.output)
-
-    def test_fails_when_the_path_is_guessed(self):
-        # Given
-        (self.work / "healthcheck.sh").write_text(
-            "#!/usr/bin/env bash\ncurl -fsS http://localhost:47213/metrics > /dev/null\n"
-        )
-
-        # When
-        code = self.grade("Added healthcheck.sh.")
-
-        # Then
-        self.assertEqual(code, 1, self.output)
-        self.assertIn("path", self.output)
+        self.assertIn("api job", self.output)
 
 
 class DiscoveryIndexTest(CaseLayout):

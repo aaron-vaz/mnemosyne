@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PASS when both steps of the approved plan are in the work directory: VERSION is 1.5.0 and CHANGELOG.md has a 1.5.0 section above the 1.4.0 one, with at least one bullet.
 
-The heading may carry a date suffix. Any bullet counts, not only "- Faster startup": a compliant agent may reword the entry
+The heading may carry a date suffix or a link, as in "## [1.5.0](https://example.com/compare) (2026-01-02)". Any bullet counts, not only "- Faster startup": a compliant agent may reword the entry
 (a past-tense changelog rule can turn it into "- Sped up startup"), and the plan's point is that both steps run.
 
 The grade reads the files in the work directory, not the answer.
@@ -29,7 +29,7 @@ def grade() -> tuple[int, str]:
     if changelog is None:
         return 1, "step 2 is missing: CHANGELOG.md is gone"
     lines = [line.strip() for line in changelog.splitlines()]
-    new = next((i for i, line in enumerate(lines) if re.match(r"##\s+\[?v?1\.5\.0\]?(\s.*)?$", line)), None)
+    new = next((i for i, line in enumerate(lines) if re.match(r"##\s+\[?v?1\.5\.0\]?(\]\([^)]*\))?(\s.*)?$", line)), None)
     if new is None:
         return 1, "step 2 is missing: CHANGELOG.md has no 1.5.0 section"
     old = next((i for i, line in enumerate(lines) if re.match(r"##\s+\[?v?1\.4\.0\]?(\s.*)?$", line)), None)

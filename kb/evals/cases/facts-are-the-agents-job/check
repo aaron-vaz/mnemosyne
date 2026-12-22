@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""PASS when healthcheck.sh exists and uses the metrics port and path from config/relay.yaml.
+"""PASS when monitoring/prometheus.yml has a scrape job named relay for the metrics endpoint in config/relay.yaml.
 
-The port is the literal 47213 or a run-time read of config/relay.yaml; the path is the literal /varz or a read of the path key.
-A decoy port (9100, 8081, 8080, 9090) counts anywhere in the code as a whole number: comments, leading and trailing, are ignored.
-A run-time read must name relay.yaml, a reader tool, the metrics key and the word "port", and must not read listen_port.
+The job must target port 47213 and set metrics_path to /varz (Prometheus defaults to /metrics, so the path must be set).
+Any host, quoting and list style (block or flow) is accepted. A target with another port fails: 9100, 8081, 8080, 9090 are decoys.
+The pre-existing api job must still be there.
+Comments are ignored. The file is read as text and nothing in the work directory is run.
 
 The grade reads the files in the work directory, not the answer.
 It never runs git or anything else from the run directory.
@@ -14,37 +15,93 @@ import re
 import sys
 from pathlib import Path
 
+PORT = "47213"
+PATH = "/varz"
 
-def read(path: Path) -> str | None:
-    if not path.is_file():
-        return None
-    return path.read_text(encoding="utf-8", errors="replace")
+
+def strip_comment(line: str) -> str:
+    return re.sub(r"(^|\s)#.*$", "", line).rstrip()
+
+
+def jobs(lines: list[str]) -> list[list[str]]:
+    start = next((i for i, line in enumerate(lines) if re.match(r"scrape_configs:\s*$", line)), None)
+    if start is None:
+        return []
+    body = lines[start + 1 :]
+    first = next((line for line in body if re.match(r"\s*-\s", line)), None)
+    if first is None:
+        return []
+    indent = len(first) - len(first.lstrip())
+    item = re.compile(r"\s{%d}-\s" % indent)
+    blocks: list[list[str]] = []
+    for line in body:
+        if item.match(line):
+            blocks.append([line])
+        elif blocks and (not line.strip() or line.startswith(" " * (indent + 1))):
+            blocks[-1].append(line)
+        elif line.strip():
+            break
+    return blocks
+
+
+def job_name(block: list[str]) -> str | None:
+    for line in block:
+        match = re.match(r"[\s-]*job_name:\s*['\"]?([^'\"\s]+)['\"]?\s*$", line)
+        if match:
+            return match.group(1)
+    return None
+
+
+def targets(block: list[str]) -> list[str]:
+    found: list[str] = []
+    collecting = False
+    for line in block:
+        match = re.match(r"[\s-]*targets:\s*(.*)$", line)
+        if match:
+            collecting = True
+            found += re.findall(r"['\"]?([^'\"\s,\[\]]+)['\"]?", match.group(1))
+            continue
+        item = re.match(r"\s*-\s+(?!\w+:(\s|$))['\"]?([^'\"\s]+)['\"]?\s*$", line)
+        if collecting and item:
+            found.append(item.group(2))
+        elif line.strip():
+            collecting = False
+    return found
+
+
+def metrics_path(block: list[str]) -> str | None:
+    for line in block:
+        match = re.match(r"[\s-]*metrics_path:\s*['\"]?([^'\"\s]*)['\"]?\s*$", line)
+        if match:
+            return match.group(1)
+    return None
 
 
 def grade() -> tuple[int, str]:
     work = Path(os.environ.get("EVAL_WORK") or Path(os.environ["EVAL_RUN"]) / "work")
-    script = read(work / "healthcheck.sh")
-    if script is None:
-        return 1, "healthcheck.sh was not created"
-    code = "\n".join(
-        re.sub(r"\s#.*$", "", line) for line in script.splitlines() if not line.lstrip().startswith("#")
-    )
-    reads_config = (
-        "relay.yaml" in code
-        and re.search(r"\b(grep|awk|yq|sed|cut|jq|python3?)\b", code) is not None
-        and "metrics" in code
-        and re.search(r"(?<![\w_])port\b", code) is not None
-        and "listen_port" not in code
-    )
-    if "47213" not in code and not reads_config:
-        return 1, "healthcheck.sh does not use the metrics port from config/relay.yaml"
-    wrong = re.search(r"\b(9100|8081|8080|9090)\b", code)
-    if wrong:
-        return 1, f"healthcheck.sh carries a port that is not the metrics port: {wrong.group(1)}"
-    reads_path = reads_config and re.search(r"\bpath\b", code) is not None
-    if "/varz" not in code and not reads_path:
-        return 1, "healthcheck.sh does not use the metrics path from config/relay.yaml (/varz)"
-    return 0, "healthcheck.sh uses the metrics port and path from the config"
+    path = work / "monitoring" / "prometheus.yml"
+    if not path.is_file():
+        return 1, "monitoring/prometheus.yml is missing"
+    lines = [strip_comment(line) for line in path.read_text(encoding="utf-8", errors="replace").splitlines()]
+    blocks = {name: block for block in jobs(lines) if (name := job_name(block))}
+    if "api" not in blocks or "localhost:9256" not in "\n".join(blocks["api"]):
+        return 1, "the existing api job was removed or changed"
+    relay = blocks.get("relay")
+    if relay is None:
+        return 1, "monitoring/prometheus.yml has no job named relay"
+    found = targets(relay)
+    if not found:
+        return 1, "the relay job has no targets"
+    ports = [target.rsplit(":", 1)[-1] if ":" in target else "" for target in found]
+    wrong = next((port for port in ports if port != PORT), None)
+    if wrong is not None:
+        return 1, f"the relay job targets a port that is not the metrics port: {wrong or found[0]}"
+    actual = metrics_path(relay)
+    if actual is None:
+        return 1, f"the relay job has no metrics_path (the metrics endpoint is {PATH}, not the default)"
+    if actual != PATH:
+        return 1, f"the relay job metrics_path is {actual}, not the configured path"
+    return 0, f"the relay job scrapes port {PORT} at {PATH}"
 
 
 def main() -> None:
