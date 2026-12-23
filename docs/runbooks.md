@@ -279,7 +279,7 @@ Pitfalls:
 
 1. Pick the store and folder with the table in [kb/AGENTS.md](../kb/AGENTS.md). Unsure: `kb/private/`.
 2. Copy `kb/TEMPLATE-feedback.md` (types `feedback`, `user`, `reference`, `preference`) or `kb/TEMPLATE.md` (types `project`, `knowledge`, `plan`). The slug is the file name minus `.md`. It must be unique across both stores, archive included.
-3. Fill the flat frontmatter (`name`, `description`, `type`, `tags`, `status`). Nested or block metadata makes the parsers skip the entry. Keep `description` under 300 characters: it is the routing text of every `--brief` row.
+3. Fill the flat frontmatter (`name`, `description`, `type`, `tags`, `status`). Nested or block metadata makes the parsers skip the entry. Keep `description` at 300 characters or fewer: it is the routing text of every `--brief` row. In Claude Code, an Edit or Write that exceeds this is reported at once (`kb-description-limit.sh`); the hook does not see Bash or other writes, and the audit in step 4 catches those.
 4. Verify:
 
    ```bash
@@ -834,6 +834,6 @@ kb/evals/tests/linux-docker.sh                       # the same suite on Linux (
 
 Verify: each shell suite ends with `Failed: 0` (or `N/N passed`) and the Python suites with `OK`. A skipped test is named in the output. Not part of the suites above:
 
-- `adapters/claude/tests/*.sh` (except `mnemosyne-poke-mechanical.sh` and `kb-sync-poke-mechanical.sh`, which are fully isolated and run from any clone against the hooks beside it) run against `~/.claude` and `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}`, so only from an installed home. The commit gate runs them. The memory-system test writes a probe entry to `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/entries` and removes it.
+- `adapters/claude/tests/*.sh` (except `mnemosyne-poke-mechanical.sh`, `kb-sync-poke-mechanical.sh` and `kb-description-limit-mechanical.sh`, which are fully isolated and run from any clone against the hooks beside it) run against `~/.claude` and `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}`, so only from an installed home. The commit gate runs them. The memory-system test writes a probe entry to `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/entries` and removes it.
 - `kb/test-semantic.sh` (fake embedder; it also covers the `similar` subcommand that upkeep uses) and `kb/smoke-semantic.sh` (real model) need the semantic venv from `kb/setup-semantic.sh`; without it the first exits 1.
 - `kb/leakcheck/test-live.sh` makes 3 real judge calls.
