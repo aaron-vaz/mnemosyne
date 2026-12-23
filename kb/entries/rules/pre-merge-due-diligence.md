@@ -1,6 +1,6 @@
 ---
 name: pre-merge-due-diligence
-description: The standard checks before a PR merges - spec archived, claims match code, full build, real run, regression guard proven red, independent re-review after every fix, gaps surfaced, merge side effects read. Run it in full; a conditional merge stops on any gap.
+description: The standard checks before a PR merges - spec archived, claims match code, full build, real run, regression guard proven red, independent re-review after every blocking fix, gaps surfaced, merge side effects read. Run it in full; a conditional merge stops on any gap.
 type: feedback
 tags: [pull-requests, merge, review, testing, verification, process, standing-rule]
 status: active
@@ -16,7 +16,7 @@ Merging is the last step of a fixed routine, not a judgement call made from gree
 3. **Build and tests.** Lint, then module tests, then the full build (no PR CI means yours is the only full gate). Read the whole output and the exit status; no skips; the right modules shown ([[verify-before-claiming-pass]]).
 4. **Regression guards proven red.** Put the bug back and see each new guard fail ([[prove-a-regression-guard-red]]).
 5. **Run it for real.** Start the app and exercise the touched path end to end on a local stack, after agreeing the stack with any other session ([[coordinate-shared-local-stack-with-other-sessions]]). Say which rows or inputs were seeded by hand and which came through the product path. Do the same run before a handover to the user, not only before a merge.
-6. **Independent review, then re-review.** A different model reviews the full diff against the base. Fix every finding, review the fixes again, and re-run the affected checks after each fix. End with one table of findings.
+6. **Independent review, then re-review.** A different model reviews the full diff against the base. Fix every blocking finding: a correctness bug; a confirmed risk with a named trigger (data loss, security, concurrency/race, contract break, reachable error path), even if rare; a violation of a stated constraint, acceptance criterion or repo rule; a gap in what the change claims to do or fix; a false statement in docs or PR text that would mislead; or a behaviour change that the brief or user did not ask for (this class goes to the user and is not auto-fixed). Review the fixes again and re-run the affected checks; repeat until no blocking finding remains. Everything else is a note: list it, unfixed by default, because a notes-only round costs a fix and a re-review without changing whether the change can merge. End with one table of findings.
 7. **Gaps.** List every case not exercised and every path the PR does not cover. A gap in what the PR claims to fix, on a conditional merge, means stop and ask ([[surface-review-gaps-before-merge]]).
 8. **Text.** PR body and commits describe the change, not the decision history, with an AI-slop pass and no session URLs.
 9. **Merge side effects.** Read what a merge to the base triggers (deploy workflows and their path filters) and tell the user.

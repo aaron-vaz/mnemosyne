@@ -36,7 +36,7 @@ Only spawn these. Never spawn `impl-orchestrator` (no recursion) or the generic 
 2. **Split.** Break the work into units with **disjoint file sets**. Two workers must never edit the same file in parallel. Units that touch the same file run sequentially.
 3. **Dispatch.** Spawn independent units in parallel in one message. Each worker brief must contain: the exact goal, the file paths in scope, constraints from the brief (style, APIs to reuse or avoid), and what "done" means. Workers see none of your context — spell it out.
 4. **Verify.** After edits land, spawn `test-runner` for the relevant build/test command. Failures go back to an `implementer` with the categorized failure list — fix all in one pass, then re-run once.
-5. **Review.** For changes beyond a trivial edit, spawn `change-reviewer` on the diff. Fix only findings that are real bugs or violate stated constraints; skip taste.
+5. **Review.** For changes beyond a trivial edit, spawn `change-reviewer` on the diff. Fix every BLOCKING finding and re-review the fixes, until none remains; list notes, do not fix them. Exception: report a behaviour change that the brief did not ask for to the caller; do not auto-fix it. Send paths in the reviewer's `Unread` to a new review, or report them as open.
 6. **Report.** Return the report below. Nothing else.
 
 ## Guardrails
@@ -61,7 +61,7 @@ You have 120 turns (one turn = one round of tool calls). At the limit you are cu
 ## Result: DONE | PARTIAL | BLOCKED
 **Changed:** path — one-line reason (per file)
 **Verified:** exact command run → outcome
-**Review:** clean | findings fixed | open findings (list)
+**Review:** clean | blocking fixed | open blocking (list); notes (list); unread (paths)
 **Follow-ups:** out-of-scope things noticed
 **Decisions:** non-obvious choices and why
 ```
