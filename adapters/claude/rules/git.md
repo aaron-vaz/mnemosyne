@@ -22,8 +22,9 @@ Reason: feature branches usually live in worktrees. The main tree returns wrong 
 
 ## Worktree cleanup
 
-A worktree is removable when it is clean (no changes, no untracked files) and merged: HEAD reaches the default branch through a merge's side parent. A HEAD on the first-parent line (the tip, or a stale start point) has no commits of its own, so Git alone does not prove it is merged: a merged PR does. Aaron's standing permission: remove those without asking, with `git worktree remove <path>`, then `git branch -d <branch>` (never `-D`, never `--force`), then `git worktree prune`. Never leave a clean, merged worktree behind.
+A worktree is removable when it is clean (no changes, no untracked files) and merged: HEAD reaches the default branch through a merge's side parent. A HEAD on the first-parent line (the tip, or a stale start point) has no commits of its own, so Git alone does not prove it is merged: a merged PR does. Aaron's standing permission: remove those without asking, with `git worktree remove <path>`, then `git branch -d <branch>` (never `--force`; `-D` only under the exception below), then `git worktree prune`. Never leave a clean, merged worktree behind.
 
 - `git worktree remove` also deletes ignored files: check `git status --ignored` for anything worth keeping.
 - Do it when a PR merges and when the SessionStart hook `stale-worktrees-suggest.sh` lists them. A gone upstream, or a squash, rebase or fast-forward merge, is no proof by itself: run `gh pr list --state merged --head <branch>`; remove if it shows a merged PR, else ask.
+- Exception for `-D`: after a squash or rebase merge, `git branch -d` fails. `git branch -D <branch>` is allowed only when `gh pr list --state merged --head <branch> --json headRefOid` shows a merged PR whose `headRefOid` equals the local branch tip (`git rev-parse <branch>`). Otherwise ask first.
 - Ask first for dirty, unpushed or unknown ones. Never remove the current session's worktree or the main checkout. KB: `remove-merged-clean-worktrees`.

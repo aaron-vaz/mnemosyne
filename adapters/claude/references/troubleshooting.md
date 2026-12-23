@@ -15,7 +15,7 @@
 | `gh auth status` fails but `GH_TOKEN` is set | `gh auth status` checks keychain, not env var. Probe `gh api /user` or `gh api /rate_limit` directly |
 | `(eval): read-only variable: status` | zsh reserves `status` as read-only (`$?` alias). Use different variable name: `result`, `output`, `git_status` |
 | `enablePullRequestAutoMerge` / merge method not allowed | Repo may require squash merge only. Use `gh pr merge --squash` |
-| `Your branch and 'origin/main' have diverged` after PR squash-merged | After squash merge, local commits orphaned. Reset: `git fetch origin && git reset --hard origin/main`, then `git branch -D <feature-branch>` |
+| `Your branch and 'origin/main' have diverged` after PR squash-merged | After squash merge, local commits orphaned. Before a reset, check that the working tree is clean and each local commit is in the merged PR (local HEAD equals the PR `headRefOid`, or is an ancestor of it); else ask the user. Reset: `git fetch origin && git reset --hard origin/main`. To delete the feature branch, see the `-D` exception in `rules/git.md` "Worktree cleanup" |
 | `gh api ... 2>&1 \| python3 -c "json.load(sys.stdin)"` → `JSONDecodeError` | `2>&1` merges stderr into stdin, breaking JSON parse. Drop `2>&1` when piping to JSON parser, or use `gh api --jq '.field'` |
 | Grep/Glob fails: `ENOENT: posix_spawn 'rg'` | `rg` (ripgrep) not on PATH. Fall back to `Bash` with `grep -r` or `find` |
 | `'utf-8' codec can't decode byte 0xXX` | Subprocess captured with `text=True` (system locale) instead of `encoding="utf-8", errors="replace"`. Fix: `subprocess.run(..., capture_output=True, encoding="utf-8", errors="replace")` |

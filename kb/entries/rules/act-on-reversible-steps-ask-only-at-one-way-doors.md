@@ -26,7 +26,7 @@ A reversible, in-scope step: do it and report it in one line. A one-way door: as
   - Merge, and opening a PR.
   - PR text and comments, and any other external write.
   - Anything on main or a shared branch of a project repo.
-  - Cloud applies, data deletion, `git branch -D`, `--force`.
+  - Cloud applies, data deletion, `git branch -D` (exception: the branch tip equals the head of a merged PR, see `rules/git.md`), `--force`.
   - Billed runs and new spending limits.
   - Network writes.
   - Design decisions and scope changes.
