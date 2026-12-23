@@ -72,7 +72,7 @@ runCatching {
 
 ### ⚠️ When NOT to Use runCatching
 
-**CRITICAL:** `runCatching` catches **EVERYTHING** including:
+`runCatching` catches **EVERYTHING** including:
 - Programming errors (NullPointerException, IllegalStateException)
 - Coroutine cancellation (CancellationException)
 - JVM errors (OutOfMemoryError, StackOverflowError)

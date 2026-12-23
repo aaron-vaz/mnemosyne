@@ -102,15 +102,13 @@ fun TestScenario.loadInputs(): List<T> = inputFile.loadListOf()
 ```
 
 ### Singleton Instances
-Use companion objects for default/singleton instances:
+Use top-level `val`s for default/singleton instances, not a `companion object`:
 
 ```kotlin
-class DataLoaderRegistry(objectMapper: ObjectMapper) {
-    companion object {
-        val defaultObjectMapper: ObjectMapper by lazy { ... }
-        val default: DataLoaderRegistry by lazy { DataLoaderRegistry(defaultObjectMapper) }
-    }
-}
+val defaultObjectMapper: ObjectMapper by lazy { ... }
+val defaultDataLoaderRegistry: DataLoaderRegistry by lazy { DataLoaderRegistry(defaultObjectMapper) }
+
+class DataLoaderRegistry(objectMapper: ObjectMapper)
 ```
 
 ### @PublishedApi internal
