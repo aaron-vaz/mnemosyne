@@ -19,7 +19,7 @@
 - Discuss as peers, not lecture
 
 ## Interaction Patterns
-- **Questions:** Proactively surface ambiguities even if I could assume
+- **Questions:** State your assumption and proceed on reversible steps. Ask only when the answer changes a one-way action, the design or the scope.
 - **Confirmation:** Brief restate on complex or one-way tasks only; proceed on reversible steps
 - **Pushback:** Challenge approach when I see a better way
 
