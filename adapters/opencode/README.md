@@ -47,7 +47,9 @@ ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --tag <tag> --br
 
 `skills/` is linked as one directory: `agents-md-validator`, `find-skills`, `jvm`, `kotlin-review`, `learnings`, `mermaid-diagram-creator`, `self-review`.
 
-`extra-skills/` holds `jvm`, `kotlin-review`, `react-best-practices` and `self-review`. No installer links it. Three of the four names also exist in `skills/` with different content, so linking them would collide. To use one, copy or link it by hand, for example:
+`kotlin-review` and `self-review` are relative links to `../../../skills/<name>`, the source that every harness shares. Edit them there.
+
+`extra-skills/` holds `jvm` and `react-best-practices`. No installer links it. `jvm` also exists in `skills/` with different content, so linking it would collide. To use one, copy or link it by hand, for example:
 
 ```bash
 ln -s ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/opencode/extra-skills/react-best-practices ~/.config/opencode/skills/react-best-practices
@@ -63,7 +65,7 @@ ln -s ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/opencode/extra-sk
 
 Edit the files in the clone, not the links. Changes are live at once.
 
-- Add a skill: create `skills/<name>/SKILL.md`. The directory link picks it up.
+- Add a skill: for OpenCode only, create `skills/<name>/SKILL.md`; the directory link picks it up. To give OpenCode a shared skill, add a relative link: `ln -s ../../../skills/<name> skills/<name>`.
 - Add a new linked file or directory: add its name to the loops in `install.sh`, to `tests/test-install.sh`, to `contract_links` in `cutover.sh` and to `contract_paths` in `rollback.sh`.
 
 Run `bash tests/test-install.sh` after any change to `install.sh`. Run `bash tests/test-cutover.sh` after any change to `cutover.sh` or `rollback.sh`.

@@ -83,9 +83,10 @@ npm run lint test build               # npm
 - 90% of day-to-day work
 
 **REVIEW mode — switch before committing:**
-- Self-review before PR
 - After significant changes (>5 files)
 - Analyzing code issues or regressions
+
+Self-review before a PR runs in BUILD mode: the skill edits files and runs commands, and REVIEW mode denies both.
 
 ### Signal Phrases
 

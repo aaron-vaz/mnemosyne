@@ -38,9 +38,10 @@ OpenCode requires **manual mode switching** (unlike Claude Code). Use these guid
 
 **Switch to review mode (`/mode review`) when:**
 - Before committing significant changes
-- Self-review before creating a PR
 - Analyzing existing code for issues
 - Want read-only code analysis
+
+Self-review before creating a PR runs in BUILD mode: the skill edits files and runs commands, and REVIEW mode denies both.
 
 **Review mode features:**
 - Model: `opencode-go/kimi-k2.5`
@@ -63,10 +64,10 @@ Skills automatically load their preferred models:
 
 | Skill | Model | Override |
 |-------|-------|----------|
-| self-review | opencode-go/glm-5.1 | Yes |
-| kotlin-review | opencode-go/kimi-k2.5 | Yes |
 | jvm | opencode-go/kimi-k2.5 | Yes |
 | learnings | opencode-go/kimi-k2.5 | Yes |
+
+`self-review` and `kotlin-review` are the shared skills and set no model. For `self-review`, pick the strongest model (`opencode-go/glm-5.1`) by hand.
 
 ## TYPICAL WORKFLOW
 
@@ -88,7 +89,7 @@ Skills automatically load their preferred models:
 
 4. Self-review (optional)
    └─→ Load skill: skill(name="self-review")
-   └─→ Skill loads glm-5.1 automatically
+   └─→ Pick glm-5.1 by hand, in BUILD mode (the skill applies fixes)
 ```
 
 ## SWITCHING MODES

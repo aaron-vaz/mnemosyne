@@ -41,7 +41,7 @@ assertNotNull(stats.calculators)
 
 ## Assertions
 
-- **Check the repo's existing test files first** — the Testing section of `~/.claude/rules/kotlin.md`
+- **Check the repo's existing test files first** — the Testing section of `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/claude/rules/kotlin.md` (Claude Code also has it at `~/.claude/rules/kotlin.md`)
   is the authority on which assertion library a given project uses (some are on `kotlin.test`, some on
   JUnit 5 directly). The rules below are the default when the repo has no established convention.
 - Use JUnit 5 `org.junit.jupiter.api.Assertions.*`

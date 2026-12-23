@@ -70,10 +70,18 @@ def main():
     markers = {}
     legacy_sections = 0
     throwaway = 0
+    root = os.path.realpath(".")
     for path in paths:
         if path.startswith(SKIP_PREFIXES) or path in SKIP_FILES:
             continue
         if not os.path.lexists(path):
+            continue
+        # a symlink: scan the link text only; files inside the repo are tracked, and scanned, at the target
+        if os.path.islink(path):
+            link = os.readlink(path)
+            target = os.path.realpath(path)
+            if BAD.search(link) or not (target == root or target.startswith(root + os.sep)):
+                print("HIT %s:1: %s" % (path, link[:120]))
             continue
         try:
             with open(path, encoding="utf-8") as handle:

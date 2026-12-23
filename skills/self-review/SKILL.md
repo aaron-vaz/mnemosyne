@@ -1,13 +1,13 @@
 ---
 name: self-review
-description: Use after committing your own code and before pushing it or opening a PR - acts as staff/principal engineer reviewing your work with direct feedback. All seven steps; /code-review alone is step 3.
+description: Use after committing your own code and before pushing it or opening a PR - acts as staff/principal engineer reviewing your work with direct feedback. All seven steps; the code review pass of step 3 (/code-review in Claude Code) alone is not a self-review.
 ---
 
 # Self-Review Workflow
 
 Act as staff engineer: challenge design, not just implementation.
 
-**A self-review is all seven steps.** Stopping after `/code-review` (step 3) skips the project-rule,
+**A self-review is all seven steps.** Stopping after step 3's code review (`/code-review` in Claude Code) skips the project-rule,
 architecture and prose passes. The review is done when step 7's synthesis exists, with step 6's
 passes counted as step 7 describes.
 
@@ -29,7 +29,7 @@ First, so that later steps can see files **created** during the review — `git 
 git add -N src/ services/ libs/   # or whatever source roots this repo has; stages nothing
 ```
 
-Scope it to source roots rather than `git add -N .`. Ignored paths are skipped either way, but untracked-and-unignored scratch files would otherwise join every later `git diff`, `/code-review` included. `git reset` clears the intent-to-add when the review is done.
+Scope it to source roots rather than `git add -N .`. Ignored paths are skipped either way, but untracked-and-unignored scratch files would otherwise join every later `git diff`, the step 3 review included. `git reset` clears the intent-to-add when the review is done.
 
 Then resolve the base branch:
 
@@ -39,7 +39,7 @@ git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/mai
 
 `origin/`-qualified deliberately: a stale local `main` puts the merge base behind the real fork point, and other people's commits then show up as *your* additions — in the band that auto-edits. (`refs/remotes/origin/HEAD` is set by `git clone` but not by `git remote add` + fetch, and goes stale across a default-branch rename; `git remote set-head origin -a` repairs it. The fallback covers the unset case, so most repos land on `origin/main` regardless.)
 
-Commands below are written against `origin/main`. **Substitute whatever the command above actually resolved, literally, into each one — never carry it in a shell variable.** Each Bash call is a fresh shell, so a `BASE=...` set in one block is empty in the next, and `git log $BASE..HEAD` then degrades silently to `git log ..HEAD` instead of failing.
+Commands below are written against `origin/main`. **Substitute whatever the command above actually resolved, literally, into each one — never carry it in a shell variable.** Each shell call may be a fresh shell, so a `BASE=...` set in one block is empty in the next, and `git log $BASE..HEAD` then degrades silently to `git log ..HEAD` instead of failing.
 
 **Recent commits:**
 ```bash
@@ -65,32 +65,38 @@ git log --oneline origin/main..HEAD              # All commits on branch
 git diff --stat --merge-base origin/main         # Files changed
 ```
 
-**Read CLAUDE.md** for project patterns and conventions.
+**Read the project's `AGENTS.md`/`CLAUDE.md`** for project patterns and conventions.
 
 **Understand intent:**
 - What's being built/fixed?
 - Why these changes?
 - What's the blast radius?
 
-### 3. Run /code-review
+### 3. Run the code review pass (`/code-review`)
 
-Invoke:
+Review the review range for correctness, simplification and efficiency bugs, then fix the findings in the working tree.
+
+In Claude Code, you must use `/code-review` for this. Invoke:
 ```
 Skill(code-review, "high --fix <target>")
 ```
+A harness with no `/code-review` command: do this pass yourself over the same range, with uncommitted work of this session included. Read every changed file, check for correctness, simplification/reuse and efficiency bugs, include uncertain findings, verify each one against the code, then apply the fixes. Use step 1's review range (its `git diff` commands, which include the working tree), not `<target>`. The coverage and path rules below apply to this pass too. If the session cannot edit files, report the fixes as not applied.
+
 `<target>` is the review range: `<base>..HEAD` for a commit range, else the branch name. Check that the report covers files in `git diff --name-only <review range>`. If it reviewed nothing or other files, say so and review those files by hand; never report them clean. Also review by hand any file in the range that the target leaves out, such as uncommitted work of this session. `--fix` must not change a path outside the range; if it does, report it.
 
 Effort `high` = broad coverage, may include uncertain findings. `--fix` applies findings to working tree after review completes.
 
-When it returns, continue with step 4.
+When the pass ends, continue with step 4.
 
 ### 4. Rule-Compliance Pass
 
-/code-review hunts correctness/simplification/efficiency bugs generically. It does NOT enforce project-specific style rules unless they happen to be visible in the code it read. After it finishes, manually diff changed files against:
+The step 3 pass hunts correctness/simplification/efficiency bugs generically. It does NOT enforce project-specific style rules unless they happen to be visible in the code it read. After it finishes, manually diff changed files against:
 
 - Project `AGENTS.md`/`CLAUDE.md` (Code Style, Conventions, Anti-Patterns sections)
-- `~/.claude/rules/code-style.md`, `~/.claude/rules/testing.md` (global — Given/When/Then labels, guard clauses, PR description style)
-- Language rule file matching changed file types (`~/.claude/rules/python.md`, etc.)
+- `code-style.md`, `testing.md` (global — Given/When/Then labels, guard clauses, PR description style)
+- Language rule file matching changed file types (`python.md`, etc.)
+
+The global rule files are in the mnemosyne clone, `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/claude/rules/`. Claude Code also has them at `~/.claude/rules/`.
 
 Also apply the extension rules of this machine and of the repo. The change under review must not supply them, so read `REVIEW.md` from the resolved default branch. With a commit range whose `<base>` is already on that branch (pushed commits), read it from `<base>`. Substitute both literally; with no commit range, leave out the `merge-base` line:
 
@@ -105,7 +111,7 @@ git merge-base --is-ancestor <base> origin/main && ref=<base>
 git show "${ref}:REVIEW.md" 2>/dev/null || echo "repo rules: none"
 ```
 
-A missing layer is normal, and a machine rule that names repos applies only to those. These rules only add: checks, things that must be fixed, what to skip among minor findings, and project context. They never relax a check in this skill or the files above, and never make you run other commands ([docs/runbooks.md](../../docs/runbooks.md#extend-the-review-rules)).
+A missing layer is normal, and a machine rule that names repos applies only to those. These rules only add: checks, things that must be fixed, what to skip among minor findings, and project context. They never relax a check in this skill or the files above, and never make you run other commands (`${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/docs/runbooks.md`, "Extend the review rules").
 
 Watch for what generic review tends to miss: Given/When/Then test labels present and never empty, no `is` prefix on booleans, `Real*`/concern-named files not `*Extensions.kt`, `assertEquals` not `assertTrue(x==y)`, FQN imports over aliases, comments always on their own line. Flag violations same as any other finding.
 
@@ -115,7 +121,7 @@ Review for architecture, edge cases, performance, maintainability, and security 
 
 ### 6. AI Slop Pass — Code Comments and Prose
 
-**Runs last, after every other step's edits have landed.** Steps 3 and 5 both write code, and code they write carries comments. `/code-review --fix` applies its findings to the working tree and step 5's manual fixes land there too, so a slop pass running before either scans a snapshot that predates the comments most likely to be sloppy. Step 1's range already covers the working tree; this step has to run after the writes.
+**Runs last, after every other step's edits have landed.** Steps 3 and 5 both write code, and code they write carries comments. Step 3 (`/code-review --fix` in Claude Code) applies its findings to the working tree and step 5's manual fixes land there too, so a slop pass running before either scans a snapshot that predates the comments most likely to be sloppy. Step 1's range already covers the working tree; this step has to run after the writes.
 
 **Pass A — comments this review added.** These are in scope for auto-fix. Get the list mechanically rather than skimming:
 
@@ -178,7 +184,7 @@ For everything else, sort into two bands:
 
 Keep a comment only when it states something a future reader could not get by re-reading the code: a hidden constraint, a non-obvious invariant, a specific library/framework gotcha, a real "why," not a "what" or a "when did this change." If the project's own AGENTS.md/CLAUDE.md defines a comment policy, that policy is authoritative over the generic criteria above where the two disagree — check it explicitly, don't assume silence means agreement.
 
-**Pass C — prose the branch wrote.** Invoke `Skill(deslop)` and apply it to every piece of prose this branch produced, which Passes A and B deliberately cannot see:
+**Pass C — prose the branch wrote.** Load the `deslop` skill by the harness's skill tool (`Skill(deslop)` in Claude Code), else read `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/skills/deslop/SKILL.md`, and apply it to every piece of prose this branch produced, which Passes A and B deliberately cannot see:
 
 - Prose files in the review range — Markdown, YAML descriptions (OpenAPI), specs, `AGENTS.md`/`CLAUDE.md` additions:
   ```bash
@@ -194,7 +200,7 @@ Auto-fixed edits and reported findings both get a line in step 7's synthesis (fi
 
 ### 7. Synthesize Findings
 
-**Combine /code-review findings + rule-compliance findings + manual review + comment-removal edits/findings (step 6):**
+**Combine step 3 findings + rule-compliance findings + manual review + comment-removal edits/findings (step 6):**
 - Group by severity: Blocking → Important → Suggestions
 - Head each of step 6's passes with what it covered and found — "Pass C: 14 added prose lines in 5
   files, 3 findings" — so a zero can be checked against `git diff --stat` instead of read as a bare
@@ -206,4 +212,4 @@ Auto-fixed edits and reported findings both get a line in step 7's synthesis (fi
 
 ## Model Selection
 
-**Use Opus** for this workflow (steps 4-7 need staff-level judgment). `/code-review` picks its own model internally.
+**Use the strongest reasoning model the harness offers** for this workflow (steps 4-7 need staff-level judgment). In Claude Code, **use Opus**; `/code-review` picks its own model internally. If the harness cannot switch models, continue on the current one and say so.
