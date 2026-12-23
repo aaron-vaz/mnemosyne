@@ -29,7 +29,7 @@ other_root_note () { if [[ -n "${MNEMOSYNE_OWNER_ROOT+set}" ]]; then info "$1"; 
 # True when $1 is another mnemosyne clone's link for the item $2 is (same path below the root).
 other_root_link () {
   local current="$1" src="$2" rel="${2#"$ROOT"/}"
-  [[ "$current" != "$src" && "$current" == */"$rel" && -f "${current%/"$rel"}/kb/search-kb.sh" ]]
+  [[ "$current" != "$src" && "$current" == */"$rel" ]] && is_mnemosyne_root "${current%/"$rel"}"
 }
 
 # True when $1, the text of a dangling link, names a clone that is gone: the old default dir, or this item's path below some root.
@@ -85,6 +85,88 @@ link_one () {
   success "$dst -> $src linked"
 }
 
+# shellcheck source=/dev/null
+source "$ROOT/kb/clone.sh"
+# shellcheck source=/dev/null
+source "$CLAUDE_SRC/overlay-lib.sh"
+OWNS=1
+[[ -z "$OWNER_ROOT" || "$OWNER_ROOT" == "$ROOT" ]] || OWNS=0
+
+link_items () { # kind
+  if [[ "$DRY_RUN" == 1 ]]; then
+    "$CLAUDE_SRC/link-items.sh" "$1" --dry-run
+  else
+    "$CLAUDE_SRC/link-items.sh" "$1"
+  fi
+}
+
+# True when ~/.claude/$1 takes one link per item: an overlay adds to it, or it is already a real directory of our links.
+per_item () {
+  local dir="$CLAUDE_HOME/$1" src="$CLAUDE_SRC/$1" link current
+  [[ "$OWNS" == 1 ]] || return 1
+  ! has_overlay || return 0
+  [[ -d "$dir" && ! -L "$dir" ]] || return 1
+  [[ ! -f "$CONFIG_DIR/state/per-item/$1" ]] || return 0
+  for link in "$dir"/*; do
+    [[ -L "$link" ]] || continue
+    current=$(readlink "$link")
+    [[ "$current" == "$src/$(basename "$link")" ]] && return 0
+    overlay_link "$current" "$1" "$(basename "$link")" && return 0
+    other_root_link "$current" "$src/$(basename "$link")" && return 0
+  done
+  return 1
+}
+
+# A config the overlays add to is generated; with no overlay file and no earlier output it stays a link.
+config_file () { # name in adapters/claude, destination, state name
+  local src="$CLAUDE_SRC/$1" dst="$2" state="$CONFIG_DIR/state/$3" overlay args=()
+  if [[ "$OWNS" == 1 ]]; then
+    while IFS= read -r overlay; do
+      [[ ! -f "$overlay/adapters/claude/$1" ]] || args+=("$overlay/adapters/claude/$1")
+    done < <(overlay_list)
+  fi
+  if [[ "$OWNS" == 1 && ( ${#args[@]} -gt 0 || -f "$state" ) ]]; then
+    local flags=()
+    [[ "$DRY_RUN" != 1 ]] || flags=(--dry-run)
+    ! ours_link "$dst" "$src" || flags+=(--ours)
+    if python3 -I -B "$CLAUDE_SRC/gen-config.py" --base "$src" --dest "$dst" --state "$state" \
+      ${flags[@]+"${flags[@]}"} ${args[@]+"${args[@]}"}; then
+      # With no overlay file and nothing left to restore, fall through to the plain link.
+      [[ ! -e "$dst" && ! -L "$dst" && ${#args[@]} -eq 0 ]] || return 0
+    else
+      warn "$dst was not generated"
+      # A missing config would lose the base deny list; an existing file keeps what it has.
+      [[ ! -e "$dst" || -L "$dst" ]] || return 0
+    fi
+  fi
+  link_one "$src" "$dst"
+}
+
+# True when $1 is a link that link_one would keep or replace for source $2.
+ours_link () {
+  local current
+  [[ -L "$1" ]] || return 1
+  current=$(readlink "$1")
+  [[ "$current" == "$2" ]] || other_root_link "$current" "$2" || { [[ ! -e "$1" ]] && stale_clone_link "$current" "$2"; }
+}
+
+warn_unknown_excludes () {
+  local entry kind name base
+  while IFS= read -r entry; do
+    [[ "$entry" != plugins ]] || continue
+    kind="${entry%%/*}"
+    name="${entry#*/}"
+    case "$kind" in
+      skills) base="$ROOT/skills" ;;
+      agents|rules|references|scripts|workflows) base="$CLAUDE_SRC/$kind" ;;
+      *) base="" ;;
+    esac
+    if [[ -z "$base" || "$entry" != */* || -z "$name" || "$name" == */* || ! -e "$base/$name" ]]; then
+      warn "unknown exclude entry: $entry"
+    fi
+  done < <(exclude_entries)
+}
+
 echo ''
 if [[ ! -d "$CLAUDE_HOME" ]]; then
   info 'no ~/.claude, Claude Code not set up'
@@ -92,34 +174,37 @@ if [[ ! -d "$CLAUDE_HOME" ]]; then
 fi
 info 'setting up Claude Code config directory'
 
+[[ "$OWNS" == 0 ]] || overlays_available || exit 3
+
 if [[ -e "$CLAUDE_HOME/AGENTS.md" || -L "$CLAUDE_HOME/AGENTS.md" ]]; then
   warn "$CLAUDE_HOME/AGENTS.md exists: it makes the global instructions load twice (CLAUDE.md already imports them); not removed"
 fi
 
 link_one "$CLAUDE_SRC/CLAUDE.md" "$CLAUDE_HOME/CLAUDE.md"
 link_one "$ROOT/global/persona.md" "$CLAUDE_HOME/persona.md"
-for f in settings.json mcp.json README.md; do
-  if [[ -f "$CLAUDE_SRC/$f" ]]; then
-    link_one "$CLAUDE_SRC/$f" "$CLAUDE_HOME/$f"
-  fi
-done
+[[ "$OWNS" == 0 ]] || warn_unknown_excludes
 
+[[ ! -f "$CLAUDE_SRC/settings.json" ]] || config_file settings.json "$CLAUDE_HOME/settings.json" claude-settings.json
+[[ ! -f "$CLAUDE_SRC/mcp.json" ]] || config_file mcp.json "$CLAUDE_HOME/mcp.json" claude-mcp.json
+[[ ! -f "$CLAUDE_SRC/README.md" ]] || link_one "$CLAUDE_SRC/README.md" "$CLAUDE_HOME/README.md"
+
+# hooks, startup and tests stay directory links: overlay scripts run from their own paths.
 for d in agents hooks rules references scripts startup tests workflows; do
-  if [[ -d "$CLAUDE_SRC/$d" ]]; then
-    link_one "$CLAUDE_SRC/$d" "$CLAUDE_HOME/$d"
-  fi
+  [[ -d "$CLAUDE_SRC/$d" ]] || continue
+  case "$d" in
+    agents|rules|references|scripts|workflows)
+      if per_item "$d"; then link_items "$d"; continue; fi ;;
+  esac
+  link_one "$CLAUDE_SRC/$d" "$CLAUDE_HOME/$d"
 done
 
 if [[ -d "$ROOT/skills" ]]; then
-  if [[ "$(uname -s)" == Darwin ]]; then
-    link_one "$ROOT/skills" "$CLAUDE_HOME/skills"
+  # off macOS, or once the directory is real, one link per skill so that others can share it
+  if [[ "$(uname -s)" != Darwin || ( -d "$CLAUDE_HOME/skills" && ! -L "$CLAUDE_HOME/skills" ) ]] \
+    || { [[ "$OWNS" == 1 ]] && has_overlay; }; then
+    link_items skills
   else
-    # one link per skill, so that others can share the directory
-    if [[ "$DRY_RUN" == 1 ]]; then
-      "$CLAUDE_SRC/link-skills.sh" --dry-run
-    else
-      "$CLAUDE_SRC/link-skills.sh"
-    fi
+    link_one "$ROOT/skills" "$CLAUDE_HOME/skills"
   fi
 fi
 
@@ -136,9 +221,7 @@ for d in sessions learnings logs ideas costs; do
   fi
 done
 
-if [[ -f "$CLAUDE_SRC/mcp.json" ]]; then
-  link_one "$CLAUDE_SRC/mcp.json" "$HOME/.mcp.json"
-fi
+[[ ! -f "$CLAUDE_SRC/mcp.json" ]] || config_file mcp.json "$HOME/.mcp.json" home-mcp.json
 
 # The hooks ship as a plugin (plugin/), served by the marketplace at the repo
 # root. A local-directory plugin loads in place, so a pull reaches the next session.
@@ -158,6 +241,10 @@ registered_marketplaces () {
 
 if [[ -n "$OWNER_ROOT" && "$OWNER_ROOT" != "$ROOT" ]]; then
   other_root_note "hooks and mod plugins left as registered from $OWNER_ROOT (the mnemosyne root in use, not $ROOT; install.sh --adopt moves it)"
+elif is_excluded plugins; then
+  info "plugins excluded by an overlay: no marketplace or plugin install. Load them with CLAUDE_CODE_PLUGIN_DIRS, and uninstall any mnemosyne plugin installed earlier, or its hooks run twice"
+elif [[ -L "$CLAUDE_HOME/settings.json" ]] && ! ours_link "$CLAUDE_HOME/settings.json" "$CLAUDE_SRC/settings.json"; then
+  warn "$CLAUDE_HOME/settings.json is a symlink to $(readlink "$CLAUDE_HOME/settings.json"), not ours: plugin step skipped, since claude would write into that file. Remove the link and rerun"
 elif ! command -v "$claude_bin" >/dev/null 2>&1; then
   warn "no claude on PATH: hooks plugin not installed; rerun this installer once Claude Code is installed"
 elif [[ "$DRY_RUN" == 1 ]]; then
@@ -167,10 +254,17 @@ else
   # marketplace add writes this machine's absolute path into user settings. When
   # those are this repo's settings.json, put its bytes back: the plugin still
   # loads from ~/.claude/plugins/known_marketplaces.json.
+  # A generated settings.json gets the same treatment, or the write reads as a user edit on the next run.
   settings_backup=""
+  settings_restore=""
   if [[ "$CLAUDE_HOME/settings.json" -ef "$CLAUDE_SRC/settings.json" ]]; then
+    settings_restore="$CLAUDE_SRC/settings.json"
+  elif [[ -f "$CLAUDE_HOME/settings.json" && ! -L "$CLAUDE_HOME/settings.json" && -f "$CONFIG_DIR/state/claude-settings.json" ]]; then
+    settings_restore="$CLAUDE_HOME/settings.json"
+  fi
+  if [[ -n "$settings_restore" ]]; then
     settings_backup=$(mktemp)
-    cp "$CLAUDE_SRC/settings.json" "$settings_backup"
+    cp -p "$settings_restore" "$settings_backup"
   fi
   registered=$(registered_marketplaces)
   if [[ "${MNEMOSYNE_ADOPT:-0}" == 1 ]] && printf '%s\n' "$registered" | grep -qx 'mnemosyne'; then
@@ -191,7 +285,10 @@ else
     fi
   done
   if [[ -n "$settings_backup" ]]; then
-    cmp -s "$settings_backup" "$CLAUDE_SRC/settings.json" || cat "$settings_backup" > "$CLAUDE_SRC/settings.json"
+    if ! cmp -s "$settings_backup" "$settings_restore"; then
+      cat "$settings_backup" > "$settings_restore"
+      touch -r "$settings_backup" "$settings_restore"
+    fi
     rm -f "$settings_backup"
   fi
 fi

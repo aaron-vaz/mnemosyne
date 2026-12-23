@@ -10,7 +10,7 @@ Claude Code config: `settings.json`, `CLAUDE.md`, hooks, agent definitions, rule
 - `hooks/`: scripts that read the tool payload as JSON on stdin ([`references/hooks.md`](references/hooks.md), "Hook Input Contract").
 - `agents/`, `rules/`, `references/`, `startup/`, `scripts/`, `workflows/`.
 - `CLAUDE.md`: Claude-only text. It imports `global/` with relative paths.
-- `install.sh` links an explicit list of files and directories, not a glob. `link-skills.sh` (Linux) links every skill in `skills/`.
+- `install.sh` links an explicit list of files and directories, not a glob. `link-items.sh` links every item of one kind (skills off macOS; agents, rules, references, scripts, workflows and skills with an overlay, see `docs/runbooks.md`).
 - Steps for a hook: [runbook](../../docs/runbooks.md#add-or-change-a-claude-code-hook).
 
 ## Test

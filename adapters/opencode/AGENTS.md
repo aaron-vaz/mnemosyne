@@ -1,6 +1,6 @@
 # OpenCode Global Instructions
 
-Read `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/global/AGENTS.md` and `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/global/persona.md` first. They are the source of truth for every agent. This file adds only what is specific to OpenCode. If the two disagree, the global files win.
+Read `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/global/AGENTS.md` and `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/global/persona.md` first. They are the source of truth for every agent. This file adds only what is specific to OpenCode. If the two disagree, the global files win. Then read each `~/.config/mnemosyne/overlays/*/global/AGENTS.md` that exists: it only adds to them.
 
 ## QUICK START
 

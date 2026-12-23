@@ -274,8 +274,26 @@ def _check_eligible(git, repo):
     return None
 
 
-def _install_relevant(paths_changed):
+# Linked one by one once an overlay exists, so a new one needs the installer.
+_OVERLAY_LINKED = ("skills/", "adapters/claude/agents/", "adapters/claude/rules/", "adapters/claude/references/",
+                   "adapters/claude/scripts/", "adapters/claude/workflows/")
+
+
+def _has_overlay(environ):
+    env = _env(environ)
+    overlays = os.path.join(env.get("HOME") or os.path.expanduser("~"), ".config", "mnemosyne", "overlays")
+    try:
+        names = os.listdir(overlays)
+    except OSError:
+        return False
+    return any(not name.startswith(".") and os.path.isdir(os.path.join(overlays, name)) for name in names)
+
+
+def _install_relevant(paths_changed, environ=None):
+    overlay = _has_overlay(environ)
     for path in paths_changed:
+        if overlay and (path.startswith(_OVERLAY_LINKED) or path == "adapters/claude/mcp.json"):
+            return True
         if path in _INSTALL_FILES or path.startswith("adapters/claude/mods/"):
             return True
         if path.startswith("adapters/") and path.endswith("/install.sh"):
@@ -594,7 +612,7 @@ def _fast_forward(run, git, private, rec, behind):
         return False
     rec["pulled"] = behind
     run.changed = True
-    if not private and _install_relevant(incoming):
+    if not private and _install_relevant(incoming, run.environ):
         run.install_needed = True
         _write_marker(run)
     return True

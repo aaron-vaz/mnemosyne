@@ -25,7 +25,8 @@ check () { # description, command...
 
 if command -v shellcheck >/dev/null 2>&1; then
   check 'shellcheck' shellcheck "$ROOT/install.sh" "$ROOT/adapters/claude/install.sh" \
-    "$ROOT/adapters/claude/link-skills.sh" "$ROOT/adapters/opencode/install.sh" "$ROOT/kb/install.sh" \
+    "$ROOT/adapters/claude/link-skills.sh" \
+    "$ROOT/adapters/claude/link-items.sh" "$ROOT/adapters/claude/overlay-lib.sh" "$ROOT/kb/clone.sh" "$ROOT/adapters/opencode/install.sh" "$ROOT/kb/install.sh" \
     "$ROOT/kb/leakcheck/leakcheck-install"
 else
   echo '  shellcheck not installed, skipped'
@@ -295,6 +296,11 @@ check 'a foreign job file is warned about' grep -q 'not managed by mnemosyne' "$
 
 # Fake homes for the install runs below.
 absent () { [[ ! -e "$1" && ! -L "$1" ]]; }
+fake_clone () { # dir: the files that mark a mnemosyne clone, for a root that only needs to be recognised
+  mkdir -p "$1/kb" "$1/adapters/claude" "$1/.claude-plugin"
+  touch "$1/kb/search-kb.sh" "$1/adapters/claude/install.sh"
+  echo '{"name": "mnemosyne"}' > "$1/.claude-plugin/marketplace.json"
+}
 run_install () { # home, output file, install.sh args...
   local home="$1" out="$2"; shift 2
   HOME="$home" "$home/Code/shell/mnemosyne/install.sh" "$@" > "$out" 2>&1 || fail "install.sh failed in $home"
@@ -354,7 +360,7 @@ HX="$TMP/cacheother"
 new_home "$HX"
 OTHER3="$TMP/other-clone3"
 mkdir -p "$OTHER3/kb" "$HX/.config/mnemosyne" "$HX/.claude/state/subagents"
-touch "$OTHER3/kb/search-kb.sh"
+fake_clone "$OTHER3"
 echo "$OTHER3" > "$HX/.config/mnemosyne/root"
 : > "$FAKE_CLAUDE_LOG"
 run_install "$HX" "$TMP/cacheother.out"
@@ -445,7 +451,7 @@ HO="$TMP/dangle-other"
 new_home "$HO"
 OTHER2="$TMP/other-clone2"
 mkdir -p "$OTHER2/kb" "$HO/.config/mnemosyne"
-touch "$OTHER2/kb/search-kb.sh"
+fake_clone "$OTHER2"
 echo "$OTHER2" > "$HO/.config/mnemosyne/root"
 ln -s /gone/old-clone/adapters/claude/CLAUDE.md "$HO/.claude/CLAUDE.md"
 ln -s /gone/old-clone/old "$HO/.claude/old-thing"
@@ -565,7 +571,7 @@ HL="$TMP/livealias"
 new_home "$HL"
 LIVE="$TMP/live-other-clone"
 mkdir -p "$LIVE/kb" "$HL/.config/mnemosyne"
-touch "$LIVE/kb/search-kb.sh"
+fake_clone "$LIVE"
 echo "$LIVE" > "$HL/.config/mnemosyne/root"
 run_install "$HL" "$TMP/livealias.out"
 check 'live alias: still warns' grep -qF "already installed from $LIVE" "$TMP/livealias.out"
@@ -596,6 +602,314 @@ new_home "$HN"
 env -u XDG_STATE_HOME HOME="$HN" "$HN/Code/shell/mnemosyne/install.sh" > "$TMP/nosyncmarker.out" 2>&1 || fail 'install.sh failed without a sync marker'
 # Then
 check 'no sync marker: no health snapshot is written' test ! -e "$HN/.local/state/mnemosyne/monitor/health.json"
+
+# Overlays: ~/.config/mnemosyne/overlays/<name> mirrors this repo's layout and only adds to it.
+make_overlay () { # home, name: an overlay repo outside the clone, linked into overlays/
+  local src="$1/overlay-src/$2"
+  mkdir -p "$1/.config/mnemosyne/overlays" "$src/global" "$src/skills/$2-skill" "$src/adapters/claude/agents" \
+    "$src/adapters/claude/rules" "$src/adapters/claude/references" "$src/adapters/claude/scripts" \
+    "$src/adapters/claude/workflows" "$src/adapters/claude/hooks"
+  echo "# $2 instructions" > "$src/global/AGENTS.md"
+  echo "# $2 skill" > "$src/skills/$2-skill/SKILL.md"
+  local kind
+  for kind in agents rules references; do echo "$2" > "$src/adapters/claude/$kind/$2-$kind.md"; done
+  echo "$2" > "$src/adapters/claude/scripts/$2.sh"
+  echo "$2" > "$src/adapters/claude/workflows/$2.js"
+  ln -s "$src" "$1/.config/mnemosyne/overlays/$2"
+}
+real_dir () { [[ -d "$1" && ! -L "$1" ]]; }
+same_file () { cmp -s "$1" "$2"; }
+BASE_SKILL=$(basename "$(dirname "$(git -C "$ROOT" ls-files 'skills/*/SKILL.md' | head -n 1)")")
+BASE_AGENT=implementer.md
+
+echo '== overlays: none means today'
+HZ="$TMP/nooverlay"
+new_home "$HZ"
+mkdir -p "$HZ/.config/mnemosyne/overlays"
+run_install "$HZ" "$TMP/nooverlay.out"
+CZ=$(cd "$HZ/Code/shell/mnemosyne" && pwd -P)
+for d in agents rules references scripts workflows hooks; do expect_link "$HZ/.claude/$d" "$CZ/adapters/claude/$d"; done
+expect_link "$HZ/.claude/settings.json" "$CZ/adapters/claude/settings.json"
+expect_link "$HZ/.claude/mcp.json" "$CZ/adapters/claude/mcp.json"
+expect_link "$HZ/.mcp.json" "$CZ/adapters/claude/mcp.json"
+check 'no overlay: no generator state' absent "$HZ/.config/mnemosyne/state"
+
+echo '== overlays: links and generated config'
+HV="$TMP/overlay"
+new_home "$HV"
+run_install "$HV" "$TMP/overlay0.out"
+CV=$(cd "$HV/Code/shell/mnemosyne" && pwd -P)
+CVA="$CV/adapters/claude"
+make_overlay "$HV" extra
+make_overlay "$HV" zeta
+OV="$HV/.config/mnemosyne/overlays"
+EX="$HV/overlay-src/extra"
+mkdir -p "$EX/skills/$BASE_SKILL"
+echo 'clash' > "$EX/skills/$BASE_SKILL/SKILL.md"
+echo 'clash' > "$EX/adapters/claude/agents/$BASE_AGENT"
+echo 'first' > "$EX/adapters/claude/rules/shared.md"
+echo 'second' > "$HV/overlay-src/zeta/adapters/claude/rules/shared.md"
+cat > "$EX/adapters/claude/settings.json" <<'EOF'
+{
+  "model": "sonnet",
+  "env": {"EXTRA_VAR": "1"},
+  "permissions": {"allow": ["Bash(extra *)", "Bash(~/.claude/kb/*)"], "deny": ["Bash(extra-deny)"], "ask": ["Bash(extra-ask)"]},
+  "autoMode": {"environment": ["only this"]},
+  "statusLine": {"command": "node $HOME/.config/mnemosyne/overlays/extra/adapters/claude/hooks/line.js"},
+  "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "extra-stop"}]}]}
+}
+EOF
+cat > "$HV/overlay-src/zeta/adapters/claude/settings.json" <<'EOF'
+{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "zeta-stop"}]}]}, "permissions": {"allow": ["Bash(zeta *)"]}}
+EOF
+echo '{"mcpServers": {"extra": {"command": "extra-mcp"}}}' > "$EX/adapters/claude/mcp.json"
+
+before=$(snapshot "$HV")
+run_install "$HV" "$TMP/overlay-dry.out" --dry-run
+if [[ "$before" == "$(snapshot "$HV")" ]]; then pass 'overlay: dry run changes nothing'; else fail 'overlay: dry run changed the home'; fi
+check 'overlay: dry run lists the directory conversion' grep -q 'would replace our symlink .*/agents' "$TMP/overlay-dry.out"
+check 'overlay: dry run lists the generated settings' grep -q 'would write .*/.claude/settings.json' "$TMP/overlay-dry.out"
+check 'overlay: dry run reports no false conflict' bash -c '! grep -q "exists and is not a symlink" "$1"' _ "$TMP/overlay-dry.out"
+
+run_install "$HV" "$TMP/overlay1.out"
+for d in skills agents rules references scripts workflows; do check "overlay: $d is a real directory" real_dir "$HV/.claude/$d"; done
+for d in hooks startup tests; do expect_link "$HV/.claude/$d" "$CVA/$d"; done
+check 'overlay: statusline still resolves' test -f "$HV/.claude/hooks/statusline.js"
+expect_link "$HV/.claude/skills/$BASE_SKILL" "$CV/skills/$BASE_SKILL"
+expect_link "$HV/.claude/agents/$BASE_AGENT" "$CVA/agents/$BASE_AGENT"
+expect_link "$HV/.claude/skills/extra-skill" "$OV/extra/skills/extra-skill"
+for kind in agents rules references; do expect_link "$HV/.claude/$kind/extra-$kind.md" "$OV/extra/adapters/claude/$kind/extra-$kind.md"; done
+expect_link "$HV/.claude/scripts/zeta.sh" "$OV/zeta/adapters/claude/scripts/zeta.sh"
+expect_link "$HV/.claude/workflows/zeta.js" "$OV/zeta/adapters/claude/workflows/zeta.js"
+expect_link "$HV/.claude/rules/overlay-extra.md" "$OV/extra/global/AGENTS.md"
+expect_link "$HV/.claude/rules/shared.md" "$OV/extra/adapters/claude/rules/shared.md"
+check 'overlay: a skill clash warns, base wins' grep -q "$OV/extra/skills/$BASE_SKILL is not linked" "$TMP/overlay1.out"
+check 'overlay: an agent clash warns, base wins' grep -q "$OV/extra/adapters/claude/agents/$BASE_AGENT is not linked" "$TMP/overlay1.out"
+check 'overlay: a clash between overlays warns' grep -q "$OV/zeta/adapters/claude/rules/shared.md is not linked" "$TMP/overlay1.out"
+check 'overlay: nothing was written into the clone' test ! -e "$CVA/rules/extra-rules.md"
+
+S="$HV/.claude/settings.json"
+check 'overlay: settings.json is a regular file' test ! -L "$S" -a -f "$S"
+check 'merge: allow is the union, without duplicates' jq -e '.permissions.allow == ["Bash(~/.claude/scripts/*)","Bash(~/.claude/kb/*)","Bash(extra *)","Bash(zeta *)"]' "$S"
+check 'merge: deny and ask are unions' jq -e '(.permissions.deny | index("Bash(sudo *)") != null and index("Bash(extra-deny)") != null) and (.permissions.ask | index("Bash(extra-ask)") != null and length > 1)' "$S"
+check 'merge: hooks concatenate per event in overlay order' jq -e '[.hooks.Stop[].hooks[].command] == ["extra-stop","zeta-stop"]' "$S"
+check 'merge: objects merge deeply' jq -e '.env.EXTRA_VAR == "1" and .env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH == "2" and .statusLine.type == "command"' "$S"
+check 'merge: scalars and other arrays replace' jq -e '.model == "sonnet" and .autoMode.environment == ["only this"]' "$S"
+for f in "$HV/.claude/mcp.json" "$HV/.mcp.json"; do
+  check "merge: $f has both servers" jq -e '.mcpServers.extra.command == "extra-mcp" and (.mcpServers | length > 1)' "$f"
+  check "merge: $f is a regular file" test ! -L "$f"
+done
+check 'overlay: public settings.json is byte-identical' same_file "$ROOT/adapters/claude/settings.json" "$CVA/settings.json"
+check 'overlay: public mcp.json is byte-identical' same_file "$ROOT/adapters/claude/mcp.json" "$CVA/mcp.json"
+
+before=$(snapshot "$HV")
+run_install "$HV" "$TMP/overlay2.out"
+if [[ "$before" == "$(snapshot "$HV")" ]]; then pass 'overlay: second run changes nothing'; else fail 'overlay: second run changed the home'; fi
+check 'overlay: second run sees no drift' bash -c '! grep -q "was edited" "$1"' _ "$TMP/overlay2.out"
+
+echo '== overlays: drift'
+jq '.theme = "light"' "$S" > "$TMP/drift.json" && cat "$TMP/drift.json" > "$S"
+run_install "$HV" "$TMP/drift.out"
+check 'drift: warns' grep -q 'settings.json was edited after it was generated' "$TMP/drift.out"
+check 'drift: the live file is left alone' same_file "$TMP/drift.json" "$S"
+rm "$S"
+run_install "$HV" "$TMP/drift2.out"
+check 'drift: deleting the file regenerates it' jq -e '.theme != "light" and .model == "sonnet"' "$S"
+
+echo '== overlays: an unavailable overlay changes nothing'
+mv "$EX" "$EX.away"
+before=$(snapshot "$HV")
+: > "$FAKE_CLAUDE_LOG"
+mkdir -p "$HV/.local/state/mnemosyne/sync"
+touch "$HV/.local/state/mnemosyne/sync/install-needed"
+before=$(snapshot "$HV")
+rc=0; HOME="$HV" "$CV/install.sh" > "$TMP/unavailable.out" 2>&1 || rc=$?
+check 'unavailable overlay: the install stops with its own exit code' test "$rc" -eq 3
+check 'unavailable overlay: no success message' bash -c '! grep -q "mnemosyne installed" "$1"' _ "$TMP/unavailable.out"
+check 'unavailable overlay: install-needed stays' test -f "$HV/.local/state/mnemosyne/sync/install-needed"
+rc=0; HOME="$HV" "$CVA/install.sh" > "$TMP/unavailable-claude.out" 2>&1 || rc=$?
+check 'unavailable overlay: the Claude installer alone stops too' test "$rc" -eq 3
+cp -R "$CV" "$HV/adopter"
+rc=0; HOME="$HV" "$HV/adopter/install.sh" --adopt > "$TMP/unavailable-adopt.out" 2>&1 || rc=$?
+check 'unavailable overlay: --adopt stops' test "$rc" -eq 3
+check 'unavailable overlay: --adopt leaves the alias' test "$(cat "$HV/.config/mnemosyne/root")" = "$CV"
+rm -rf "$HV/adopter"
+if [[ "$before" == "$(snapshot "$HV")" ]]; then pass 'unavailable overlay: ~/.claude is unchanged'; else fail 'unavailable overlay: the home changed'; fi
+check 'unavailable overlay: warns' grep -q "overlay $OV/extra points at $EX, which is missing" "$TMP/unavailable.out"
+check 'unavailable overlay: no plugin command runs' test ! -s "$FAKE_CLAUDE_LOG"
+mv "$EX.away" "$EX"
+
+echo '== overlays: base and overlay items come and go'
+mkdir -p "$CV/skills/extra-skill"
+echo '# base now' > "$CV/skills/extra-skill/SKILL.md"
+rm "$HV/overlay-src/zeta/adapters/claude/agents/zeta-agents.md"
+run_install "$HV" "$TMP/churn.out"
+expect_link "$HV/.claude/skills/extra-skill" "$CV/skills/extra-skill"
+check 'churn: the link of a removed overlay item is dropped' absent "$HV/.claude/agents/zeta-agents.md"
+rm -rf "$CV/skills/extra-skill"
+run_install "$HV" "$TMP/churn2.out"
+expect_link "$HV/.claude/skills/extra-skill" "$OV/extra/skills/extra-skill"
+
+echo '== overlays: exclude'
+echo mine > "$HV/.claude/references/mine.md"
+printf '# comment\n\nplugins\nskills/%s\nagents/%s\n' "$BASE_SKILL" "$BASE_AGENT" > "$EX/adapters/claude/exclude"
+printf 'agents/test-runner.md\nreferences/mine.md\nhooks/statusline.js\nrules/no-such.md\n' > "$HV/overlay-src/zeta/adapters/claude/exclude"
+before=$(snapshot "$HV")
+run_install "$HV" "$TMP/exclude-dry.out" --dry-run
+if [[ "$before" == "$(snapshot "$HV")" ]]; then pass 'exclude: dry run changes nothing'; else fail 'exclude: dry run changed the home'; fi
+: > "$FAKE_CLAUDE_LOG"
+run_install "$HV" "$TMP/exclude.out"
+check 'exclude: no claude plugin command runs' test ! -s "$FAKE_CLAUDE_LOG"
+check 'exclude: says plugins are excluded' grep -q 'plugins excluded by an overlay' "$TMP/exclude.out"
+expect_link "$HV/.claude/skills/$BASE_SKILL" "$OV/extra/skills/$BASE_SKILL"
+expect_link "$HV/.claude/agents/$BASE_AGENT" "$OV/extra/adapters/claude/agents/$BASE_AGENT"
+check 'exclude: union across overlays' absent "$HV/.claude/agents/test-runner.md"
+check 'exclude: no clash warning for an excluded name' bash -c '! grep -q "/extra/skills/$2 is not linked" "$1"' _ "$TMP/exclude.out" "$BASE_SKILL"
+check 'exclude: a real file stays' test "$(cat "$HV/.claude/references/mine.md")" = mine
+check 'exclude: an unknown kind warns' grep -q 'unknown exclude entry: hooks/statusline.js' "$TMP/exclude.out"
+check 'exclude: a name the base lacks warns' grep -q 'unknown exclude entry: rules/no-such.md' "$TMP/exclude.out"
+rm "$EX/adapters/claude/exclude" "$HV/overlay-src/zeta/adapters/claude/exclude"
+run_install "$HV" "$TMP/unexclude.out"
+expect_link "$HV/.claude/skills/$BASE_SKILL" "$CV/skills/$BASE_SKILL"
+expect_link "$HV/.claude/agents/test-runner.md" "$CVA/agents/test-runner.md"
+
+echo '== overlays: removed again'
+rm "$OV/extra" "$OV/zeta"
+run_install "$HV" "$TMP/removed.out"
+check 'removed: overlay skill link is gone' absent "$HV/.claude/skills/extra-skill"
+check 'removed: overlay instructions link is gone' absent "$HV/.claude/rules/overlay-extra.md"
+for d in agents scripts workflows; do expect_link "$HV/.claude/$d" "$CVA/$d"; done
+check 'removed: a directory holding your own file stays per item' real_dir "$HV/.claude/references"
+expect_link "$HV/.claude/references/$(basename "$(ls "$CVA"/references/*.md | head -n 1)")" "$(ls "$CVA"/references/*.md | head -n 1)"
+if [[ "$(uname -s)" == Darwin ]]; then expect_link "$HV/.claude/skills" "$CV/skills"; fi
+expect_link "$HV/.claude/settings.json" "$CVA/settings.json"
+expect_link "$HV/.claude/mcp.json" "$CVA/mcp.json"
+expect_link "$HV/.mcp.json" "$CVA/mcp.json"
+check 'removed: generator state is gone' absent "$HV/.config/mnemosyne/state/claude-settings.json"
+
+echo '== overlays: foreign links are left alone'
+HG="$TMP/overlay-foreign"
+new_home "$HG"
+make_overlay "$HG" extra
+echo '{}' > "$HG/overlay-src/extra/adapters/claude/settings.json"
+mkdir -p "$TMP/foreign-agents" "$TMP/foreign-rules"
+echo '{}' > "$TMP/foreign-settings.json"
+ln -s "$TMP/foreign-agents" "$HG/.claude/agents"
+ln -s "$TMP/foreign-rules" "$HG/.claude/rules"
+ln -s "$TMP/foreign-settings.json" "$HG/.claude/settings.json"
+MNEMOSYNE_CLAUDE_BIN="$TMP/no-such-claude" run_install "$HG" "$TMP/foreign.out"
+check 'foreign: agents link stays' test "$(readlink "$HG/.claude/agents")" = "$TMP/foreign-agents"
+check 'foreign: nothing is linked into foreign directories' bash -c '[[ -z "$(ls -A "$1")$(ls -A "$2")" ]]' _ "$TMP/foreign-agents" "$TMP/foreign-rules"
+check 'foreign: settings link stays' test "$(readlink "$HG/.claude/settings.json")" = "$TMP/foreign-settings.json"
+check 'foreign: settings target is unchanged' test "$(cat "$TMP/foreign-settings.json")" = '{}'
+check 'foreign: warns for the directory' grep -q 'agents is a symlink that is not ours' "$TMP/foreign.out"
+check 'foreign: warns for settings' grep -q 'settings.json is a symlink to .*not generated' "$TMP/foreign.out"
+
+echo '== overlays: another clone owns the install'
+HW="$TMP/overlay-other"
+new_home "$HW"
+make_overlay "$HW" extra
+echo '{}' > "$HW/overlay-src/extra/adapters/claude/settings.json"
+mkdir -p "$HW/.config/mnemosyne" "$TMP/other-clone3/kb"
+fake_clone "$TMP/other-clone3"
+echo "$TMP/other-clone3" > "$HW/.config/mnemosyne/root"
+run_install "$HW" "$TMP/overlay-other.out"
+check 'other owner: no overlay links' absent "$HW/.claude/agents"
+check 'other owner: nothing generated' absent "$HW/.claude/settings.json"
+
+echo '== overlays: --adopt moves per-item links'
+HU="$TMP/overlay-adopt"
+new_home "$HU"
+make_overlay "$HU" extra
+echo '{"model": "sonnet"}' > "$HU/overlay-src/extra/adapters/claude/settings.json"
+run_install "$HU" "$TMP/adopt0.out"
+cp -R "$HU/Code/shell/mnemosyne" "$HU/second"
+CU2=$(cd "$HU/second" && pwd -P)
+HOME="$HU" "$CU2/install.sh" --adopt > "$TMP/adopt1.out" 2>&1 || fail 'overlay --adopt failed'
+expect_link "$HU/.claude/agents/$BASE_AGENT" "$CU2/adapters/claude/agents/$BASE_AGENT"
+expect_link "$HU/.claude/skills/$BASE_SKILL" "$CU2/skills/$BASE_SKILL"
+expect_link "$HU/.claude/skills/extra-skill" "$HU/.config/mnemosyne/overlays/extra/skills/extra-skill"
+check 'adopt: generated settings are still current' jq -e '.model == "sonnet"' "$HU/.claude/settings.json"
+
+echo '== overlays: --adopt converts directory links of the previous clone'
+HJ="$TMP/overlay-adopt-dirs"
+new_home "$HJ"
+run_install "$HJ" "$TMP/adoptdirs0.out"
+cp -R "$HJ/Code/shell/mnemosyne" "$HJ/second"
+CJ2=$(cd "$HJ/second" && pwd -P)
+make_overlay "$HJ" extra
+HOME="$HJ" "$CJ2/install.sh" --adopt > "$TMP/adoptdirs1.out" 2>&1 || fail 'overlay --adopt over directory links failed'
+for d in agents skills; do check "adopt: $d becomes a real directory" real_dir "$HJ/.claude/$d"; done
+expect_link "$HJ/.claude/agents/$BASE_AGENT" "$CJ2/adapters/claude/agents/$BASE_AGENT"
+expect_link "$HJ/.claude/skills/extra-skill" "$HJ/.config/mnemosyne/overlays/extra/skills/extra-skill"
+
+echo '== a private repo with kb/search-kb.sh is not a mnemosyne clone'
+HP="$TMP/private-repo"
+new_home "$HP"
+PR="$HP/dots"
+run_install "$HP" "$TMP/private0.out"
+rm -rf "$HP/.claude/CLAUDE.md" "$HP/.claude/agents" "$HP/.claude/settings.json" "$HP/.claude/skills"
+mkdir -p "$PR/kb" "$PR/skills/$BASE_SKILL" "$PR/adapters/claude/agents" "$HP/.claude/skills"
+touch "$PR/kb/search-kb.sh" "$PR/adapters/claude/CLAUDE.md"
+echo '{}' > "$PR/adapters/claude/settings.json"
+ln -s "$PR/adapters/claude/CLAUDE.md" "$HP/.claude/CLAUDE.md"
+ln -s "$PR/adapters/claude/agents" "$HP/.claude/agents"
+ln -s "$PR/adapters/claude/settings.json" "$HP/.claude/settings.json"
+ln -s "$PR/skills/$BASE_SKILL" "$HP/.claude/skills/$BASE_SKILL"
+: > "$FAKE_CLAUDE_LOG"
+run_install "$HP" "$TMP/private-dry.out" --dry-run
+check 'foreign settings: dry run says the plugin step is skipped' grep -q 'plugin step skipped' "$TMP/private-dry.out"
+check 'foreign settings: dry run promises no plugin install' bash -c '! grep -q "would add the marketplace" "$1"' _ "$TMP/private-dry.out"
+run_install "$HP" "$TMP/private.out"
+check 'private repo: CLAUDE.md link stays' test "$(readlink "$HP/.claude/CLAUDE.md")" = "$PR/adapters/claude/CLAUDE.md"
+check 'private repo: agents link stays' test "$(readlink "$HP/.claude/agents")" = "$PR/adapters/claude/agents"
+check 'private repo: skill link stays' test "$(readlink "$HP/.claude/skills/$BASE_SKILL")" = "$PR/skills/$BASE_SKILL"
+check 'private repo: settings link stays' test "$(readlink "$HP/.claude/settings.json")" = "$PR/adapters/claude/settings.json"
+check 'foreign settings: the target is not written' test "$(cat "$PR/adapters/claude/settings.json")" = '{}'
+check 'foreign settings: no plugin command runs' test ! -s "$FAKE_CLAUDE_LOG"
+
+echo '== only links in the overlay layout are ours'
+HY="$TMP/overlay-layout"
+new_home "$HY"
+make_overlay "$HY" extra
+mkdir -p "$HY/.claude/skills" "$HY/overlay-src/extra/notes"
+touch "$HY/overlay-src/extra/notes/mine"
+ln -s "$HY/.config/mnemosyne/overlays/extra/notes/mine" "$HY/.claude/skills/my-note"
+ln -s "$HY/.config/mnemosyne/overlays/extra/notes/gone" "$HY/.claude/skills/my-dangling"
+run_install "$HY" "$TMP/layout.out"
+check 'layout: a hand-made link into an overlay stays' test -L "$HY/.claude/skills/my-note"
+check 'layout: a hand-made dangling link into an overlay stays' test -L "$HY/.claude/skills/my-dangling"
+
+echo '== a directory emptied by excludes goes back to a link'
+HE="$TMP/overlay-emptied"
+new_home "$HE"
+run_install "$HE" "$TMP/emptied0.out"
+CE=$(cd "$HE/Code/shell/mnemosyne" && pwd -P)
+mkdir -p "$HE/.config/mnemosyne/overlays/extra/adapters/claude"
+for f in "$CE"/adapters/claude/workflows/*; do echo "workflows/$(basename "$f")"; done > "$HE/.config/mnemosyne/overlays/extra/adapters/claude/exclude"
+run_install "$HE" "$TMP/emptied1.out"
+check 'emptied: workflows is an empty real directory' bash -c '[[ -d "$1" && ! -L "$1" && -z "$(ls -A "$1")" ]]' _ "$HE/.claude/workflows"
+rm -rf "$HE/.config/mnemosyne/overlays/extra"
+run_install "$HE" "$TMP/emptied2.out"
+expect_link "$HE/.claude/workflows" "$CE/adapters/claude/workflows"
+
+echo '== malformed overlay JSON on a fresh machine keeps the base config'
+HB="$TMP/overlay-badjson"
+new_home "$HB"
+make_overlay "$HB" extra
+echo '{ nope' > "$HB/overlay-src/extra/adapters/claude/settings.json"
+run_install "$HB" "$TMP/badjson.out"
+CB=$(cd "$HB/Code/shell/mnemosyne" && pwd -P)
+expect_link "$HB/.claude/settings.json" "$CB/adapters/claude/settings.json"
+check 'bad JSON: warns' grep -q 'not readable JSON' "$TMP/badjson.out"
+
+echo '== a real skills directory gets per-skill links without an overlay'
+HR="$TMP/realskills"
+new_home "$HR"
+mkdir -p "$HR/.claude/skills"
+run_install "$HR" "$TMP/realskills.out"
+CR=$(cd "$HR/Code/shell/mnemosyne" && pwd -P)
+expect_link "$HR/.claude/skills/$BASE_SKILL" "$CR/skills/$BASE_SKILL"
 
 echo "Passed: $PASS, Failed: $FAIL"
 [[ "$FAIL" -eq 0 ]]

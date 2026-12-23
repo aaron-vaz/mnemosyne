@@ -1069,6 +1069,29 @@ class InstallAndIndexTests(Base):
         self.assertEqual([True] * len(paths_changed), flags)
         self.assertFalse(sync._install_relevant(["kb/search-kb.sh", "adapters/claude/hooks/x.sh", "docs/install.sh.md"]))
 
+    def test_linked_item_paths_count_only_with_an_overlay(self):
+        # Given
+        paths_changed = ["skills/a/SKILL.md", "adapters/claude/agents/a.md", "adapters/claude/rules/a.md",
+                         "adapters/claude/references/a.md", "adapters/claude/scripts/a.sh", "adapters/claude/workflows/a.js",
+                         "adapters/claude/mcp.json"]
+        without = [sync._install_relevant([path], self.env) for path in paths_changed]
+        os.makedirs(os.path.join(self.home, ".config", "mnemosyne", "overlays", "extra"))
+        # When
+        flags = [sync._install_relevant([path], self.env) for path in paths_changed]
+        # Then
+        self.assertEqual([False] * len(paths_changed), without)
+        self.assertEqual([True] * len(paths_changed), flags)
+        self.assertFalse(sync._install_relevant(["adapters/claude/hooks/x.sh", "docs/skills/a.md"], self.env))
+
+    def test_a_pulled_skill_marks_install_when_an_overlay_exists(self):
+        # Given
+        os.makedirs(os.path.join(self.home, ".config", "mnemosyne", "overlays", "extra"))
+        self.upstream(self.pub_other, "skills/new/SKILL.md", "x\n")
+        # When
+        code, result = self.sync()
+        # Then
+        self.assertEqual(["install-needed"], result["codes"])
+
     def test_other_pulls_write_no_marker(self):
         # Given
         self.upstream(self.pub_other, "docs/guide.md", "x\n")

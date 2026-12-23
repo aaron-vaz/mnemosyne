@@ -11,6 +11,8 @@ CONFIG_DIR="$HOME/.config/mnemosyne"
 OWNER_ROOT="${MNEMOSYNE_OWNER_ROOT-$(head -n 1 "$CONFIG_DIR/root" 2>/dev/null || true)}"
 OPENCODE_SRC="$ROOT/adapters/opencode"
 OPENCODE_HOME="$HOME/.config/opencode"
+# shellcheck source=/dev/null
+source "$ROOT/kb/clone.sh"
 
 DRY_RUN=0
 for arg in "$@"; do
@@ -29,7 +31,7 @@ other_root_note () { if [[ -n "${MNEMOSYNE_OWNER_ROOT+set}" ]]; then info "$1"; 
 # True when $1 is another mnemosyne clone's link for the item $2 is (same path below the root).
 other_root_link () {
   local current="$1" src="$2" rel="${2#"$ROOT"/}"
-  [[ "$current" != "$src" && "$current" == */"$rel" && -f "${current%/"$rel"}/kb/search-kb.sh" ]]
+  [[ "$current" != "$src" && "$current" == */"$rel" ]] && is_mnemosyne_root "${current%/"$rel"}"
 }
 
 # True when $1, the text of a dangling link, names a clone that is gone: the old default dir, or this item's path below some root.

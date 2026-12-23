@@ -189,7 +189,7 @@ ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/install.sh
 2. Warns when `~/.claude/AGENTS.md` exists (it makes the global instructions load twice). It does not remove it.
 3. Links `CLAUDE.md`, `persona.md` (from `global/`), `settings.json`, `mcp.json` and `README.md`.
 4. Links the directories `agents`, `hooks`, `rules`, `references`, `scripts`, `startup`, `tests` and `workflows`.
-5. Links `skills` as one directory on macOS. On Linux it runs `link-skills.sh`, which links each skill into a real `~/.claude/skills` directory and drops links of removed skills.
+5. Links `skills` as one directory on macOS. On Linux, with an overlay, or when `~/.claude/skills` is already a real directory, it links each skill into that directory and drops links of removed skills. Overlays: [docs/runbooks.md](../../docs/runbooks.md#add-a-private-overlay).
 6. Creates the empty `sessions`, `learnings`, `logs`, `ideas` and `costs` directories.
 7. Links `mcp.json` as `~/.mcp.json`.
 8. Registers the repo root as the `mnemosyne` marketplace and installs the hooks plugin `mnemosyne@mnemosyne` at user scope, with the `claude` CLI. Without `claude` on `PATH` it warns and goes on. After the hooks plugin it installs the mods `mnemosyne-agents` and `mnemosyne-health` (`mods/`; a failure only warns) and deletes the old subagent tracker cache `${CLAUDE_CONFIG_DIR:-~/.claude}/state/subagents`. A clone that does not own the install does neither: it only reports.

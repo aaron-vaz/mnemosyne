@@ -271,7 +271,7 @@ Pitfalls:
 
 1. Create `skills/<name>/SKILL.md`. Follow a neighbouring skill and track it.
 2. Installer-managed skills (`aws-*`, `amazon-bedrock`, `launch-with-aws`, `signing-in-to-aws`, `synced/`, `.trash/`) share `skills/` but are ignored by name in `.gitignore`. Add any new installer-written skill name there.
-3. On Linux, run `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/install.sh` so `adapters/claude/link-skills.sh` links it. On macOS the whole `skills` directory is one link, so nothing more is needed.
+3. On Linux, run `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/install.sh` so `adapters/claude/link-skills.sh` links it. On macOS the whole `skills` directory is one link, so nothing more is needed, unless `~/.claude/skills` is a real directory (an [overlay](#add-a-private-overlay) makes it one): then rerun `install.sh` there too.
 4. The OpenCode installer links `adapters/opencode/skills/`. Every tracked skill in `skills/` needs a relative link there, or `tests/test-install.sh` fails: `ln -s ../../../skills/<name> adapters/opencode/skills/<name>`. Do not copy it: copies drift. OpenCode-only skills are real directories there. Nothing links `adapters/opencode/extra-skills/`: its `jvm` shares a name with one in `adapters/opencode/skills/`, so link one by hand if you need it (see `adapters/opencode/README.md`).
 5. Verify: `bash tests/test-gitignore.sh`, `bash tests/test-install.sh`, and `ls ~/.claude/skills/<name>/SKILL.md`.
 
@@ -358,6 +358,58 @@ Pitfalls:
 
 - Use an absolute target. A link to a missing directory shows as broken in `ls -la`.
 - Test T2 in `adapters/claude/tests/memory-system-mechanical.sh` needs the `code` link.
+
+## Add a private overlay
+
+An overlay is a directory, usually a symlink into another repo, that adds private instructions, skills and Claude Code config to mnemosyne. Mnemosyne stays primary: an overlay only adds. Every part is optional.
+
+```text
+~/.config/mnemosyne/overlays/<name>/
+  global/AGENTS.md                     instructions, always loaded
+  skills/<skill>/SKILL.md
+  adapters/claude/{agents,rules,references,scripts,workflows}/
+  adapters/claude/hooks/               not linked; see below
+  adapters/claude/settings.json        deltas only
+  adapters/claude/mcp.json             deltas only
+  adapters/claude/exclude              base parts this machine must not install
+```
+
+1. Link it: `mkdir -p ~/.config/mnemosyne/overlays && ln -s <absolute path> ~/.config/mnemosyne/overlays/<name>`
+2. Preview, then install: `~/.config/mnemosyne/home/install.sh --dry-run`, then without the flag. Rerun it after every change to the overlay's file list, settings or MCP servers, and after every mnemosyne update: with an overlay, new base items and base settings no longer arrive through a directory link. An overlay link whose target is missing stops `install.sh` with exit code 3 before it changes anything. The KB sync marks a pull that changes these items as needing an install.
+3. Verify: `ls -l ~/.claude/skills ~/.claude/rules` shows links into the overlay.
+
+Links: with an overlay, `~/.claude/{skills,agents,rules,references,scripts,workflows}` are real directories with one link per item, and the overlay's `global/AGENTS.md` is `~/.claude/rules/overlay-<name>.md`. On a name clash the base item wins, then the first overlay in name order, with a warning. A directory symlink that is not ours is left alone, and nothing is linked into it. A link is ours only when it points into a mnemosyne clone or at an overlay item the installer itself links; a repo with its own `kb/search-kb.sh` does not count. On macOS, a `~/.claude/skills` that is already a real directory now gets one link per skill even without an overlay (before, the installer warned and skipped it). For OpenCode, `adapters/opencode/AGENTS.md` tells the agent to read the overlay instructions; its installer links no overlay skills.
+
+Hooks: overlay scripts run from their own paths, so each repo keeps its own `hooks/lib`. In the overlay's `settings.json`, name them as `$HOME/.config/mnemosyne/overlays/<name>/adapters/claude/hooks/<script>`, a status line script included. `~/.claude/hooks` stays the link to mnemosyne's hooks.
+
+Settings and MCP: when an overlay ships `settings.json` or `mcp.json`, the installer generates `~/.claude/settings.json`, or `~/.claude/mcp.json` and `~/.mcp.json`, from the public file plus the overlays in name order:
+
+- `permissions.allow`, `deny` and `ask` are unioned.
+- `hooks.<event>` lists are concatenated.
+- Other objects merge key by key.
+- Scalars and all other lists replace the base value.
+
+The last output is kept in `~/.config/mnemosyne/state/`. Claude Code edits `settings.json` itself (`/model`, `/config`), and a file that differs from that copy is left alone with a warning. To recover, move what you want to keep into an overlay, delete the file and rerun the installer.
+
+Exclude: one entry per line in the file `exclude` in the overlay's `adapters/claude/`; `#` starts a comment; all overlays' files are unioned. Claude Code only; OpenCode ignores it.
+
+- `plugins`: no marketplace add and no plugin install. Uninstall plugins installed earlier (`claude plugin uninstall mnemosyne@mnemosyne`, then the two mods) before you add the overlay; afterwards the uninstall edits the generated `settings.json`, so delete that file and rerun.
+- `skills/<name>`, `agents/<file>`, `rules/<file>`, `references/<file>`, `scripts/<file>`, `workflows/<file>`: that base item is not linked, and an overlay item of the same name takes its place.
+
+Where policy blocks local marketplaces, exclude `plugins` and load them by exporting `CLAUDE_CODE_PLUGIN_DIRS` with the colon-separated paths of `adapters/claude/plugin`, `adapters/claude/mods/agents` and `adapters/claude/mods/health` under `~/.config/mnemosyne/home`, or pass it from the launcher that starts tmux.
+
+Remove an overlay: delete its link under `overlays/` and rerun the installer. Its links are dropped and an unedited generated file goes back to the link. A directory the installer made per item goes back to one link once it holds only our links; one you created, or one with your own files in it, stays per item.
+
+### Cut over from a private repo that links these paths
+
+For a machine where `~/.claude/{agents,rules,references,scripts,workflows,hooks,startup,tests}`, `settings.json`, `mcp.json` or `CLAUDE.md` are links into a private repo:
+
+1. Stop the private repo's own installer from linking those paths, or it takes them back on its next run.
+2. Remove those links (`rm ~/.claude/<name>` removes the link, not the target). The installer leaves links it does not own alone, and skips the plugin step while `settings.json` is one.
+3. Move the private parts into the overlay layout and add the overlay. `settings.json` holds only the deltas.
+4. `~/.claude/hooks` stays linked to mnemosyne's hooks, so the overlay's `settings.json` must name its hook scripts by their overlays path.
+5. Base items win name clashes. To keep the private item of a clashing name, list the base one in `exclude`.
+6. Run `install.sh --dry-run`, read the warnings, then run it without the flag.
 
 ## Add or change a Claude Code hook
 

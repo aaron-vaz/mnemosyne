@@ -19,6 +19,11 @@ if [[ "$ROOT" == *[[:cntrl:]]* ]]; then
   exit 2
 fi
 
+# shellcheck source=/dev/null
+source "$ROOT/kb/clone.sh"
+# shellcheck source=/dev/null
+source "$ROOT/adapters/claude/overlay-lib.sh"
+
 unset MNEMOSYNE_PRIVATE_FROM
 DRY_RUN_ARGS=()
 ADOPT=0
@@ -42,7 +47,7 @@ link_root () {
   target=$(readlink "$1" 2>/dev/null) || return 0
   [[ "$target" == */"$2" ]] || return 0
   target="${target%/"$2"}"
-  [[ -f "$target/kb/search-kb.sh" ]] && printf '%s' "$target"
+  is_mnemosyne_root "$target" && printf '%s' "$target"
   return 0
 }
 
@@ -116,6 +121,10 @@ elif [[ -n "$PREV_ROOT" && "$PREV_ROOT" != "$ROOT" ]]; then
   printf '  [ .. ] close every running agent session before --adopt: a session started from %s keeps that clone as its root\n' "$PREV_ROOT"
 else
   printf '  [ .. ] installed from %s\n' "$ROOT"
+fi
+# Before any change: an install without that overlay would report success and undo what it added.
+if [[ "$OWNER_ROOT" == "$ROOT" ]] && ! overlays_available; then
+  exit 3
 fi
 export MNEMOSYNE_OWNER_ROOT="$OWNER_ROOT"
 export MNEMOSYNE_ADOPT="$ADOPT"

@@ -25,6 +25,7 @@ Home of the AI agent setup: harness-neutral instructions (`global/`), a knowledg
 | Know where a KB entry goes, or how search works | [kb/AGENTS.md](kb/AGENTS.md) |
 | Change global instructions | [docs/runbooks.md#edit-global-instructions](docs/runbooks.md#edit-global-instructions) |
 | Add a workspace root to the repo index (`~/.claude/_index/`, per machine) | [docs/runbooks.md#add-a-workspace-root-to-the-repo-index](docs/runbooks.md#add-a-workspace-root-to-the-repo-index) |
+| Add a private overlay (extra skills, rules, settings, excludes) | [docs/runbooks.md#add-a-private-overlay](docs/runbooks.md#add-a-private-overlay) |
 | Add or change a Claude Code hook | [docs/runbooks.md#add-or-change-a-claude-code-hook](docs/runbooks.md#add-or-change-a-claude-code-hook) |
 | Change Claude Code config, agents or rules | [adapters/claude/AGENTS.md](adapters/claude/AGENTS.md) |
 | Change a Claude Code mod (subagent rows, the health row and `/mnemosyne` pane) | [docs/runbooks.md#change-a-claude-code-mod](docs/runbooks.md#change-a-claude-code-mod) |
