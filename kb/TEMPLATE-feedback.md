@@ -6,7 +6,7 @@ tags: []
 status: active
 ---
 
-<!-- File this in `rules/` of `private/` (`entries/` only if publishable): see kb/AGENTS.md. Delete this comment. -->
+<!-- File this in `rules/` of `private/` (`entries/` only if publishable): see kb/AGENTS.md. Keep `description` at 300 characters or less: it is the routing text of every search row. Delete this comment. -->
 
 Standing rule or correction. Evergreen — doesn't decay.
 
