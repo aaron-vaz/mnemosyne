@@ -51,7 +51,7 @@ A path in the recorded `Working tree:` list is expected to be dirty, but its con
 Classify the difference before you stop:
 
 - **Stop** for a different branch, rewritten history (the recorded commit is not an ancestor of `HEAD`), lost uncommitted work (now in neither the working tree, a commit nor a stash), a listed path that contradicts the Next Steps, or any change that touches files or premises of the Next Steps or Decisions.
-- **No recorded commit:** stop on any observed difference in branch or working tree, or if the commits since the checkpoint touch files or premises of the Next Steps or Decisions. Always say in one line that the commit baseline is unverified. Do not pick a diff base from dates or the reflog.
+- **No recorded commit:** stop on any observed difference in branch or working tree, or if the commits since the checkpoint touch files or premises of the Next Steps or Decisions. Always say in one line that the commit baseline is unverified, and that `git log --since` filters by commit date: a commit made before the checkpoint but pulled or merged in after it is not listed. Do not pick a diff base from dates or the reflog.
 - **Otherwise, proceed** to step 4, and report any difference in one line. Examples: new commits on the recorded branch (by this or another session) that leave the Next Steps premises true, a fast-forward, unrelated untracked files.
 
 On a stop, show what's recorded vs. what's actually there. Ask how to proceed with one recommended action and its consequence, so a plain "yes" accepts it. Do not resume Next Steps or treat Decisions as settled — a drifted premise can make the recorded next step wrong or destructive.

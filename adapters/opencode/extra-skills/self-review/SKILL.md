@@ -36,23 +36,27 @@ Act as staff/principal engineer on your team:
 
 ### 1. Determine Scope
 
-Ask user:
-```
-Reviewing recent commits or full branch?
-- Recent: Last N commits (faster, incremental review)
-- Full: Entire branch diff vs main (comprehensive)
+Do not ask. The default is the **full branch**, against the origin default branch resolved below. A commit count or "recent" in the request means **recent commits**: N commits when a number is given, else the commits made in this session (if there are none, review the full branch and say so).
+
+If the chosen range is empty, or holds none of this session's changes, use this session's commits. If there are none, say there is nothing to review and ask for a commit count, with a recommended number. Never report a clean review on such a range.
+
+Resolve the base branch:
+
+```bash
+git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main
 ```
 
-**Recent commits:**
+Commands below are written against `origin/main`: substitute the resolved name literally into each one.
+
+**Recent commits:** `<base>` is `HEAD~N`, or the parent of the first commit of this session (`git rev-parse <first-commit>^`). With this range, use `<base>` in place of `origin/main` in later commands.
 ```bash
 git log --oneline -10  # Show last 10 for context
-# Ask: "How many commits back to review?"
-git diff HEAD~N
+git diff <base>..HEAD
 ```
 
 **Full branch:**
 ```bash
-git diff main...HEAD
+git diff origin/main...HEAD
 ```
 
 ### 2. Gather Context
@@ -60,8 +64,8 @@ git diff main...HEAD
 **Branch info:**
 ```bash
 git branch --show-current
-git log --oneline main..HEAD  # All commits on branch
-git diff --stat main...HEAD    # Files changed
+git log --oneline origin/main..HEAD  # All commits on branch
+git diff --stat origin/main...HEAD    # Files changed
 ```
 
 **Read AGENTS.md / CLAUDE.md** for project patterns and conventions.
@@ -253,8 +257,8 @@ Ready to address issues, or want to discuss any?
 # Show last 10 commits
 git log --oneline -10
 
-# User selects: "Review last 3 commits"
-git diff HEAD~3
+# Request: "Review last 3 commits"
+git diff HEAD~3..HEAD
 
 # Run agents in parallel on those changes
 # Manual review of architecture
@@ -267,13 +271,13 @@ git diff HEAD~3
 
 ```bash
 # Show all commits on branch
-git log --oneline main..HEAD
+git log --oneline origin/main..HEAD
 
 # Show diff stats
-git diff --stat main...HEAD
+git diff --stat origin/main...HEAD
 
 # Full diff
-git diff main...HEAD
+git diff origin/main...HEAD
 
 # Run agents on entire diff
 # Deep architecture review

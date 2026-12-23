@@ -21,6 +21,8 @@ If the chosen range is empty after the `git add -N` below, or holds none of this
 
 For this session's commits, `<base>` is the parent of the first one, as a literal hash (`git rev-parse <first-commit>^`). Confirm that `git log --oneline <base>..HEAD` lists only the intended commits; if it does not, ask (the one exception to "Do not ask"). A numbered "recent N" request uses `HEAD~N` as `<base>`. With a commit range, later `git diff ... --merge-base origin/main` commands become `git diff ... <base>`, and `origin/main..HEAD` becomes `<base>..HEAD`.
 
+With this session's commits as the range, dirty paths (in `git status --short`) that this session did not touch are outside the review range: do not review or edit them in any step. Add `':(exclude)<path>'` for each after `--` in the `git diff` commands.
+
 First, so that later steps can see files **created** during the review — `git diff` ignores untracked files, and steps 3 and 5 both add new ones:
 
 ```bash
@@ -76,7 +78,7 @@ Invoke:
 ```
 Skill(code-review, "high --fix <target>")
 ```
-`<target>` is the review range: `<base>..HEAD` for a commit range, else the branch name. Check that the report covers files in `git diff --name-only <review range>`. If it reviewed nothing or other files, say so and review those files by hand; never report them clean. Also review by hand any file in the range that the target leaves out, such as uncommitted work.
+`<target>` is the review range: `<base>..HEAD` for a commit range, else the branch name. Check that the report covers files in `git diff --name-only <review range>`. If it reviewed nothing or other files, say so and review those files by hand; never report them clean. Also review by hand any file in the range that the target leaves out, such as uncommitted work of this session. `--fix` must not change a path outside the range; if it does, report it.
 
 Effort `high` = broad coverage, may include uncertain findings. `--fix` applies findings to working tree after review completes.
 
