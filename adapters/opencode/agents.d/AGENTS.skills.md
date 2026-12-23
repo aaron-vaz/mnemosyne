@@ -1,6 +1,6 @@
 # Custom Skills Reference
 
-## INSTALLED SKILLS (24)
+## INSTALLED SKILLS (23)
 
 | Skill | Purpose | When to Use | Status |
 |-------|---------|-------------|--------|
@@ -19,7 +19,6 @@
 | kotlin-review | Kotlin patterns | Review PRs, idiomatic patterns | ✅ Shared |
 | learnings | Learnings management | Capture and manage corrections/preferences | ✅ OpenCode compatible |
 | mac-handoff | Remote Mac handoff | iOS, Xcode or Swift work | ✅ Shared |
-| mermaid-diagram-creator | Diagrams | Flowcharts, sequence, state, class, ER diagrams | ✅ OpenCode compatible |
 | pickup | Resume a checkpoint | Continue saved work | ✅ Shared |
 | rex | Rex CLI | Manage Rex tabs and panes | ✅ Shared |
 | self-review | Self code review | After committing, staff-level review | ✅ Shared |
@@ -55,7 +54,6 @@ Example:
 | Kotlin code review | `kotlin-review` |
 | Build/test JVM project | `jvm` |
 | Self-review before PR | `self-review` |
-| Create diagrams | `mermaid-diagram-creator` |
 | Manage learnings | `learnings` |
 | Validate AGENTS.md | `agents-md-validator` |
 
@@ -66,4 +64,3 @@ Example:
 | Git operations | — | Built-in git tools |
 | JVM builds | `jvm` | Manual gradle/mvn commands |
 | Code review | `kotlin-review` | General analysis |
-| Diagrams | `mermaid-diagram-creator` | ASCII/text descriptions |

@@ -18,7 +18,6 @@
 │   ├── find-skills/
 │   ├── jvm/
 │   ├── kotlin-review/
-│   ├── mermaid-diagram-creator/
 │   └── self-review/
 ├── snippet/                     # Code snippets
 └── learnings/                   # Learnings file
