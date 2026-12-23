@@ -170,7 +170,7 @@ You can combine multiple hooks on the same event:
         "hooks": [
           {
             "type": "command",
-            "command": "if jq -r '.tool_input.command // empty' | grep -q \"git commit\"; then echo '⚠️  Pre-commit checklist: tests pass, pre-commit-reviewer run, CLAUDE.md updated?'; fi"
+            "command": "if jq -r '.tool_input.command // empty' | grep -q \"git commit\"; then echo '⚠️  Pre-commit checklist: tests pass, CLAUDE.md updated?'; fi"
           },
           {
             "type": "command",

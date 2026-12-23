@@ -99,7 +99,6 @@ Main session (`cc`, Sonnet) stays open for ad-hoc questions. Anything that edits
 | `implementer` | sonnet | One scoped unit of work (≤ ~5 files), builds and tests before reporting |
 | `quick-editor` | sonnet | Mechanical edit, hard limit 3 files |
 | `scout` | haiku | Read-only locator, returns `path:line` evidence |
-| `pre-commit-reviewer` | none pinned | Code quality checks before commits |
 | `test-runner` | haiku | Runs build/tests/lint, categorizes every failure, no edits |
 | `change-reviewer` | opus | Independent read-only diff review (must differ from implementer's model) |
 

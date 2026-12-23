@@ -16,7 +16,6 @@ last_reviewed: 2026-02-03
 
 ## When NOT to Use
 - Reviewing team PRs → use `pr-reviews` skill
-- Pre-commit checks → use `pre-commit-reviewer` agent
 - Quick sanity check → just run test suite
 
 ## Persona

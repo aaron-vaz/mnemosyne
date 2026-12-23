@@ -357,7 +357,14 @@ routes "$CODE/action-routes.json" '{"review":["fx-over"]}'
 run "gh pr diff 1"
 DESC_LEN=$(printf '%s' "$OUT" | "$PY" -c 'import json,sys; c=json.load(sys.stdin)["hookSpecificOutput"]["additionalContext"]; d=c.split("fx-over: ",1)[1].split(" (full:")[0]; print(len(d), d.endswith(chr(8230)))')
 check "T9b: truncated to 360 with ellipsis" "$DESC_LEN" "360 True"
-for n in 1 2 3 4; do entry entries "fx-big$n" active "$X360"; done
+# Sized from the KB_ROOT length so that the bigs nearly fill the 1400 total and fx-small still fits:
+# 1319 = 1400 - header (24) - fx-small line with its newline (57 + path), a big line is 49 + path + desc.
+for k in 3 2 1; do
+  BIG_LEN=$(( (1400 - 24 - 57 - ${#KB_ROOT}) / k - 49 - ${#KB_ROOT} ))
+  [[ $BIG_LEN -gt 12 ]] && break
+done
+[[ $BIG_LEN -le 360 ]] || BIG_LEN=360
+for n in 1 2 3 4; do entry entries "fx-big$n" active "${X360:0:BIG_LEN}"; done
 entry entries fx-small active "Small."
 routes "$CODE/action-routes.json" '{"review":["fx-big1","fx-big2","fx-big3","fx-big4","fx-small"],"pr-create":["fx-big4"]}'
 LANG=C LC_ALL=C run "gh pr diff 1 && gh pr create --fill" s9
