@@ -38,7 +38,7 @@ Codex has no documented import. `adapters/codex/AGENTS.md` therefore tells the a
 Codex follows symlinked skill folders. Invoke a skill with `$name`.
 
 - A newer CLI may omit skill descriptions. To keep them, set `omit_skill_descriptions = false` under `[features]` in `config.toml` in the Codex home (`~/.codex/config.toml` by default). The installer does not write config.
-- OpenCode also scans `~/.agents/skills`, so it sees the shared skills twice, through links to the same files.
+- OpenCode also scans `~/.agents/skills`. It keys skills by ID, so it lists each one once, and the copy in `~/.config/opencode/skills` wins.
 
 ## Check it on a machine with Codex
 

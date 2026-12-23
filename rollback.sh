@@ -74,9 +74,19 @@ contract_paths () {
   echo "$HOME/.mcp.json"
   echo "$HOME/.opencode/kb"
   echo "${CODEX_HOME:-$HOME/.codex}/AGENTS.md"
-  for f in AGENTS.md settings.json opencode.json oh-my-opencode.json skills kb snippet learnings; do
+  # opencode.json: linked by earlier installs
+  for f in AGENTS.md settings.json opencode.json opencode.jsonc oh-my-opencode.json skills kb snippet learnings plugins/mnemosyne; do
     echo "$HOME/.config/opencode/$f"
   done
+  if [[ -d "$HOME/.config/opencode/skills" && ! -L "$HOME/.config/opencode/skills" ]]; then
+    for d in "$HOME/.config/opencode/skills"/*; do
+      [[ -L "$d" ]] || continue
+      # A user's own link elsewhere into ~/.agents is not the installer's.
+      case "$(readlink "$d")" in
+        "$AGENTS/adapters/opencode/skills/"*|"$AGENTS_REAL/adapters/opencode/skills/"*) echo "$d" ;;
+      esac
+    done
+  fi
   if [[ -d "$HOME/.claude/skills" && ! -L "$HOME/.claude/skills" ]]; then
     for d in "$HOME/.claude/skills"/*; do echo "$d"; done
   fi
@@ -92,6 +102,10 @@ done < <(contract_paths)
 # off macOS the install made ~/.claude/skills a real directory of per-skill links; empty now, it would block the old link in step 4
 if [[ -d "$HOME/.claude/skills" && ! -L "$HOME/.claude/skills" ]]; then
   run rmdir "$HOME/.claude/skills" 2>/dev/null || true
+fi
+# the install made this plugins dir; a plugin added since keeps it
+if [[ -e "$META/no-opencode-plugins" && -d "$HOME/.config/opencode/plugins" && ! -L "$HOME/.config/opencode/plugins" ]]; then
+  run rmdir "$HOME/.config/opencode/plugins" 2>/dev/null || true
 fi
 
 step '2. restore ~/.agents'

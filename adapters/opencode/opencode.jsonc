@@ -1,0 +1,24 @@
+{
+  // Only these two things belong here, because for any scalar key this file wins over the user's opencode.json.
+  // plugins: a plugin cannot load other plugins.
+  // Deny rules of plan and review: a global "permissions" allow applies after a plugin's agent rules, and only rules in a config file come after it.
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["cc-safety-net", "envsitter-guard", "opencode-notify"],
+  "agents": {
+    "plan": {
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "*", "effect": "deny" }
+      ]
+    },
+    "review": {
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "webfetch", "resource": "*", "effect": "deny" },
+        { "action": "todowrite", "resource": "*", "effect": "deny" }
+      ]
+    }
+  }
+}

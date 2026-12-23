@@ -17,6 +17,9 @@ FAIL=0
 TMP=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$TMP"' EXIT
 
+# The real binary, resolved before PATH changes and past any version-manager shim.
+NODE=$(node -p process.execPath 2>/dev/null || true)
+
 # PATH with any real `codex` hidden: a directory that holds one is replaced by links to everything else in it.
 codex_free_path () { # scratch dir
   local dir entry out="" n=0 IFS=:
@@ -156,7 +159,9 @@ expect_link "$H1/.claude/kb" "$A/kb"
 expect_link "$H1/.mcp.json" "$C/mcp.json"
 expect_link "$H1/.opencode/kb" "$A/kb"
 O="$A/adapters/opencode"
-for f in AGENTS.md settings.json opencode.json; do expect_link "$H1/.config/opencode/$f" "$O/$f"; done
+for f in AGENTS.md settings.json opencode.jsonc; do expect_link "$H1/.config/opencode/$f" "$O/$f"; done
+expect_link "$H1/.config/opencode/plugins/mnemosyne" "$O/plugin"
+check 'opencode.json is not linked' test ! -e "$H1/.config/opencode/opencode.json" -a ! -L "$H1/.config/opencode/opencode.json"
 for d in skills snippet learnings; do expect_link "$H1/.config/opencode/$d" "$O/$d"; done
 for d in sessions learnings logs ideas costs; do check "~/.claude/$d exists" test -d "$H1/.claude/$d"; done
 check 'no ~/.claude/AGENTS.md' test ! -e "$H1/.claude/AGENTS.md"
@@ -913,6 +918,276 @@ codex_home "$HD"
 fail_shim "$TMP/shim-mkdir-skills" mkdir "$HD/$DOT/skills"
 codex_failed_run 'failed mkdir of the skills dir' "$HD" "$TMP/shim-mkdir-skills" "could not create $HD/$DOT/skills: skills not linked"
 check 'codex: failed mkdir of the skills dir: none is created' test ! -e "$HD/$DOT/skills"
+
+echo '== opencode: the user keeps opencode.json, ours holds only plugins and deny rules'
+jsonc_check () { # jq filter
+  grep -v '^[[:space:]]*//' "$ROOT/adapters/opencode/opencode.jsonc" | jq -e "$1"
+}
+check 'opencode.jsonc has only $schema, agents and plugins' jsonc_check 'keys == ["$schema", "agents", "plugins"]'
+check 'opencode.jsonc agents: only plan and review, only permissions' jsonc_check '.agents | keys == ["plan", "review"] and all(.[]; keys == ["permissions"])'
+check 'opencode.jsonc agents: the deny rules' jsonc_check '.agents | map_values(.permissions) == ({plan: ["edit", "shell"], review: ["edit", "shell", "subagent", "webfetch", "todowrite"]} | map_values(map({action: ., resource: "*", effect: "deny"})))'
+
+HOC="$TMP/oc-clone"
+make_home "$HOC"
+OC=$(cd "$HOC/Code/shell/mnemosyne" && pwd -P)
+oc_home () { # home: an opencode config dir, installed from $OC
+  mkdir -p "$1/.config/opencode"
+}
+oc_run () { # home, output file, install.sh args...
+  local home="$1" out="$2"; shift 2
+  HOME="$home" MNEMOSYNE_OWNER_ROOT="${OC_OWNER-}" "$OC/adapters/opencode/install.sh" "$@" > "$out" 2>&1 || fail "opencode install failed in $home"
+}
+oc_link_ours () { ln -s "$OC/adapters/opencode/opencode.json" "$1/.config/opencode/opencode.json"; }
+plain_file () { # path, content
+  [[ -f "$1" && ! -L "$1" && "$(cat "$1")" == "$2" ]]
+}
+
+H="$TMP/oc-user"; oc_home "$H"; C="$H/.config/opencode"
+echo '{"update":"disable"}' > "$C/opencode.json"
+cp "$C/opencode.json" "$TMP/oc-user.json"
+oc_run "$H" "$TMP/oc-user.out"
+check 'opencode: a regular opencode.json is byte-identical' cmp -s "$C/opencode.json" "$TMP/oc-user.json"
+check 'opencode: it is still a regular file' test ! -L "$C/opencode.json"
+check 'opencode: no backup of it is made' test -z "$(find "$C" -name 'opencode.json.pre-*')"
+expect_link "$C/plugins/mnemosyne" "$OC/adapters/opencode/plugin"
+expect_link "$C/opencode.jsonc" "$OC/adapters/opencode/opencode.jsonc"
+
+H="$TMP/oc-restore"; oc_home "$H"; C="$H/.config/opencode"
+oc_link_ours "$H"
+echo mine > "$C/opencode.json.pre-mnemosyne"
+before=$(snapshot "$H")
+oc_run "$H" "$TMP/oc-restore-dry.out" --dry-run
+check 'opencode: dry run of a release changes nothing' test "$before" = "$(snapshot "$H")"
+check 'opencode: dry run says would restore' grep -qF "would restore $C/opencode.json.pre-mnemosyne to $C/opencode.json" "$TMP/oc-restore-dry.out"
+oc_run "$H" "$TMP/oc-restore.out"
+check 'opencode: .pre-mnemosyne is restored' plain_file "$C/opencode.json" mine
+check 'opencode: the restored backup is gone' test ! -e "$C/opencode.json.pre-mnemosyne"
+check 'opencode: the repo file is not written through the link' cmp -s "$ROOT/adapters/opencode/opencode.json" "$OC/adapters/opencode/opencode.json"
+before=$(snapshot "$H")
+oc_run "$H" "$TMP/oc-restore2.out"
+check 'opencode: second run after a release changes nothing' test "$before" = "$(snapshot "$H")"
+
+H="$TMP/oc-oldname"; oc_home "$H"; C="$H/.config/opencode"
+oc_link_ours "$H"
+echo oldest > "$C/opencode.json.pre-agent-home"
+oc_run "$H" "$TMP/oc-oldname.out"
+check 'opencode: .pre-agent-home alone is restored' plain_file "$C/opencode.json" oldest
+
+H="$TMP/oc-many"; oc_home "$H"; C="$H/.config/opencode"
+oc_link_ours "$H"
+echo oldest > "$C/opencode.json.pre-agent-home"
+echo plain > "$C/opencode.json.pre-mnemosyne"
+echo first > "$C/opencode.json.pre-mnemosyne.20260101000000"
+echo newest > "$C/opencode.json.pre-mnemosyne.20260202000000"
+oc_run "$H" "$TMP/oc-many.out"
+check 'opencode: the newest backup is restored' plain_file "$C/opencode.json" newest
+check 'opencode: the other backups stay' test "$(cat "$C/opencode.json.pre-agent-home" "$C/opencode.json.pre-mnemosyne" "$C/opencode.json.pre-mnemosyne.20260101000000" | tr '\n' ' ')" = 'oldest plain first '
+check 'opencode: the other backups are named' grep -q "other backups left in place:.*pre-agent-home.*pre-mnemosyne .*20260101000000" "$TMP/oc-many.out"
+
+H="$TMP/oc-nobackup"; oc_home "$H"; C="$H/.config/opencode"
+oc_link_ours "$H"
+before=$(snapshot "$H")
+oc_run "$H" "$TMP/oc-nobackup-dry.out" --dry-run
+check 'opencode: dry run of a removal changes nothing' test "$before" = "$(snapshot "$H")"
+check 'opencode: dry run says would remove' grep -qF "would remove link $C/opencode.json" "$TMP/oc-nobackup-dry.out"
+oc_run "$H" "$TMP/oc-nobackup.out"
+check 'opencode: our link without a backup is removed' test ! -e "$C/opencode.json" -a ! -L "$C/opencode.json"
+
+H="$TMP/oc-foreign"; oc_home "$H"; C="$H/.config/opencode"
+echo theirs > "$TMP/oc-theirs.json"
+ln -s "$TMP/oc-theirs.json" "$C/opencode.json"
+echo mine > "$C/opencode.json.pre-mnemosyne"
+echo theirs > "$C/opencode.jsonc"
+mkdir -p "$C/plugins/other"
+echo x > "$C/plugins/other/index.js"
+oc_run "$H" "$TMP/oc-foreign.out"
+check 'opencode: a foreign opencode.json link stays' test "$(readlink "$C/opencode.json")" = "$TMP/oc-theirs.json"
+check 'opencode: its backup stays' plain_file "$C/opencode.json.pre-mnemosyne" mine
+check 'opencode: a foreign opencode.jsonc stays' plain_file "$C/opencode.jsonc" theirs
+check 'opencode: no backup of the jsonc' test -z "$(find "$C" -name 'opencode.jsonc.*')"
+for name in cc-safety-net envsitter-guard opencode-notify; do
+  check "opencode: hint for $name" grep -qF "opencode plugin add $name" "$TMP/oc-foreign.out"
+done
+check 'opencode: hint to copy the agents block' grep -qF "copy the \"agents\" block from $OC/adapters/opencode/opencode.jsonc" "$TMP/oc-foreign.out"
+check 'opencode: a foreign plugin is untouched' plain_file "$C/plugins/other/index.js" x
+expect_link "$C/plugins/mnemosyne" "$OC/adapters/opencode/plugin"
+
+H="$TMP/oc-plugfile"; oc_home "$H"; C="$H/.config/opencode"
+echo x > "$C/plugins"
+oc_run "$H" "$TMP/oc-plugfile.out"
+check 'opencode: a plugins file stays' plain_file "$C/plugins" x
+check 'opencode: a plugins file warns' grep -q 'WARN.*plugins is not a directory' "$TMP/oc-plugfile.out"
+expect_link "$C/opencode.jsonc" "$OC/adapters/opencode/opencode.jsonc"
+check 'opencode: no hint for our own jsonc' bash -c '! grep -q "plugin add" "$1"' _ "$TMP/oc-plugfile.out"
+
+H="$TMP/oc-stale"; oc_home "$H"; C="$H/.config/opencode"
+ln -s /gone/old-clone/adapters/opencode/opencode.json "$C/opencode.json"
+echo mine > "$C/opencode.json.pre-mnemosyne"
+oc_run "$H" "$TMP/oc-stale.out"
+check 'opencode: a dangling old-clone link is released' plain_file "$C/opencode.json" mine
+
+H="$TMP/oc-oldlayout"; oc_home "$H"; C="$H/.config/opencode"
+ln -s /gone/dotfiles/opencode/.opencode/opencode.json "$C/opencode.json"
+echo mine > "$C/opencode.json.pre-mnemosyne"
+oc_run "$H" "$TMP/oc-oldlayout.out"
+check 'opencode: a dangling old dotfiles link is released' plain_file "$C/opencode.json" mine
+
+# The user's own dangling link into the old default dir is not ours to delete.
+theirs="$TMP/${DOT}/my/opencode.json"
+H="$TMP/oc-dotlink"; oc_home "$H"; C="$H/.config/opencode"
+ln -s "$theirs" "$C/opencode.json"
+oc_run "$H" "$TMP/oc-dotlink.out"
+check 'opencode: a foreign dangling link stays' test "$(readlink "$C/opencode.json")" = "$theirs"
+echo mine > "$C/opencode.json.pre-mnemosyne"
+oc_run "$H" "$TMP/oc-dotlink2.out"
+check 'opencode: a foreign dangling link stays beside a backup' test "$(readlink "$C/opencode.json")" = "$theirs"
+check 'opencode: and the backup is not consumed' plain_file "$C/opencode.json.pre-mnemosyne" mine
+
+LIVE="$TMP/oc-live-clone"
+mkdir -p "$LIVE/kb" "$LIVE/adapters/opencode"
+touch "$LIVE/kb/search-kb.sh"
+echo theirs > "$LIVE/adapters/opencode/opencode.json"
+H="$TMP/oc-takeover"; oc_home "$H"; C="$H/.config/opencode"
+ln -s "$LIVE/adapters/opencode/opencode.json" "$C/opencode.json"
+echo mine > "$C/opencode.json.pre-mnemosyne"
+before=$(snapshot "$H")
+OC_OWNER="$LIVE" oc_run "$H" "$TMP/oc-takeover-other.out"
+check 'opencode: a live clone that owns keeps its link' test "$before" = "$(snapshot "$H")"
+OC_OWNER="$OC" oc_run "$H" "$TMP/oc-takeover.out"
+check 'opencode: a taken-over live clone link is released' plain_file "$C/opencode.json" mine
+check 'opencode: and it is a regular file' test ! -L "$C/opencode.json"
+check 'opencode: the other clone is not written through' plain_file "$LIVE/adapters/opencode/opencode.json" theirs
+
+H="$TMP/oc-norepofile"; oc_home "$H"; C="$H/.config/opencode"
+oc_link_ours "$H"
+mv "$OC/adapters/opencode/opencode.json" "$TMP/oc-repo.json"
+oc_run "$H" "$TMP/oc-norepofile.out"
+mv "$TMP/oc-repo.json" "$OC/adapters/opencode/opencode.json"
+check 'opencode: the link is released with the repo file gone' test ! -L "$C/opencode.json"
+
+H="$TMP/oc-other"; oc_home "$H"; C="$H/.config/opencode"
+oc_link_ours "$H"
+echo mine > "$C/opencode.json.pre-mnemosyne"
+before=$(snapshot "$H")
+OC_OWNER="$TMP/other-clone2" oc_run "$H" "$TMP/oc-other.out"
+check 'opencode: another root owns: nothing changes' test "$before" = "$(snapshot "$H")"
+
+H="$TMP/oc-skills"; oc_home "$H"; C="$H/.config/opencode"
+mkdir -p "$C/skills/deslop"
+echo theirs > "$C/skills/deslop/SKILL.md"
+ln -s "$OC/adapters/opencode/skills/removed-skill" "$C/skills/removed-skill"
+ln -s /gone/other/thing "$C/skills/foreign-link"
+oc_run "$H" "$TMP/oc-skills.out"
+check 'opencode: a real skills dir stays one' test -d "$C/skills" -a ! -L "$C/skills"
+for skill in "$OC"/adapters/opencode/skills/*; do
+  [[ "${skill##*/}" == deslop ]] || expect_link "$C/skills/${skill##*/}" "$skill"
+done
+check 'opencode: a foreign skill of the same name stays' plain_file "$C/skills/deslop/SKILL.md" theirs
+check 'opencode: a dangling link to a removed skill is dropped' test ! -L "$C/skills/removed-skill"
+check 'opencode: a foreign dangling skill link stays' test -L "$C/skills/foreign-link"
+before=$(snapshot "$H")
+oc_run "$H" "$TMP/oc-skills2.out"
+check 'opencode: second run with a real skills dir changes nothing' test "$before" = "$(snapshot "$H")"
+if [[ "$(id -u)" != 0 ]]; then
+  H="$TMP/oc-rodir"; oc_home "$H"; C="$H/.config/opencode"
+  mkdir -p "$C/skills"
+  chmod 555 "$C/skills"
+  oc_run "$H" "$TMP/oc-rodir.out"
+  chmod 755 "$C/skills"
+  check 'opencode: an unwritable skills dir warns' grep -q 'WARN.*is not writable: skills not linked' "$TMP/oc-rodir.out"
+  check 'opencode: and the install goes on' grep -q 'opencode configuration installed' "$TMP/oc-rodir.out"
+
+  H="$TMP/oc-roplug"; oc_home "$H"; C="$H/.config/opencode"
+  mkdir -p "$C/plugins"
+  chmod 555 "$C/plugins"
+  oc_run "$H" "$TMP/oc-roplug-dry.out" --dry-run
+  oc_run "$H" "$TMP/oc-roplug.out"
+  chmod 755 "$C/plugins"
+  for out in oc-roplug-dry oc-roplug; do
+    check "opencode: $out warns" grep -q 'WARN.*plugins is not writable: mnemosyne plugin not linked' "$TMP/$out.out"
+  done
+  check 'opencode: unwritable plugins: no plugin link' test ! -L "$C/plugins/mnemosyne"
+  for f in AGENTS.md settings.json opencode.jsonc; do expect_link "$C/$f" "$OC/adapters/opencode/$f"; done
+  for d in skills snippet learnings; do expect_link "$C/$d" "$OC/adapters/opencode/$d"; done
+
+  rmdir "$C/plugins"
+  chmod 555 "$C"
+  oc_run "$H" "$TMP/oc-noplug-dry.out" --dry-run
+  oc_run "$H" "$TMP/oc-noplug.out"
+  chmod 755 "$C"
+  for out in oc-noplug-dry oc-noplug; do
+    check "opencode: $out warns" grep -q 'WARN.*opencode is not writable: mnemosyne plugin not linked' "$TMP/$out.out"
+    check "opencode: $out goes on" grep -q 'opencode configuration installed' "$TMP/$out.out"
+  done
+fi
+
+echo '== opencode plugin content'
+if [[ -z "$NODE" ]]; then
+  echo '  node not installed, skipped'
+else
+  P="$TMP/oc-plugin"
+  mkdir -p "$P/node_modules/@opencode/plugin"
+  cp "$ROOT/adapters/opencode/plugin/index.js" "$P/index.js"
+  echo '{"type":"module"}' > "$P/package.json"
+  echo '{"type":"module","exports":"./index.js"}' > "$P/node_modules/@opencode/plugin/package.json"
+  echo 'export const Plugin = { define: (plugin) => plugin };' > "$P/node_modules/@opencode/plugin/index.js"
+  cat > "$P/check.js" <<'EOF'
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import plugin from "./index.js";
+
+const [name, configPath] = process.argv.slice(2);
+const sentinel = { action: "sentinel", resource: "*", effect: "allow" };
+const userMcp = { type: "local", command: ["mine"] };
+
+async function run(servers) {
+  const agents = {};
+  let model;
+  await plugin.setup({
+    agent: { transform: async (fn) => fn({ update: (id, apply) => apply((agents[id] ??= { permissions: [sentinel] })) }) },
+    model: { transform: async (fn) => fn({ default: { set: (providerID, id) => (model = providerID + "/" + id) } }) },
+    mcp: { transform: async (fn) => fn({ get: (key) => servers.get(key), set: (key, value) => servers.set(key, value) }) },
+  });
+  return { agents, model, servers };
+}
+
+const { agents, model, servers } = await run(new Map());
+if (name === "shape") {
+  assert.equal(plugin.id, "mnemosyne");
+  assert.deepEqual(Object.keys(agents).sort(), ["build", "plan", "review"]);
+  for (const agent of Object.values(agents)) assert.deepEqual(agent.permissions[0], sentinel);
+} else if (name === "config-denies") {
+  const source = readFileSync(configPath, "utf8").replace(/^\s*\/\/.*$/gm, "");
+  for (const [id, { permissions }] of Object.entries(JSON.parse(source).agents)) {
+    assert.deepEqual(permissions, agents[id].permissions.filter((rule) => rule.effect === "deny"), id);
+  }
+} else if (name === "user-mcp") {
+  const kept = await run(new Map([["aws-mcp", userMcp]]));
+  assert.equal(kept.servers.get("aws-mcp"), userMcp);
+} else {
+  // Parity with the V1 opencode.json; drop this block when that file goes.
+  const config = JSON.parse(readFileSync(configPath, "utf8"));
+  const action = (key) => ({ bash: "shell", task: "subagent" })[key] ?? key;
+  if (name === "model") assert.equal(model, config.model);
+  else if (name === "mcp") assert.deepEqual(servers.get("aws-mcp").command, config.mcp["aws-mcp"].command);
+  else {
+    const want = config.agent[name];
+    const got = agents[name];
+    assert.equal(got.description, want.description);
+    assert.equal(got.mode, want.mode);
+    assert.equal(got.model.providerID + "/" + got.model.id, want.model);
+    assert.deepEqual(
+      got.permissions.slice(1),
+      Object.entries(want.permission).map(([key, effect]) => ({ action: action(key), resource: "*", effect })),
+    );
+  }
+}
+EOF
+  for name in shape build plan review model mcp user-mcp; do
+    check "opencode plugin: $name" "$NODE" "$P/check.js" "$name" "$ROOT/adapters/opencode/opencode.json"
+  done
+  check 'opencode plugin: opencode.jsonc repeats its deny rules' "$NODE" "$P/check.js" config-denies "$ROOT/adapters/opencode/opencode.jsonc"
+fi
 
 echo "Passed: $PASS, Failed: $FAIL"
 [[ "$FAIL" -eq 0 ]]

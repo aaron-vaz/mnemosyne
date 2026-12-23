@@ -86,11 +86,22 @@ run_queries () { # agents dir, output dir
 }
 
 list_links () { # path<TAB>target for every harness link
+  local d src
   {
     [[ -d "$HOME/.claude/" ]] && find "$HOME/.claude/" -maxdepth 1 -type l
     [[ -d "$HOME/.claude/skills" && ! -L "$HOME/.claude/skills" ]] && find "$HOME/.claude/skills" -maxdepth 1 -type l
     [[ -d "$HOME/.opencode/" ]] && find "$HOME/.opencode/" -maxdepth 1 -type l
     [[ -d "$HOME/.config/opencode/" ]] && find "$HOME/.config/opencode/" -maxdepth 1 -type l
+    # Only what the installer manages: a user's own nested link must be neither recorded nor removed.
+    d="$HOME/.config/opencode/plugins"
+    if [[ -d "$d" && ! -L "$d" && -w "$d" && -x "$d" && -L "$d/mnemosyne" ]]; then echo "$d/mnemosyne"; fi
+    d="$HOME/.config/opencode/skills"
+    # A link in an unwritable dir cannot be removed; verify warns about it instead.
+    if [[ -d "$d" && ! -L "$d" && -w "$d" && -x "$d" ]]; then
+      for src in "$SCRIPT_DIR"/adapters/opencode/skills/*; do
+        if [[ -e "$src" && -L "$d/${src##*/}" ]]; then echo "$d/${src##*/}"; fi
+      done
+    fi
     [[ -d "$CODEX_DIR/" ]] && find "$CODEX_DIR/" -maxdepth 1 -type l
     [[ -L "$HOME/.mcp.json" ]] && echo "$HOME/.mcp.json"
     true
@@ -130,11 +141,21 @@ contract_links () {
     printf '%s\t%s\n' "$HOME/.opencode/kb" "$root/kb"
   fi
   if [[ -d "$HOME/.config/opencode" ]]; then
-    for f in AGENTS.md settings.json opencode.json oh-my-opencode.json; do
+    for f in AGENTS.md settings.json opencode.jsonc oh-my-opencode.json; do
       if [[ -f "$o/$f" ]]; then printf '%s\t%s\n' "$HOME/.config/opencode/$f" "$o/$f"; fi
     done
+    if [[ -d "$o/plugin" ]]; then printf '%s\t%s\n' "$HOME/.config/opencode/plugins/mnemosyne" "$o/plugin"; fi
     for d in skills kb snippet learnings; do
-      if [[ -d "$o/$d" ]]; then printf '%s\t%s\n' "$HOME/.config/opencode/$d" "$o/$d"; fi
+      local dst="$HOME/.config/opencode/$d" src
+      if [[ "$d" == skills && -d "$dst" && ! -L "$dst" ]]; then
+        if [[ -w "$dst" && -x "$dst" ]]; then
+          for src in "$o"/skills/*; do
+            if [[ -e "$src" ]]; then printf '%s\t%s\n' "$dst/${src##*/}" "$src"; fi
+          done
+        fi
+      elif [[ -d "$o/$d" ]]; then
+        printf '%s\t%s\n' "$dst" "$o/$d"
+      fi
     done
   fi
   if [[ -d "$CODEX_DIR" && -f "$root/adapters/codex/AGENTS.md" ]]; then
@@ -191,6 +212,7 @@ else
   say 'kb/private: absent'
 fi
 
+OC="$HOME/.config/opencode"
 if [[ "$DRY_RUN" == 1 ]]; then
   say "would create $META and record: search-kb baselines (${#QUERIES[@]} queries), the private HEAD, every harness link"
   say 'harness links that would be recorded:'
@@ -203,6 +225,7 @@ else
   printf '%s\n' "$OLD_ROOT" > "$META/old-root"
   printf '%s\n' "$SOURCE" > "$META/source"
   printf '%s\n' "$PRE" > "$META/pre-move-path"
+  if [[ ! -e "$OC/plugins" && ! -L "$OC/plugins" ]]; then touch "$META/no-opencode-plugins"; fi
   list_links > "$META/links.tsv"
   if [[ -e "$PRIV/.git" ]]; then git -C "$PRIV" rev-parse HEAD > "$META/private-head"; else echo none > "$META/private-head"; fi
   run_queries "$AGENTS" "$META/baseline"
@@ -363,9 +386,38 @@ else
   if [[ -z "$(git -C "$PRIV" status --porcelain)" ]]; then ok 'kb/private clean'; else nok 'kb/private is dirty'; fi
 fi
 
+# Items the opencode installer links only into a free path.
+oc_user_item () {
+  case "$1" in
+    "$OC/opencode.jsonc"|"$OC/plugins/mnemosyne"|"$OC/skills"|"$OC/skills/"*) return 0 ;;
+  esac
+  return 1
+}
+# The directory that keeps the installer from making the plugin link, if any.
+oc_plugin_blocker () {
+  local d="$OC/plugins"
+  [[ -d "$d" ]] || d="$OC"
+  if [[ ! -w "$d" || ! -x "$d" ]]; then echo "$d"; fi
+}
+# True when $1 is a link to something that is not this item in any mnemosyne tree.
+foreign_link () { # path, expected source
+  local target
+  [[ -L "$1" ]] || return 1
+  target=$(readlink "$1")
+  [[ "$target" != "$2" && "$target" != */"${2#"$AGENTS_REAL"/}" ]] && ! in_old_root "$target"
+}
+
 while IFS=$'\t' read -r dst src; do
   if [[ -L "$dst" && "$(readlink "$dst")" == "$src" && -e "$dst" ]]; then
     ok "$dst"
+  elif [[ "$dst" == "$OC/plugins/mnemosyne" && ( -e "$OC/plugins" || -L "$OC/plugins" ) && ! -d "$OC/plugins" ]]; then
+    say "WARN: $OC/plugins is not a directory; plugin not linked, left as is"
+  elif [[ "$dst" == "$OC/plugins/mnemosyne" && -n "$(oc_plugin_blocker)" ]]; then
+    say "WARN: $(oc_plugin_blocker) is not writable; plugin not linked, left as is"
+  elif oc_user_item "$dst" && foreign_link "$dst" "$src"; then
+    say "WARN: $dst is a link to $(readlink "$dst"); install never replaces it, left as is"
+  elif oc_user_item "$dst" && [[ -f "$dst" && ! -L "$dst" ]]; then
+    say "WARN: $dst is a real file or directory; install never overwrites it, left as is"
   elif [[ "$dst" == "$CODEX_DIR/AGENTS.md" && -L "$dst" && "$(readlink "$dst")" != */adapters/codex/AGENTS.md ]]; then
     say "WARN: $dst is a link to $(readlink "$dst"); install never replaces it, left as is"
   elif [[ "$dst" == "$CODEX_DIR/AGENTS.md" && -d "$dst" && ! -L "$dst" ]]; then
@@ -384,6 +436,20 @@ while IFS=$'\t' read -r dst src; do
     nok "$dst should resolve to $src (is: $(readlink "$dst" 2>/dev/null || echo 'not a link'))"
   fi
 done < <(contract_links "$AGENTS_REAL")
+
+# A real skills or plugins dir has no row of its own, so its leftover links are reported here.
+if [[ -d "$OC/skills" && ! -L "$OC/skills" && ( ! -w "$OC/skills" || ! -x "$OC/skills" ) ]]; then
+  say "WARN: $OC/skills is not writable; skills not linked, left as is"
+fi
+for d in "$OC/skills" "$OC/plugins"; do
+  [[ -d "$d" && ! -L "$d" ]] || continue
+  while IFS= read -r nested; do
+    nested_target=$(readlink "$nested")
+    if in_old_root "$nested_target"; then
+      say "WARN: $nested -> $nested_target left pointing into the old root"
+    fi
+  done < <(find "$d" -mindepth 1 -maxdepth 1 -type l | sort)
+done
 
 if [[ -e "$HOME/.claude/AGENTS.md" || -L "$HOME/.claude/AGENTS.md" ]]; then
   nok '~/.claude/AGENTS.md still exists (loads the global instructions twice)'
