@@ -758,7 +758,7 @@ What to do for each card (the pane and the report show the same fix as a Fix lin
 ## Read or reset the events log
 
 - Location: `${XDG_STATE_HOME:-$HOME/.local/state}/mnemosyne/monitor/events.log`. `KB_EVENTS_LOG` moves it; `KB_EVENTS=off` stops all writes. Nothing is written when the path is inside the clone.
-- Format: TSV, one row an event, version 1, 14 columns: `ts`, `v`, `event` (push, guard, search, open, hook), `kind`, `actor` (agent, cli, hook, reviewer, monitor), `harness`, `session`, `agent`, `project`, `status`, `ms`, `n`, `slugs`, `detail`. The writers are `kb/kb_events.py` and `kb/kb-events.sh`.
+- Format: TSV, one row an event, version 1, 14 columns: `ts`, `v`, `event` (push, guard, search, open, hook, sync, review), `kind`, `actor` (agent, cli, hook, reviewer, monitor), `harness`, `session`, `agent`, `project`, `status`, `ms`, `n`, `slugs`, `detail`. The writers are `kb/kb_events.py` and `kb/kb-events.sh`.
 - Rotation: `kb/mnemosyne snapshot` moves the log to `events.log.1`, `.2` and `.3` at 5 MB and drops the oldest. The SessionStart poke runs it, so a machine with sessions rotates by itself.
 - What a row holds: time, event, actor, id prefixes (session and agent, at most 12 characters), project name, status, duration, counts, entry slugs, tags, action names, and a search query of at most 120 characters. It never holds prompts, transcripts, tool input, commands, file paths, entry bodies or tokens.
 - Read it with `less`, `cut -f` or `awk -F'\t'`. Usage figures count only the `agent` and `cli` actors.
@@ -767,6 +767,47 @@ What to do for each card (the pane and the report show the same fix as a Fix lin
   ```bash
   rm -f "${XDG_STATE_HOME:-$HOME/.local/state}"/mnemosyne/monitor/{events.log*,health.json,health.lock,report.html}
   ```
+
+## Extend the review rules
+
+The `change-reviewer` agent reads three layers. Step 4 of the `self-review` skill applies the machine and repo layers on top of its own checks. You can extend them for one machine or one repo without an edit to this repo.
+
+| Layer | Where | Applies to |
+|-------|-------|------------|
+| base | `adapters/claude/agents/change-reviewer.md` | every `change-reviewer` review; `self-review` does not read it |
+| machine | every `*.md` in `${MNEMOSYNE_REVIEW_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/mnemosyne/review}` | this machine; a rule can name the repos it applies to. Never tracked here |
+| repo | `REVIEW.md` at the root of the reviewed repo | that repo, once the file is on the source ref (below) |
+
+The source of `REVIEW.md` is never the branch under review. `change-reviewer` reads it from the base when the base is a commit on the origin default branch, or another branch (a stacked parent); else from the origin default branch. With no safe source it warns and loads no repo rules. `self-review` reads it from `<base>` when a commit range starts on the default branch, else from the default branch.
+
+The layers only add: checks, blocking classes, what to skip among Notes, and project context. They cannot remove or downgrade a base blocking class, change the verdict words, labels, count line, report file rule or read-only rule, or make the reviewer run commands that the brief does not allow. This keeps verdicts comparable, and a repo cannot weaken its own review.
+
+Example `~/.config/mnemosyne/review/service-rules.md`:
+
+```markdown
+# Extra review rules
+
+Context: services here run behind a gateway that does authentication.
+
+- Check that each new config key has a default.
+- Blocking: a database migration with no rollback step.
+- Skip Notes about import order.
+- Repos `example-api` only: blocking: a change to a public response field with no version bump.
+```
+
+## Record and read review outcomes
+
+Outcomes measure reviewer accuracy. After triage of a code review, record the number of findings for each result: fixed = changed because of the finding, rejected = the finding was wrong, left = not acted on. Count each finding once, in the review that first raised it.
+
+```bash
+kb/mnemosyne outcome --blocking-fixed 2 --note-rejected 1 --note-left 3   # flags: --{blocking,note}-{fixed,rejected,left} N
+kb/mnemosyne outcome --stats [--days 30] [--project NAME]                 # accuracy = fixed / (fixed + rejected)
+```
+
+- `--project` defaults to the name of the main git checkout (a worktree reports the repo name), else the current directory name. `--stats` with no `--project` sums all projects.
+- Each non-zero count is one row in the events log ([Read or reset the events log](#read-or-reset-the-events-log)): event `review`, kind such as `blocking-fixed`, actor `monitor` (so it is not a usage figure), `n` the count. No finding text is stored.
+- The command says when nothing is written: `KB_EVENTS=off` exits 0, an unwritable log exits 1.
+- Stats cover only what the log still holds (a reset or a rotation drops old rows).
 
 ## Run tests
 
@@ -781,7 +822,7 @@ bash tests/test-docs.sh
 bash tests/test-relocatable.sh                      # install from a clone at its own path, the stable symlink, the delegation hook, --adopt and the private store move
 (cd kb && bash test-search-kb.sh && bash test-audit-kb.sh && bash test-kbentry.sh)
 bash kb/test-learn.sh                                 # kb-learn, once per interpreter
-bash kb/test-events.sh                                # the events log writers, once per interpreter
+bash kb/test-events.sh                                # the events log writers and mnemosyne outcome, once per interpreter
 bash kb/test-mnemosyne.sh                             # the health monitor and the sync (kb/mnemosyne), once per interpreter
 bash adapters/claude/tests/mods-mechanical.sh         # the two mods: validate, test, capability pins; skips without claude 2.1.326 or newer
 bash kb/test-learn-eval.sh                            # the reviewer recall eval, the judge eval and the curate eval, offline (the real evals cost money)

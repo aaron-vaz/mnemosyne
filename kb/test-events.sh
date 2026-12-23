@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# test-events.sh: tests for kb-events.sh (bash) and kb_events.py (once per Python interpreter).
+# test-events.sh: tests for kb-events.sh (bash), kb_events.py and review_outcome.py (once per Python interpreter).
 # Everything runs in a temp dir; the real events log is never touched.
 # Usage: bash test-events.sh
 
@@ -56,6 +56,10 @@ check "defaults row" $'2026-01-02T03:04:05Z\t1\tpush\tsession\tcli\t-\t-\t-\t-\t
 newlog
 kb_event sync run ok
 check "sync event writes a row" sync "$(field 3)"
+
+newlog
+kb_event review note-left ok 0 2
+check "review event writes a row" "review note-left 2" "$(field 3) $(field 4) $(field 12)"
 
 newlog
 kb_event hook kb.sh skipped 0 0 "" "" "sess/ion-1234567890" "ag ent" proj claude monitor
@@ -160,7 +164,7 @@ done
 
 run_python () {
   local py=$1 out
-  if out=$(cd "$SCRIPT_DIR" && KB_EVENTS_LOG="$BASE/py/events.log" "$py" -W error::DeprecationWarning -m unittest test_kb_events 2>&1); then
+  if out=$(cd "$SCRIPT_DIR" && KB_EVENTS_LOG="$BASE/py/events.log" "$py" -W error::DeprecationWarning -m unittest test_kb_events test_review_outcome 2>&1); then
     check "unittest under $py ($("$py" -V 2>&1))" 0 0
   else
     echo "$out"

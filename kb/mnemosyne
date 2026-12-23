@@ -14,5 +14,10 @@ if [[ "${1:-}" == sync ]]; then
   exec "${KB_HEALTH_PYTHON:-python3}" -I -B "$here/health/sync.py" "$@"
 fi
 
+if [[ "${1:-}" == outcome ]]; then
+  shift
+  exec "${KB_HEALTH_PYTHON:-python3}" -I -B "$here/review_outcome.py" "$@"
+fi
+
 # -B: the SessionStart hook runs this, and it may not write bytecode into the clone.
 exec "${KB_HEALTH_PYTHON:-python3}" -I -B "$here/health/cli.py" "$@"

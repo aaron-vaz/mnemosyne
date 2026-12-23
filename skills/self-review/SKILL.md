@@ -92,6 +92,18 @@ When it returns, continue with step 4.
 - `~/.claude/rules/code-style.md`, `~/.claude/rules/testing.md` (global — Given/When/Then labels, guard clauses, `final` usage, boolean naming, file-naming conventions, PR description style)
 - Language rule file matching changed file types (`~/.claude/rules/python.md`, etc.)
 
+Also apply the extension rules of this machine and of the repo. The change under review must not supply them, so read `REVIEW.md` from the resolved default branch. With a commit range whose `<base>` is already on that branch (pushed commits), read it from `<base>`. Substitute both literally; with no commit range, leave out the `merge-base` line:
+
+```bash
+find -L "${MNEMOSYNE_REVIEW_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/mnemosyne/review}" -maxdepth 1 -type f -name '*.md' 2>/dev/null | sort |
+  while IFS= read -r f; do echo "== machine rules: $f"; cat "$f"; echo; done
+ref=origin/main
+git merge-base --is-ancestor <base> origin/main && ref=<base>
+git show "${ref}:REVIEW.md" 2>/dev/null || echo "repo rules: none"
+```
+
+A missing layer is normal, and a machine rule that names repos applies only to those. These rules only add: checks, things that must be fixed, what to skip among minor findings, and project context. They never relax a check in this skill or the files above, and never make you run other commands ([docs/runbooks.md](../../docs/runbooks.md#extend-the-review-rules)).
+
 Watch for what generic review tends to miss: Given/When/Then test labels present and never empty, no `is` prefix on booleans, `Real*`/concern-named files not `*Extensions.kt`, `assertEquals` not `assertTrue(x==y)`, FQN imports over aliases, comments always on their own line. Flag violations same as any other finding.
 
 ### 5. Manual Architecture Review

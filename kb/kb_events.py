@@ -23,7 +23,7 @@ if _HERE not in sys.path:
 import paths  # noqa: E402
 
 FIELDS = ("ts", "v", "event", "kind", "actor", "harness", "session", "agent", "project", "status", "ms", "n", "slugs", "detail")
-EVENTS = ("push", "guard", "search", "open", "hook", "sync")
+EVENTS = ("push", "guard", "search", "open", "hook", "sync", "review")
 ACTORS = ("agent", "cli", "hook", "reviewer", "monitor")
 STATUSES = ("ok", "empty", "late", "partial", "timeout", "error", "skipped")
 USAGE_ACTORS = ("agent", "cli")
@@ -123,13 +123,13 @@ def _make_dirs(directory):
 
 def record(event, kind, status, ms=0, n=0, slugs=(), detail="", session=None, agent=None,
            project=None, harness=None, actor=None, environ=None):
-    """Append one row. Never raises, never prints."""
+    """Append one row; True when the whole row was written. Never raises, never prints."""
     try:
         env = _env(environ)
         if env.get("KB_EVENTS") == "off":
-            return
+            return False
         if event not in EVENTS or status not in STATUSES:
-            return
+            return False
         if not actor:
             actor = env.get("KB_EVENT_ACTOR")
             if actor not in ACTORS:
@@ -140,10 +140,10 @@ def record(event, kind, status, ms=0, n=0, slugs=(), detail="", session=None, ag
                 else:
                     actor = "cli"
         if actor not in ACTORS:
-            return
+            return False
         path = log_path(environ)
         if _inside_clone(path):
-            return
+            return False
         if not harness:
             harness = "claude" if env.get("CLAUDECODE") else ""
         row = "\t".join((
@@ -155,11 +155,12 @@ def record(event, kind, status, ms=0, n=0, slugs=(), detail="", session=None, ag
         _make_dirs(os.path.dirname(os.path.abspath(path)))
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         try:
-            os.write(fd, row.encode("utf-8", "replace"))
+            data = row.encode("utf-8", "replace")
+            return os.write(fd, data) == len(data)
         finally:
             os.close(fd)
     except Exception:
-        pass
+        return False
 
 
 def _parse(raw):

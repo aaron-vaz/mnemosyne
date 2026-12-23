@@ -116,7 +116,7 @@ _kb_ev_run() {
   local log base ts f_kind f_project f_harness f_session f_agent f_ms f_n f_slugs f_detail
 
   [[ ${KB_EVENTS:-} != off ]] || return 0
-  case $event in push | guard | search | open | hook | sync) ;; *) return 0 ;; esac
+  case $event in push | guard | search | open | hook | sync | review) ;; *) return 0 ;; esac
   case $status in ok | empty | late | partial | timeout | error | skipped) ;; *) return 0 ;; esac
 
   if [[ -z $actor ]]; then
