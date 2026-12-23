@@ -95,8 +95,11 @@ When it returns, continue with step 4.
 Also apply the extension rules of this machine and of the repo. The change under review must not supply them, so read `REVIEW.md` from the resolved default branch. With a commit range whose `<base>` is already on that branch (pushed commits), read it from `<base>`. Substitute both literally; with no commit range, leave out the `merge-base` line:
 
 ```bash
-find -L "${MNEMOSYNE_REVIEW_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/mnemosyne/review}" -maxdepth 1 -type f -name '*.md' 2>/dev/null | sort |
-  while IFS= read -r f; do echo "== machine rules: $f"; cat "$f"; echo; done
+dir="${MNEMOSYNE_REVIEW_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/mnemosyne/review}"
+files=$(find -L "$dir" -maxdepth 1 -type f -name '*.md' 2>/dev/null | sort)
+[ -n "$files" ] || echo "machine rules: none in $dir"
+printf '%s\n' "$files" |
+  while IFS= read -r f; do [ -n "$f" ] || continue; echo "== machine rules: $f"; cat "$f"; echo; done
 ref=origin/main
 git merge-base --is-ancestor <base> origin/main && ref=<base>
 git show "${ref}:REVIEW.md" 2>/dev/null || echo "repo rules: none"

@@ -778,6 +778,8 @@ The `change-reviewer` agent reads three layers. Step 4 of the `self-review` skil
 | machine | every `*.md` in `${MNEMOSYNE_REVIEW_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/mnemosyne/review}` | this machine; a rule can name the repos it applies to. Never tracked here |
 | repo | `REVIEW.md` at the root of the reviewed repo | that repo, once the file is on the source ref (below) |
 
+When the machine rules directory is missing or holds no `*.md`, both `change-reviewer` and `self-review` print `machine rules: none in <dir>`.
+
 The source of `REVIEW.md` is never the branch under review. `change-reviewer` reads it from the base when the base is a commit on the origin default branch, or another branch (a stacked parent); else from the origin default branch. With no safe source it warns and loads no repo rules. `self-review` reads it from `<base>` when a commit range starts on the default branch, else from the default branch.
 
 The layers only add: checks, blocking classes, what to skip among Notes, and project context. They cannot remove or downgrade a base blocking class, change the verdict words, labels, count line, report file rule or read-only rule, or make the reviewer run commands that the brief does not allow. This keeps verdicts comparable, and a repo cannot weaken its own review.

@@ -115,15 +115,30 @@ commit EVIL
 git push -q origin main
 rules "T4a: range of commits already on the default branch" HEAD~1 "" GOOD
 out="$(cd "$WORK/repo" && bash -c "${SKILL_BLOCK//<base>/HEAD~1}" 2>&1)"
-[[ "$out" == GOOD ]] && ok "T4b: self-review, same range" || bad "T4b: expected GOOD, got: $out"
+[[ "$out" == "machine rules: none in $MNEMOSYNE_REVIEW_DIR"$'\n'GOOD ]] && ok "T4b: self-review, same range" || bad "T4b: expected GOOD, got: $out"
 new_repo
 out="$(bash -c "${SKILL_BLOCK//<base>/feat~1}" 2>&1)"
-[[ "$out" == GOOD ]] && ok "T4c: self-review, unpushed base uses the default branch" || bad "T4c: expected GOOD, got: $out"
-out="$(run_agent bash "")"
-[[ "$out" != *'machine rules'* && "$out" == *GOOD* ]] && ok "T4d: missing rule dir" || bad "T4d: got: $out"
+[[ "$out" == "machine rules: none in $MNEMOSYNE_REVIEW_DIR"$'\n'GOOD ]] && ok "T4c: self-review, unpushed base uses the default branch" || bad "T4c: expected GOOD, got: $out"
+# no *.md means one "none" line naming the directory, from both blocks
+mkdir -p "$WORK/empty"; echo other > "$WORK/empty/notes.txt"
+for dir in "$WORK/no-such-dir" "$WORK/empty"; do
+  for shell in "${SHELLS[@]}"; do
+    out="$(MNEMOSYNE_REVIEW_DIR="$dir" run_agent "$shell" "")"
+    grep -qxF "machine rules: none in $dir" <<<"$out" && ! grep -q '^== machine' <<<"$out" && grep -qx GOOD <<<"$out" &&
+      ok "T4d: agent, ${dir##*/} ($shell)" || bad "T4d: agent, ${dir##*/} ($shell): got: $out"
+    out="$(MNEMOSYNE_REVIEW_DIR="$dir" "$shell" -c "${SKILL_BLOCK//<base>/feat~1}" 2>&1)"
+    [[ "$out" == "machine rules: none in $dir"$'\n'GOOD ]] &&
+      ok "T4d: self-review, ${dir##*/} ($shell)" || bad "T4d: self-review, ${dir##*/} ($shell): got: $out"
+  done
+done
 mkdir -p "$WORK/rules"; echo MACHINE > "$WORK/rules/a.md"
 out="$(MNEMOSYNE_REVIEW_DIR="$WORK/rules" run_agent bash "")"
-grep -qx MACHINE <<<"$out" && ok "T4e: machine rule printed" || bad "T4e: got: $out"
+grep -qx MACHINE <<<"$out" && ! grep -q '^machine rules: none' <<<"$out" && ok "T4e: machine rule printed" || bad "T4e: got: $out"
+for shell in "${SHELLS[@]}"; do
+  out="$(MNEMOSYNE_REVIEW_DIR="$WORK/rules" "$shell" -c "${SKILL_BLOCK//<base>/feat~1}" 2>&1)"
+  grep -qx MACHINE <<<"$out" && ! grep -q '^machine rules: none' <<<"$out" &&
+    ok "T4e: self-review, machine rule printed ($shell)" || bad "T4e: self-review ($shell): got: $out"
+done
 git checkout -q main
 git rm -q REVIEW.md; git commit -qm drop; git push -q origin main
 rules "T4f: no REVIEW.md on the default branch" "" "" none
