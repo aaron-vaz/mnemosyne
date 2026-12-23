@@ -17,7 +17,9 @@ passes counted as step 7 describes.
 
 Do not ask. The default is the **full branch**, against the origin default branch resolved below. A commit count or "recent" in the request means **recent commits**: N commits when a number is given, else the commits made in this session (if there are none, review the full branch and say so).
 
-If the chosen range is empty after the `git add -N` below (for example, work already on the origin default branch), use this session's commits. If there are none, say there is nothing to review and ask for a commit count, with a recommended number. Never report a clean review on an empty range. With a commit range, use `HEAD~N` wherever a later command names `origin/main`.
+If the chosen range is empty after the `git add -N` below, or holds none of this session's changes (for example, the session's commits are already on the origin default branch and only unrelated dirty files remain), use this session's commits. If there are none, say there is nothing to review and ask for a commit count, with a recommended number. Never report a clean review on such a range.
+
+For this session's commits, `<base>` is the parent of the first one, as a literal hash (`git rev-parse <first-commit>^`). Confirm that `git log --oneline <base>..HEAD` lists only the intended commits; if it does not, ask (the one exception to "Do not ask"). A numbered "recent N" request uses `HEAD~N` as `<base>`. With a commit range, later `git diff ... --merge-base origin/main` commands become `git diff ... <base>`, and `origin/main..HEAD` becomes `<base>..HEAD`.
 
 First, so that later steps can see files **created** during the review — `git diff` ignores untracked files, and steps 3 and 5 both add new ones:
 
@@ -40,7 +42,7 @@ Commands below are written against `origin/main`. **Substitute whatever the comm
 **Recent commits:**
 ```bash
 git log --oneline -10  # Show last 10 for context
-git diff HEAD~N
+git diff <base>
 ```
 
 **Full branch:**
@@ -48,7 +50,7 @@ git diff HEAD~N
 git diff --merge-base origin/main
 ```
 
-**Two-dot, not `git diff origin/main...HEAD`.** Three-dot resolves to `merge-base..HEAD`, which is **committed-only** — it cannot see the working tree. Steps 3 and 5 both write code into the working tree, so a three-dot range means every step after them reviews a snapshot that predates their edits. A trailing `HEAD` after `--merge-base origin/main` is committed-only too, so leave it off. `git diff HEAD~N` is already two-dot and needs no change.
+**Two-dot, not `git diff origin/main...HEAD`.** Three-dot resolves to `merge-base..HEAD`, which is **committed-only** — it cannot see the working tree. Steps 3 and 5 both write code into the working tree, so a three-dot range means every step after them reviews a snapshot that predates their edits. A trailing `HEAD` after `--merge-base origin/main` is committed-only too, so leave it off. `git diff <base>` is already two-dot and needs no change.
 
 Whichever scope applies, that is the range for the whole review. Later steps refer to it as **the review range**; none of them silently widen it.
 
@@ -72,8 +74,10 @@ git diff --stat --merge-base origin/main         # Files changed
 
 Invoke:
 ```
-Skill(code-review, "high --fix")
+Skill(code-review, "high --fix <target>")
 ```
+`<target>` is the review range: `<base>..HEAD` for a commit range, else the branch name. Check that the report covers files in `git diff --name-only <review range>`. If it reviewed nothing or other files, say so and review those files by hand; never report them clean. Also review by hand any file in the range that the target leaves out, such as uncommitted work.
+
 Effort `high` = broad coverage, may include uncertain findings. `--fix` applies findings to working tree after review completes.
 
 When it returns, continue with step 4.

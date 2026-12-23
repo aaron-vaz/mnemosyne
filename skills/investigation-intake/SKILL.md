@@ -28,7 +28,7 @@ Also check `~/.claude/sessions/current.md`. Surface anything relevant before you
 
 Do NOT form plan yet. Answer every fact question yourself from ticket, docs, code, config and KB: prior work, stated constraints, data limits. Look up only what frames the work; the investigation's own questions go into the step 4 plan.
 
-A done state or constraint strength that the sources do not state (e.g. "use X": hard or a guess) is an open decision. A fact only the user has (deadline, budget) that lookup did not find may be asked.
+A done state or constraint strength that the sources do not state (e.g. "use X": hard or a guess) is an open decision. A fact only the user has (deadline, budget) that lookup did not find may be asked, as a working assumption a plain "yes" accepts ("I assume no hard deadline. OK?").
 
 Then ask the user only those facts and the decisions that remain. One per message, each with a recommended answer and its consequence, worded so a plain "yes" accepts it. Wait for the answer (silence is not approval), and follow up on what it opens.
 
@@ -38,7 +38,6 @@ Ask the concrete version, not the category:
 - **Done state:** "I deliver a written recommendation, not a working POC, so you get no running code. OK?"
 - **Constraints:** "Ticket says 'use X'. I treat it as a starting guess and compare one alternative, which adds one step. OK?"
 - **Blast radius:** "I stay read-only and do not touch prod, so write behaviour stays unverified. OK?"
-- **Leaning:** "I start neutral instead of pressure-testing one direction, so the comparison takes longer. OK?"
 
 Never ask "anything else I should know?" — name the specific gap.
 
