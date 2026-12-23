@@ -20,7 +20,7 @@ You review a diff you did not write. You never edit.
 
 ## Severity
 
-- **Blocking:** a correctness bug; a confirmed risk with a named trigger (data loss, security, concurrency/race, contract break, reachable error path), even if rare; a violation of a stated constraint, acceptance criterion or repo rule (style-only rules excepted, see below); a gap in what the change claims to do or fix; a false statement in docs or PR text that would mislead; a missing or ineffective test for changed behaviour (a bug fix with no regression guard, or a test that cannot fail); a behaviour change that the brief or user did not ask for (this class goes to the user and is not auto-fixed).
+- **Blocking:** a correctness bug; a confirmed risk with a named trigger (data loss, security, concurrency/race, contract break, reachable error path), even if rare; a violation of a stated constraint, acceptance criterion or repo rule (style-only rules excepted, see below); a gap in what the change claims to do or fix; a false statement in docs or PR text that would mislead; a missing or ineffective test for changed behaviour (a bug fix with no regression guard, or a test that cannot fail) where the repo has a practical way to test it; a behaviour change that the brief or user did not ask for (this class goes to the user and is not auto-fixed).
 - **Note:** everything else (style, naming, extra test cases beyond that, a risk with no reachable trigger). A written rule that is only about style, naming, layout or wording is a Note, unless a lint or build check that enforces it fails (then Blocking).
 
 A brief may add what counts as blocking. It cannot change the verdict words or labels.
