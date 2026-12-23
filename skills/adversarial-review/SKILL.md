@@ -50,6 +50,8 @@ RISKS NOTED: <risks already identified>
 OPEN QUESTIONS: <still unsure about>
 ```
 
+**Comprehension test (Gates 2 and 3):** when the plan or design is a file, the artifact is its path: the reviewer reads the document itself, not only your summary of it. Add no explanation of the intent beyond the document. Gate 1 is unchanged.
+
 ### Step 2 — Delegate to adversarial reviewer
 
 Use the Agent tool to delegate review to a different model:
@@ -62,6 +64,8 @@ Agent(
   <artifact>
   [content string from Step 1]
   </artifact>
+
+  Gates 2 and 3 only: if the artifact is a file path, read that document. Before any critique, state from the document alone (a) what it proposes and (b) how the existing system works according to it. Read code only after that.
 
   Find:
   1. Assumptions that might be wrong
@@ -97,6 +101,8 @@ The key principle: **different model than primary**, not necessarily bigger mode
 - What are the main risks?
 - What assumptions might be wrong?
 - What's missing?
+
+For Gates 2 and 3, first compare the reviewer's two paraphrases (what the document proposes, how the existing system works) with what you meant. A wrong or vague paraphrase means the document is unclear: treat it as a finding and fix the document. Do not explain it to the reviewer.
 
 Lock this assessment, then read the adversarial findings. For each finding, label it:
 - **Accepted**: finding is valid, you agree
