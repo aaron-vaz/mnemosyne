@@ -9,12 +9,32 @@ export KB_EVENTS=off
 export MNEMOSYNE_SYNC=off
 
 export GIT_CONFIG_NOSYSTEM=1
+unset CODEX_HOME
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 PASS=0
 FAIL=0
 TMP=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$TMP"' EXIT
+
+# PATH with any real `codex` hidden: a directory that holds one is replaced by links to everything else in it.
+codex_free_path () { # scratch dir
+  local dir entry out="" n=0 IFS=:
+  for dir in $PATH; do
+    if [[ -e "$dir/codex" ]]; then
+      n=$((n + 1))
+      mkdir -p "$1/$n"
+      for entry in "$dir"/*; do
+        [[ "${entry##*/}" == codex ]] || ln -s "$entry" "$1/$n/"
+      done
+      dir="$1/$n"
+    fi
+    out="$out${out:+:}$dir"
+  done
+  printf '%s' "$out"
+}
+PATH=$(codex_free_path "$TMP/no-codex")
+export PATH
 
 pass () { PASS=$((PASS + 1)); echo "  PASS: $1"; }
 fail () { FAIL=$((FAIL + 1)); echo "  FAIL: $1"; }
@@ -25,7 +45,7 @@ check () { # description, command...
 
 if command -v shellcheck >/dev/null 2>&1; then
   check 'shellcheck' shellcheck "$ROOT/install.sh" "$ROOT/adapters/claude/install.sh" \
-    "$ROOT/adapters/claude/link-skills.sh" "$ROOT/adapters/opencode/install.sh" "$ROOT/kb/install.sh" \
+    "$ROOT/adapters/claude/link-skills.sh" "$ROOT/adapters/opencode/install.sh" "$ROOT/adapters/codex/install.sh" "$ROOT/kb/install.sh" \
     "$ROOT/kb/leakcheck/leakcheck-install"
 else
   echo '  shellcheck not installed, skipped'
@@ -596,6 +616,303 @@ new_home "$HN"
 env -u XDG_STATE_HOME HOME="$HN" "$HN/Code/shell/mnemosyne/install.sh" > "$TMP/nosyncmarker.out" 2>&1 || fail 'install.sh failed without a sync marker'
 # Then
 check 'no sync marker: no health snapshot is written' test ! -e "$HN/.local/state/mnemosyne/monitor/health.json"
+
+echo '== codex: dry run, install, second run'
+DOT=.agents
+codex_home () { # home: a copy of the repo and an empty Codex home; sets CX to the clone
+  make_home "$1"
+  mkdir -p "$1/.codex"
+  CX=$(cd "$1/Code/shell/mnemosyne" && pwd -P)
+}
+codex_run () { # home, output file, extra args: the adapter alone
+  local home="$1" out="$2"; shift 2
+  HOME="$home" "$home/Code/shell/mnemosyne/adapters/codex/install.sh" "$@" > "$out" 2>&1
+}
+codex_ends_installed () { # label, output file
+  check "codex: $1: ends with the success line" bash -c 'tail -n 1 "$1" | grep -q "OK.*codex configuration installed"' _ "$2"
+}
+codex_not_installed () { # label, output file
+  check "codex: $1: no success line" bash -c '! grep -q "codex configuration installed" "$1"' _ "$2"
+  check "codex: $1: warns that it is not fully installed" grep -q 'WARN.*codex configuration not fully installed (see above)' "$2"
+}
+HX="$TMP/codex1"
+codex_home "$HX"
+before=$(snapshot "$HX")
+codex_run "$HX" "$TMP/cx-dry.out" --dry-run || fail 'codex dry run failed'
+if [[ "$before" == "$(snapshot "$HX")" ]]; then pass 'codex: dry run changes nothing'; else fail 'codex: dry run changed the filesystem'; fi
+check 'codex: dry run prints would link' grep -qF "would link $HX/.codex/AGENTS.md" "$TMP/cx-dry.out"
+HOME="$HX" "$CX/install.sh" > "$TMP/cx-run1.out" 2>&1 || fail 'install.sh failed with a Codex home'
+expect_link "$HX/.codex/AGENTS.md" "$CX/adapters/codex/AGENTS.md"
+for skill in "$CX"/skills/*/SKILL.md; do
+  skill="${skill%/SKILL.md}"
+  expect_link "$HX/$DOT/skills/$(basename "$skill")" "$skill"
+done
+before=$(snapshot "$HX/$DOT"; snapshot "$HX/.codex")
+codex_run "$HX" "$TMP/cx-run2.out" || fail 'codex second run failed'
+check 'codex: second run changes nothing' test "$before" = "$(snapshot "$HX/$DOT"; snapshot "$HX/.codex")"
+check 'codex: second run has no WARN' bash -c '! grep -q WARN "$1"' _ "$TMP/cx-run2.out"
+check 'codex: adapter AGENTS.md is far below the 32 KiB cap' test "$(wc -c < "$ROOT/adapters/codex/AGENTS.md")" -lt 4096
+
+echo '== codex: files and links that are already there'
+HY="$TMP/codex2"
+codex_home "$HY"
+mkdir -p "$HY/$DOT/skills/deslop"
+echo theirs > "$HY/$DOT/skills/deslop/SKILL.md"
+echo mine > "$HY/.codex/AGENTS.md"
+touch "$HY/.codex/AGENTS.override.md"
+ln -s /gone/other/thing "$HY/$DOT/skills/rex"
+ln -s "/gone/old/$DOT/other" "$HY/$DOT/skills/pickup"
+ln -s /gone/clone/skills/checkpoint "$HY/$DOT/skills/checkpoint"
+ln -s "$CX/skills/removed-skill" "$HY/$DOT/skills/removed-skill"
+codex_run "$HY" "$TMP/cx-keep.out" || fail 'codex install failed beside foreign entries'
+codex_ends_installed 'skipped foreign entries' "$TMP/cx-keep.out"
+check 'codex: a plain AGENTS.md is moved aside with its content' test "$(cat "$HY/.codex/AGENTS.md.pre-mnemosyne")" = mine
+expect_link "$HY/.codex/AGENTS.md" "$CX/adapters/codex/AGENTS.md"
+check 'codex: warns of AGENTS.override.md' grep -q 'WARN.*AGENTS.override.md exists' "$TMP/cx-keep.out"
+check 'codex: a foreign skill dir stays' test "$(cat "$HY/$DOT/skills/deslop/SKILL.md")" = theirs -a ! -L "$HY/$DOT/skills/deslop"
+check 'codex: a foreign skill dir warns' grep -qF "$HY/$DOT/skills/deslop exists and is not a symlink" "$TMP/cx-keep.out"
+check 'codex: a foreign dangling link stays' test "$(readlink "$HY/$DOT/skills/rex")" = /gone/other/thing
+check 'codex: a dangling link below another tool old dir stays' test "$(readlink "$HY/$DOT/skills/pickup")" = "/gone/old/$DOT/other"
+expect_link "$HY/$DOT/skills/checkpoint" "$CX/skills/checkpoint"
+check 'codex: the link of a removed skill is dropped' test ! -L "$HY/$DOT/skills/removed-skill"
+rm "$HY/.codex/AGENTS.md"
+ln -s /gone/other/AGENTS.md "$HY/.codex/AGENTS.md"
+codex_run "$HY" "$TMP/cx-foreign.out" || fail 'codex install failed with a foreign AGENTS.md link'
+codex_ends_installed 'a foreign AGENTS.md link' "$TMP/cx-foreign.out"
+check 'codex: a foreign AGENTS.md link stays' test "$(readlink "$HY/.codex/AGENTS.md")" = /gone/other/AGENTS.md
+check 'codex: a foreign AGENTS.md link warns' grep -qF "AGENTS.md is a symlink to /gone/other/AGENTS.md" "$TMP/cx-foreign.out"
+rm "$HY/.codex/AGENTS.md"
+echo again > "$HY/.codex/AGENTS.md"
+codex_run "$HY" "$TMP/cx-again.out" || fail 'codex install failed with a second plain AGENTS.md'
+check 'codex: an older backup is not overwritten' test "$(cat "$HY/.codex/AGENTS.md.pre-mnemosyne")" = mine
+check 'codex: the new backup has a timestamp' test "$(cat "$HY"/.codex/AGENTS.md.pre-mnemosyne.*)" = again
+
+echo '== codex: CODEX_HOME, no Codex, a codex command without a home'
+HZ="$TMP/codex3"
+make_home "$HZ"
+CZ=$(cd "$HZ/Code/shell/mnemosyne" && pwd -P)
+before=$(snapshot "$HZ")
+codex_run "$HZ" "$TMP/cx-none.out" || fail 'codex install failed with no Codex'
+check 'codex: no-op without a home or a command' test "$before" = "$(snapshot "$HZ")"
+check 'codex: says skipped' grep -q 'codex not set up, skipped' "$TMP/cx-none.out"
+mkdir -p "$TMP/codexbin"
+printf '#!/bin/sh\n' > "$TMP/codexbin/codex"
+chmod +x "$TMP/codexbin/codex"
+before=$(snapshot "$HZ")
+PATH="$TMP/codexbin:$PATH" codex_run "$HZ" "$TMP/cx-cmd-dry.out" --dry-run || fail 'codex dry run failed with a command'
+check 'codex: dry run with a command creates nothing' test "$before" = "$(snapshot "$HZ")"
+PATH="$TMP/codexbin:$PATH" codex_run "$HZ" "$TMP/cx-cmd.out" || fail 'codex install failed with a command'
+expect_link "$HZ/.codex/AGENTS.md" "$CZ/adapters/codex/AGENTS.md"
+HW="$TMP/codex4"
+make_home "$HW"
+CW=$(cd "$HW/Code/shell/mnemosyne" && pwd -P)
+mkdir -p "$TMP/codex-elsewhere"
+CODEX_HOME="$TMP/codex-elsewhere" codex_run "$HW" "$TMP/cx-env.out" || fail 'codex install failed with CODEX_HOME'
+expect_link "$TMP/codex-elsewhere/AGENTS.md" "$CW/adapters/codex/AGENTS.md"
+check 'codex: CODEX_HOME leaves the default home alone' test ! -e "$HW/.codex"
+
+echo '== codex: a git clone links only its tracked skills'
+HG="$TMP/codex-git"
+codex_home "$HG"
+mkdir -p "$CX/skills/deslop/nested"
+echo x > "$CX/skills/deslop/nested/SKILL.md"
+git -C "$CX" init -q
+git -C "$CX" add -A
+mkdir -p "$CX/skills/aws-x" "$CX/skills/ignored-x"
+echo x > "$CX/skills/aws-x/SKILL.md"
+echo x > "$CX/skills/ignored-x/SKILL.md"
+echo 'skills/ignored-x/' >> "$CX/.git/info/exclude"
+rm -rf "$CX/skills/rex"
+codex_run "$HG" "$TMP/cx-git.out" || fail 'codex install failed in a git clone'
+expect_link "$HG/$DOT/skills/deslop" "$CX/skills/deslop"
+for skill in aws-x ignored-x nested rex; do
+  check "codex: $skill is not linked" test ! -e "$HG/$DOT/skills/$skill" -a ! -L "$HG/$DOT/skills/$skill"
+done
+
+echo '== codex: a skills path that is not a directory, or leads into a clone'
+HB="$TMP/codex-bad"
+codex_home "$HB"
+mkdir -p "$HB/$DOT"
+echo x > "$HB/$DOT/skills"
+rc=0; HOME="$HB" "$CX/install.sh" > "$TMP/cx-bad.out" 2>&1 || rc=$?
+check 'codex: the root install still succeeds' test "$rc" -eq 0
+check 'codex: warns that the skills path is not a directory' grep -q 'WARN.*is not a directory: skills not linked' "$TMP/cx-bad.out"
+check 'codex: the file stays' test "$(cat "$HB/$DOT/skills")" = x
+expect_link "$HB/.codex/AGENTS.md" "$CX/adapters/codex/AGENTS.md"
+rm -rf "$HB/$DOT"
+ln -s /gone/nowhere "$HB/$DOT"
+rc=0; codex_run "$HB" "$TMP/cx-dangling.out" || rc=$?
+check 'codex: a dangling skills parent warns and succeeds' bash -c '[[ "$1" -eq 0 ]] && grep -q "is not a directory" "$2"' _ "$rc" "$TMP/cx-dangling.out"
+rm "$HB/$DOT"
+mkdir "$HB/$DOT"
+ln -s "$CX/skills" "$HB/$DOT/skills"
+before=$(snapshot "$CX/skills")
+codex_run "$HB" "$TMP/cx-into.out" || fail 'codex install failed with a skills dir inside a clone'
+check 'codex: a skills dir inside a clone is left alone' test "$before" = "$(snapshot "$CX/skills")"
+check 'codex: says it is inside a clone' grep -q 'is inside a mnemosyne clone: skills not linked' "$TMP/cx-into.out"
+
+echo '== codex: another clone owns the install, then --adopt'
+HA="$TMP/codex-adopt"
+codex_home "$HA"
+CA="$CX"
+mkdir -p "$HA/Code/b"
+git -C "$ROOT" ls-files -co --exclude-standard -z | (cd "$ROOT" && cpio -pdm0 "$HA/Code/b" 2>/dev/null)
+CB=$(cd "$HA/Code/b" && pwd -P)
+mkdir -p "$HA/.config/mnemosyne"
+echo "$CA" > "$HA/.config/mnemosyne/root"
+echo mine > "$HA/.codex/AGENTS.md"
+before=$(snapshot "$HA/.codex")
+HOME="$HA" "$CB/adapters/codex/install.sh" > "$TMP/cx-other.out" 2>&1 || fail 'codex install failed from a clone that is not the owner'
+check 'codex: not the owner, the plain AGENTS.md stays' test "$before" = "$(snapshot "$HA/.codex")"
+check 'codex: not the owner, no skills dir is created' test ! -e "$HA/$DOT"
+rm -r "$HA/.codex"
+PATH="$TMP/codexbin:$PATH" HOME="$HA" "$CB/adapters/codex/install.sh" > "$TMP/cx-other2.out" 2>&1 || fail 'codex install failed from a clone that is not the owner, with a command'
+check 'codex: not the owner, no Codex home is created' test ! -e "$HA/.codex" -a ! -e "$HA/$DOT"
+mkdir "$HA/.codex"
+HOME="$HA" "$CA/install.sh" > "$TMP/cx-first.out" 2>&1 || fail 'install.sh failed for the first clone'
+HOME="$HA" "$CB/install.sh" > "$TMP/cx-second.out" 2>&1 || fail 'install.sh failed for the second clone'
+expect_link "$HA/.codex/AGENTS.md" "$CA/adapters/codex/AGENTS.md"
+expect_link "$HA/$DOT/skills/deslop" "$CA/skills/deslop"
+HOME="$HA" "$CB/install.sh" --adopt > "$TMP/cx-adopt.out" 2>&1 || fail 'install.sh --adopt failed'
+expect_link "$HA/.codex/AGENTS.md" "$CB/adapters/codex/AGENTS.md"
+expect_link "$HA/$DOT/skills/deslop" "$CB/skills/deslop"
+
+echo '== codex: a directory that cannot be written does not stop the root install'
+codex_root_run () { # home, output file; rc is the exit code
+  rc=0; HOME="$1" "$1/Code/shell/mnemosyne/install.sh" > "$2" 2>&1 || rc=$?
+}
+codex_root_done () { # label, home, output file
+  check "codex: $1: the root install exits 0" test "$rc" -eq 0
+  check "codex: $1: the root install finishes" grep -q 'mnemosyne installed' "$3"
+  check "codex: $1: the alias file is written" test "$(cat "$2/.config/mnemosyne/root")" = "$CX"
+}
+if [[ "$(id -u)" -eq 0 ]]; then
+  echo '  skipped: running as root, permissions do not apply'
+else
+  HR="$TMP/codex-ro-home"
+  codex_home "$HR"
+  echo mine > "$HR/.codex/AGENTS.md"
+  chmod 555 "$HR/.codex"
+  codex_root_run "$HR" "$TMP/cx-ro-home.out"
+  chmod 755 "$HR/.codex"
+  codex_root_done 'read-only home' "$HR" "$TMP/cx-ro-home.out"
+  check 'codex: read-only home: the plain AGENTS.md stays' test "$(cat "$HR/.codex/AGENTS.md")" = mine -a ! -L "$HR/.codex/AGENTS.md"
+  check 'codex: read-only home: warns' grep -q 'WARN.*could not move .*AGENTS.md not linked' "$TMP/cx-ro-home.out"
+  codex_not_installed 'read-only home' "$TMP/cx-ro-home.out"
+  check 'codex: read-only home: claims no move or link' bash -c '! grep -q "moved existing\|\.codex/AGENTS\.md -> " "$1"' _ "$TMP/cx-ro-home.out"
+
+  HS1="$TMP/codex-ro-skills"
+  codex_home "$HS1"
+  mkdir -p "$HS1/$DOT/skills"
+  chmod 555 "$HS1/$DOT/skills"
+  codex_root_run "$HS1" "$TMP/cx-ro-skills.out"
+  chmod 755 "$HS1/$DOT/skills"
+  codex_root_done 'read-only skills' "$HS1" "$TMP/cx-ro-skills.out"
+  check 'codex: read-only skills: one warning' test "$(grep -c 'WARN.*is not writable: skills not linked' "$TMP/cx-ro-skills.out")" = 1
+  check 'codex: read-only skills: no per-skill line' bash -c '! grep -qF "$1/" "$2"' _ "$HS1/$DOT/skills" "$TMP/cx-ro-skills.out"
+  expect_link "$HS1/.codex/AGENTS.md" "$CX/adapters/codex/AGENTS.md"
+  codex_not_installed 'read-only skills' "$TMP/cx-ro-skills.out"
+
+  ln -s "$CX/skills/deslop" "$HS1/$DOT/skills/deslop"
+  chmod 555 "$HS1/$DOT/skills"
+  codex_root_run "$HS1" "$TMP/cx-ro-skills2.out"
+  chmod 755 "$HS1/$DOT/skills"
+  check 'codex: read-only skills: a correct link is ok' grep -qF "$HS1/$DOT/skills/deslop: ok, already linked" "$TMP/cx-ro-skills2.out"
+
+  HF="$TMP/codex-ro-foreign"
+  codex_home "$HF"
+  codex_run "$HF" "$TMP/cx-ro-foreign0.out" || fail 'codex install failed before the read-only foreign case'
+  rm "$HF/$DOT/skills/deslop" "$HF/$DOT/skills/rex"
+  mkdir "$HF/$DOT/skills/deslop"
+  ln -s /gone/other/thing "$HF/$DOT/skills/rex"
+  chmod 555 "$HF/$DOT/skills"
+  codex_run "$HF" "$TMP/cx-ro-foreign.out" || fail 'codex install failed with foreign entries in a read-only skills dir'
+  chmod 755 "$HF/$DOT/skills"
+  check 'codex: read-only foreign: a dir gets the skip warning' grep -qF "WARN"$'\033'"[0m ] $HF/$DOT/skills/deslop exists and is not a symlink; skipped" "$TMP/cx-ro-foreign.out"
+  check 'codex: read-only foreign: a link gets the skip warning' grep -qF "$HF/$DOT/skills/rex is a symlink to /gone/other/thing, not $CX/skills/rex; skipped" "$TMP/cx-ro-foreign.out"
+  check 'codex: read-only foreign: no failure warning' bash -c '! grep -q "is not writable" "$1"' _ "$TMP/cx-ro-foreign.out"
+  codex_ends_installed 'read-only foreign' "$TMP/cx-ro-foreign.out"
+  check 'codex: read-only foreign: the entries stay' test -d "$HF/$DOT/skills/deslop" -a ! -L "$HF/$DOT/skills/deslop" -a "$(readlink "$HF/$DOT/skills/rex")" = /gone/other/thing
+
+  HQ="$TMP/codex-ro-dangling"
+  codex_home "$HQ"
+  codex_run "$HQ" "$TMP/cx-ro-dangling0.out" || fail 'codex install failed before the read-only dangling case'
+  ln -s "$CX/skills/removed-skill" "$HQ/$DOT/skills/removed-skill"
+  chmod 555 "$HQ/$DOT/skills"
+  codex_run "$HQ" "$TMP/cx-ro-dangling.out" || fail 'codex install failed with a dangling link in a read-only skills dir'
+  chmod 755 "$HQ/$DOT/skills"
+  check 'codex: read-only dangling: warns' grep -qF "could not remove dangling link $HQ/$DOT/skills/removed-skill: $HQ/$DOT/skills is not writable" "$TMP/cx-ro-dangling.out"
+  check 'codex: read-only dangling: no skill is pending' bash -c '! grep -q "skills not linked" "$1"' _ "$TMP/cx-ro-dangling.out"
+  codex_not_installed 'read-only dangling' "$TMP/cx-ro-dangling.out"
+  check 'codex: read-only dangling: the warning is the last line' bash -c 'tail -n 1 "$1" | grep -q "WARN.*codex configuration not fully installed"' _ "$TMP/cx-ro-dangling.out"
+  check 'codex: read-only dangling: the link stays' test "$(readlink "$HQ/$DOT/skills/removed-skill")" = "$CX/skills/removed-skill"
+fi
+
+echo '== codex: a failed AGENTS.md link puts the plain file back'
+HL="$TMP/codex-ln-fails"
+codex_home "$HL"
+echo mine > "$HL/.codex/AGENTS.md"
+mkdir -p "$TMP/lnbin"
+printf '#!/bin/sh\nfor last; do :; done\n[ "$last" = "%s" ] && exit 1\nexec "%s" "$@"\n' "$HL/.codex/AGENTS.md" "$(command -v ln)" > "$TMP/lnbin/ln"
+chmod +x "$TMP/lnbin/ln"
+PATH="$TMP/lnbin:$PATH" codex_root_run "$HL" "$TMP/cx-ln.out"
+codex_root_done 'failed link' "$HL" "$TMP/cx-ln.out"
+check 'codex: failed link: the plain AGENTS.md is back' test "$(cat "$HL/.codex/AGENTS.md")" = mine -a ! -L "$HL/.codex/AGENTS.md"
+check 'codex: failed link: no backup is left' test -z "$(find "$HL/.codex" -name '*.pre-mnemosyne*')"
+check 'codex: failed link: warns' grep -q 'WARN.*could not link .*/.codex/AGENTS.md' "$TMP/cx-ln.out"
+codex_not_installed 'failed link' "$TMP/cx-ln.out"
+
+echo '== codex: a failed operation is reported in the last line'
+fail_shim () { # dir, tool, path: a tool in dir that fails when its last argument is that path
+  mkdir -p "$1"
+  printf '#!/bin/sh\nfor last; do :; done\n[ "$last" = "%s" ] && exit 1\nexec "%s" "$@"\n' "$3" "$(command -v "$2")" > "$1/$2"
+  chmod +x "$1/$2"
+}
+codex_failed_run () { # label, home, shim dir, warning text
+  local out="$3.out" rc=0
+  PATH="$3:$PATH" codex_run "$2" "$out" || rc=$?
+  check "codex: $1: exits 0" test "$rc" -eq 0
+  check "codex: $1: warns" grep -qF "$4" "$out"
+  codex_not_installed "$1" "$out"
+  check "codex: $1: the warning is the last line" bash -c 'tail -n 1 "$1" | grep -q "WARN.*codex configuration not fully installed"' _ "$out"
+}
+HK="$TMP/codex-relink"
+codex_home "$HK"
+mkdir -p "$HK/.config/mnemosyne" "$TMP/other-clone/kb"
+echo "$CX" > "$HK/.config/mnemosyne/root"
+touch "$TMP/other-clone/kb/search-kb.sh"
+ln -s "$TMP/other-clone/adapters/codex/AGENTS.md" "$HK/.codex/AGENTS.md"
+fail_shim "$TMP/shim-relink" ln "$HK/.codex/AGENTS.md"
+codex_failed_run 'failed relink' "$HK" "$TMP/shim-relink" "could not relink $HK/.codex/AGENTS.md"
+check 'codex: failed relink: the old link stays' test "$(readlink "$HK/.codex/AGENTS.md")" = "$TMP/other-clone/adapters/codex/AGENTS.md"
+
+HP="$TMP/codex-replace"
+codex_home "$HP"
+ln -s /gone/clone/adapters/codex/AGENTS.md "$HP/.codex/AGENTS.md"
+fail_shim "$TMP/shim-replace" ln "$HP/.codex/AGENTS.md"
+codex_failed_run 'failed replace' "$HP" "$TMP/shim-replace" "could not replace dangling link $HP/.codex/AGENTS.md"
+check 'codex: failed replace: the old link stays' test "$(readlink "$HP/.codex/AGENTS.md")" = /gone/clone/adapters/codex/AGENTS.md
+
+HM="$TMP/codex-rm"
+codex_home "$HM"
+mkdir -p "$HM/$DOT/skills"
+ln -s "$CX/skills/removed-skill" "$HM/$DOT/skills/removed-skill"
+fail_shim "$TMP/shim-rm" rm "$HM/$DOT/skills/removed-skill"
+codex_failed_run 'failed rm' "$HM" "$TMP/shim-rm" "could not remove dangling link $HM/$DOT/skills/removed-skill"
+check 'codex: failed rm: the old link stays' test "$(readlink "$HM/$DOT/skills/removed-skill")" = "$CX/skills/removed-skill"
+
+HC="$TMP/codex-mkdir-home"
+make_home "$HC"
+fail_shim "$TMP/shim-mkdir-home" mkdir "$HC/.codex"
+cp "$TMP/codexbin/codex" "$TMP/shim-mkdir-home/codex"
+codex_failed_run 'failed mkdir of the Codex home' "$HC" "$TMP/shim-mkdir-home" "could not create $HC/.codex: AGENTS.md not linked"
+check 'codex: failed mkdir of the Codex home: none is created' test ! -e "$HC/.codex"
+
+HD="$TMP/codex-mkdir-skills"
+codex_home "$HD"
+fail_shim "$TMP/shim-mkdir-skills" mkdir "$HD/$DOT/skills"
+codex_failed_run 'failed mkdir of the skills dir' "$HD" "$TMP/shim-mkdir-skills" "could not create $HD/$DOT/skills: skills not linked"
+check 'codex: failed mkdir of the skills dir: none is created' test ! -e "$HD/$DOT/skills"
 
 echo "Passed: $PASS, Failed: $FAIL"
 [[ "$FAIL" -eq 0 ]]

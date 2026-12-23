@@ -40,6 +40,7 @@ META="$HOME/.agents-cutover-$TS"
 NEW="$HOME/.agents.new-$TS"
 PRE="$HOME/.agents.pre-move-$TS"
 PRIV="$AGENTS/kb/private"
+CODEX_DIR="${CODEX_HOME:-$HOME/.codex}"
 
 STARTED=0
 step () { printf '\n== %s\n' "$1"; }
@@ -90,6 +91,7 @@ list_links () { # path<TAB>target for every harness link
     [[ -d "$HOME/.claude/skills" && ! -L "$HOME/.claude/skills" ]] && find "$HOME/.claude/skills" -maxdepth 1 -type l
     [[ -d "$HOME/.opencode/" ]] && find "$HOME/.opencode/" -maxdepth 1 -type l
     [[ -d "$HOME/.config/opencode/" ]] && find "$HOME/.config/opencode/" -maxdepth 1 -type l
+    [[ -d "$CODEX_DIR/" ]] && find "$CODEX_DIR/" -maxdepth 1 -type l
     [[ -L "$HOME/.mcp.json" ]] && echo "$HOME/.mcp.json"
     true
   } | sed 's|//|/|g' | sort -u | while IFS= read -r p; do
@@ -134,6 +136,9 @@ contract_links () {
     for d in skills kb snippet learnings; do
       if [[ -d "$o/$d" ]]; then printf '%s\t%s\n' "$HOME/.config/opencode/$d" "$o/$d"; fi
     done
+  fi
+  if [[ -d "$CODEX_DIR" && -f "$root/adapters/codex/AGENTS.md" ]]; then
+    printf '%s\t%s\n' "$CODEX_DIR/AGENTS.md" "$root/adapters/codex/AGENTS.md"
   fi
 }
 
@@ -326,7 +331,7 @@ done < <(contract_links "$AGENTS") > "$META/regular-files.txt"
 aside_list | sort > "$META/aside-before.tsv"
 install_rc=0
 "$AGENTS/install.sh" || install_rc=$?
-# opencode/install.sh moves a regular file aside; record it so rollback can put it back
+# The opencode and Codex installers move a regular file aside; record it so rollback can put it back
 aside_list | sort > "$META/aside-after.tsv"
 grep -vxFf "$META/aside-before.tsv" "$META/aside-after.tsv" > "$META/moved-aside.tsv" || true
 if [[ -s "$META/moved-aside.tsv" ]]; then say "files moved aside by the install: $(wc -l < "$META/moved-aside.tsv" | tr -d ' ') (recorded in moved-aside.tsv)"; fi
@@ -361,6 +366,10 @@ fi
 while IFS=$'\t' read -r dst src; do
   if [[ -L "$dst" && "$(readlink "$dst")" == "$src" && -e "$dst" ]]; then
     ok "$dst"
+  elif [[ "$dst" == "$CODEX_DIR/AGENTS.md" && -L "$dst" && "$(readlink "$dst")" != */adapters/codex/AGENTS.md ]]; then
+    say "WARN: $dst is a link to $(readlink "$dst"); install never replaces it, left as is"
+  elif [[ "$dst" == "$CODEX_DIR/AGENTS.md" && -d "$dst" && ! -L "$dst" ]]; then
+    say "WARN: $dst is a directory; install never overwrites it, left as is"
   elif [[ -d "$dst" && ! -L "$dst" && "$dst" == "$HOME/.config/opencode"/* ]]; then
     say "WARN: $dst is a real file or directory; install never overwrites it, left as is"
     if [[ -d "$dst" ]]; then

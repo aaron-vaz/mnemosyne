@@ -252,7 +252,8 @@ class RealClaudeInstallTest(unittest.TestCase):
             self.assertFalse(os.path.lexists(config / name), name)
         self.assertFalse(os.path.lexists(config / "AGENTS.md"))
         for name in ("global/AGENTS.md", "global/persona.md", "adapters/claude/CLAUDE.md", "adapters/claude/rules",
-                     "adapters/claude/hooks", "adapters/opencode/AGENTS.md", "adapters/opencode/agents.d"):
+                     "adapters/claude/hooks", "adapters/opencode/AGENTS.md", "adapters/opencode/agents.d",
+                     "adapters/codex/AGENTS.md"):
             self.assertFalse(os.path.lexists(copy / name), name)
         self.assertEqual((copy / "adapters" / "claude" / "settings.json").read_text(), committed)
 

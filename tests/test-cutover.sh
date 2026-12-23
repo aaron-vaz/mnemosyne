@@ -5,7 +5,7 @@
 set -euo pipefail
 
 # Events log off: no child process may write to the real HOME's monitor state.
-unset KB_EVENT_ACTOR KB_SESSION_ID KB_LEARN_CHILD CLAUDECODE KB_EVENTS_TS KB_EVENTS_LOG
+unset KB_EVENT_ACTOR KB_SESSION_ID KB_LEARN_CHILD CLAUDECODE KB_EVENTS_TS KB_EVENTS_LOG CODEX_HOME
 export KB_EVENTS=off
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -55,7 +55,7 @@ tree_list () { # listing of a tree: names and link targets, without .git interna
 links_list () { # path -> target of every harness link
   local h="$1" d
   {
-    for d in "$h/.claude" "$h/.opencode" "$h/.config/opencode"; do
+    for d in "$h/.claude" "$h/.codex" "$h/.opencode" "$h/.config/opencode"; do
       if [[ -d "$d" ]]; then find "$d" -maxdepth 1 -type l; fi
     done
     if [[ -L "$h/.mcp.json" ]]; then echo "$h/.mcp.json"; fi
@@ -119,6 +119,8 @@ live_shapes () { # home, dotfiles dir
   ln -s "$dot/opencode/.opencode/snippet" "$o/snippet/snippet"
   echo '{"mine":true}' > "$o/snippet/config.jsonc"
   echo '{"omarchy":true}' > "$o/opencode.json"
+  mkdir -p "$h/.codex"
+  printf 'my codex notes\n\nno final newline' > "$h/.codex/AGENTS.md"
   mkdir -p "$dot/claude/.claude/skills/synced/x" "$dot/claude/.claude/skills/.trash/y"
   echo 'synced' > "$dot/claude/.claude/skills/synced/x/f"
   echo 'trash' > "$dot/claude/.claude/skills/.trash/y/f"
@@ -132,6 +134,7 @@ expect_link () { # link path, expected target
 H="$TMP/homeA"; DOT="$TMP/dotA"
 build_world "$H" "$DOT"
 live_shapes "$H" "$DOT"
+cp "$H/.codex/AGENTS.md" "$TMP/codex-agents.orig"
 PRIV_HEAD=$(git_t -C "$H/.agents/kb/private" rev-parse HEAD)
 OLD_AGENTS=$(tree_list "$H/.agents")
 OLD_LINKS=$(links_list "$H")
@@ -193,6 +196,8 @@ check 'verify warned about the real dirs' grep -q 'WARN: .*/.config/opencode/sni
 check 'verify warned about the nested link' grep -q 'left pointing into the old root' "$TMP/run.out"
 same 'opencode.json moved aside' '{"omarchy":true}' "$(cat "$H/.config/opencode/opencode.json.pre-mnemosyne")"
 check 'moved-aside recorded' grep -qF "$H/.config/opencode/opencode.json	$H/.config/opencode/opencode.json.pre-mnemosyne" "$META/moved-aside.tsv"
+check 'codex AGENTS.md moved aside' cmp "$TMP/codex-agents.orig" "$H/.codex/AGENTS.md.pre-mnemosyne"
+check 'codex move recorded' grep -qF "$H/.codex/AGENTS.md	$H/.codex/AGENTS.md.pre-mnemosyne" "$META/moved-aside.tsv"
 
 
 C="$A/adapters/claude"
@@ -215,6 +220,7 @@ expect_link "$H/.claude/kb" "$A/kb"
 expect_link "$H/.mcp.json" "$C/mcp.json"
 expect_link "$H/.opencode/kb" "$A/kb"
 for f in AGENTS.md settings.json opencode.json; do expect_link "$H/.config/opencode/$f" "$A/adapters/opencode/$f"; done
+expect_link "$H/.codex/AGENTS.md" "$A/adapters/codex/AGENTS.md"
 check 'no ~/.claude/AGENTS.md' test ! -e "$H/.claude/AGENTS.md"
 check 'no ~/.claude/AGENTS.md link' test ! -L "$H/.claude/AGENTS.md"
 check 'no ~/.claude/.gitignore link' test ! -L "$H/.claude/.gitignore"
@@ -239,12 +245,41 @@ same '~/.mcp.json original target back' "$H/.claude/mcp.json" "$(readlink "$H/.m
 check 'opencode.json is a regular file again' bash -c "[[ -f '$H/.config/opencode/opencode.json' && ! -L '$H/.config/opencode/opencode.json' ]]"
 same 'opencode.json content restored' '{"omarchy":true}' "$(cat "$H/.config/opencode/opencode.json")"
 check 'no .pre-mnemosyne left' test ! -e "$H/.config/opencode/opencode.json.pre-mnemosyne"
+check 'codex AGENTS.md is a regular file again' bash -c "[[ -f '$H/.codex/AGENTS.md' && ! -L '$H/.codex/AGENTS.md' ]]"
+check 'codex AGENTS.md restored byte for byte' cmp "$TMP/codex-agents.orig" "$H/.codex/AGENTS.md"
+same 'no codex .pre-mnemosyne left' '' "$(find "$H/.codex" -name '*.pre-mnemosyne*')"
 same 'user file in snippet/ still untouched' '{"mine":true}' "$(cat "$H/.config/opencode/snippet/config.jsonc")"
 same 'nested link in snippet/ still untouched' "$DOT/opencode/.opencode/snippet" "$(readlink "$H/.config/opencode/snippet/snippet")"
 check 'old skills content intact' test -f "$DOT/claude/.claude/skills/synced/x/f"
 check 'old ~/.claude/AGENTS.md link is back' test "$(readlink "$H/.claude/AGENTS.md")" = "$DOT/claude/.claude/AGENTS.md"
 HOME="$H" "$META/rollback.sh" "$META" > "$TMP/rb2.out" 2>&1 || fail 'second rollback exited non-zero'
 check 'second rollback is a no-op' grep -q 'already rolled back' "$TMP/rb2.out"
+
+echo '== a foreign codex AGENTS.md link is kept'
+HF="$TMP/homeF"; build_world "$HF" "$TMP/dotF"
+mkdir -p "$HF/.codex"
+echo 'elsewhere' > "$TMP/codex-foreign.md"
+ln -s "$TMP/codex-foreign.md" "$HF/.codex/AGENTS.md"
+HOME="$HF" "$ROOT/cutover.sh" --source "$SRC" --skip-claude-check > "$TMP/f.out" 2>&1 || { fail 'cutover with a foreign codex link failed'; tail -20 "$TMP/f.out"; }
+check 'cutover passed' grep -q '^cutover OK' "$TMP/f.out"
+check 'verify warned about the foreign codex link' grep -q 'WARN: .*/.codex/AGENTS.md is a link to' "$TMP/f.out"
+same 'foreign codex link kept' "$TMP/codex-foreign.md" "$(readlink "$HF/.codex/AGENTS.md")"
+META_F=$(ls -d "$HF"/.agents-cutover-* | head -1)
+check 'foreign codex link recorded' grep -qF "$HF/.codex/AGENTS.md	$TMP/codex-foreign.md" "$META_F/links.tsv"
+HOME="$HF" "$META_F/rollback.sh" "$META_F" > "$TMP/f-rb.out" 2>&1 || fail 'rollback with a foreign codex link failed'
+same 'foreign codex link still there after rollback' "$TMP/codex-foreign.md" "$(readlink "$HF/.codex/AGENTS.md")"
+
+echo '== a codex AGENTS.md directory is kept'
+HCD="$TMP/homeCD"; build_world "$HCD" "$TMP/dotCD"
+mkdir -p "$HCD/.codex/AGENTS.md"
+echo 'mine' > "$HCD/.codex/AGENTS.md/keep"
+HOME="$HCD" "$ROOT/cutover.sh" --source "$SRC" --skip-claude-check > "$TMP/cd.out" 2>&1 || { fail 'cutover with a codex AGENTS.md directory failed'; tail -20 "$TMP/cd.out"; }
+check 'cutover passed' grep -q '^cutover OK' "$TMP/cd.out"
+check 'verify warned about the codex directory' grep -q 'WARN: .*/.codex/AGENTS.md is a directory' "$TMP/cd.out"
+same 'codex directory kept' 'mine' "$(cat "$HCD/.codex/AGENTS.md/keep")"
+META_CD=$(ls -d "$HCD"/.agents-cutover-* | head -1)
+HOME="$HCD" "$META_CD/rollback.sh" "$META_CD" > "$TMP/cd-rb.out" 2>&1 || { fail 'rollback with a codex AGENTS.md directory failed'; tail -20 "$TMP/cd-rb.out"; }
+same 'codex directory still there after rollback' 'mine' "$(cat "$HCD/.codex/AGENTS.md/keep")"
 
 echo '== rollback refuses when the backup is gone'
 H2="$TMP/homeG"; build_world "$H2" "$TMP/dotG"

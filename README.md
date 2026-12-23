@@ -2,7 +2,7 @@
 
 # mnemosyne
 
-The home for AI coding agent configuration: harness-neutral instructions, a knowledge base (KB), skills and adapters for Claude Code and OpenCode. Clone it next to the dotfiles repo, `~/Code/shell/mnemosyne` by default; any path works (see [Where it lives](#where-it-lives)).
+The home for AI coding agent configuration: harness-neutral instructions, a knowledge base (KB), skills and adapters for Claude Code, OpenCode and Codex. Clone it next to the dotfiles repo, `~/Code/shell/mnemosyne` by default; any path works (see [Where it lives](#where-it-lives)).
 
 ## Layout
 
@@ -16,6 +16,7 @@ The home for AI coding agent configuration: harness-neutral instructions, a know
 | `skills/` | Repo-owned skills (`<name>/SKILL.md`) |
 | `adapters/claude/` | Claude Code config: settings, hooks, agents, rules, references, tests |
 | `adapters/opencode/` | OpenCode config and extra skills |
+| `adapters/codex/` | Codex CLI adapter: instruction file and skill links |
 | `install.sh` | Links the harness configs and the KB to this repo |
 | `cutover.sh`, `rollback.sh` | Move an old-layout machine onto this repo, and undo it |
 | `docs/runbooks.md` | One runbook per repeatable task |
@@ -37,7 +38,7 @@ A machine that still has a clone at `~/.agents` runs `install.sh --adopt` from t
 
 ## Where it lives
 
-Every script finds the repo from its own location. The same install runs on every machine: a clone next to the dotfiles repo, never in `~/.agents`, which may hold anything else. `install.sh` keeps `~/.config/mnemosyne/home`, a symlink to the clone, as the stable path that the instruction files fall back to, and writes the clone's absolute path to `~/.config/mnemosyne/root`; the SessionStart hook prints it as `mnemosyne root:` and exports `MNEMOSYNE_HOME` for the session. Steps: [docs/runbooks.md#where-mnemosyne-lives-and-how-to-move-it](docs/runbooks.md#where-mnemosyne-lives-and-how-to-move-it). <!-- legacy ~/.agents -->
+Every script finds the repo from its own location. The same install runs on every machine: a clone next to the dotfiles repo, never in `~/.agents`, which may hold anything else; the Codex adapter puts skill links in `~/.agents/skills` and nothing else there. `install.sh` keeps `~/.config/mnemosyne/home`, a symlink to the clone, as the stable path that the instruction files fall back to, and writes the clone's absolute path to `~/.config/mnemosyne/root`; the SessionStart hook prints it as `mnemosyne root:` and exports `MNEMOSYNE_HOME` for the session. Steps: [docs/runbooks.md#where-mnemosyne-lives-and-how-to-move-it](docs/runbooks.md#where-mnemosyne-lives-and-how-to-move-it). <!-- legacy ~/.agents -->
 
 This repo is public. Anything private (employer, internal hosts, personal data) belongs in the private KB store, which is a separate clone.
 

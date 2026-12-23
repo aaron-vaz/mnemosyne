@@ -126,6 +126,7 @@ def strip(run: Path, env: dict) -> None:
         safefs.remove(run, f"home/.agents/adapters/claude/{name}")
     for name in ("AGENTS.md", "agents.d"):
         safefs.remove(run, f"home/.agents/adapters/opencode/{name}")
+    safefs.remove(run, "home/.agents/adapters/codex/AGENTS.md")
 
 
 def agent_executables() -> list[Path]:

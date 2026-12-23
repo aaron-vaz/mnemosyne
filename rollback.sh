@@ -73,6 +73,7 @@ contract_paths () {
   done
   echo "$HOME/.mcp.json"
   echo "$HOME/.opencode/kb"
+  echo "${CODEX_HOME:-$HOME/.codex}/AGENTS.md"
   for f in AGENTS.md settings.json opencode.json oh-my-opencode.json skills kb snippet learnings; do
     echo "$HOME/.config/opencode/$f"
   done

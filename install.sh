@@ -2,7 +2,7 @@
 #
 # mnemosyne installer. Usage: install.sh [--dry-run] [--adopt]
 #
-# Links the harness configs (Claude Code, opencode) and the KB to this repo, for
+# Links the harness configs (Claude Code, opencode, Codex) and the KB to this repo, for
 # the harnesses that are present. Idempotent. Never deletes or overwrites what it
 # did not create: a conflicting file or foreign symlink is skipped with a warning.
 #
@@ -290,6 +290,7 @@ print_missing_setup () {
 
 "$ROOT/adapters/claude/install.sh" ${DRY_RUN_ARGS[@]+"${DRY_RUN_ARGS[@]}"}
 "$ROOT/adapters/opencode/install.sh" ${DRY_RUN_ARGS[@]+"${DRY_RUN_ARGS[@]}"}
+"$ROOT/adapters/codex/install.sh" ${DRY_RUN_ARGS[@]+"${DRY_RUN_ARGS[@]}"}
 "$ROOT/kb/install.sh" ${DRY_RUN_ARGS[@]+"${DRY_RUN_ARGS[@]}"}
 
 public_repos="$CONFIG_DIR/public-repos"

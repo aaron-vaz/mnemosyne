@@ -7,7 +7,7 @@ Does the agent behave differently with this repo's instruction files and KB hook
 | Term | Meaning |
 |------|---------|
 | arm `with` | the repo unpacked as `home/.agents` of the run (the throwaway home) and installed by its root `install.sh`, as on a real machine |
-| arm `without` | the same, minus `CLAUDE.md`, `persona.md`, `rules/` and `hooks/` in the agent's `~/.claude` (there is no `~/.claude/AGENTS.md`) and, in the copy at `home/.agents`, `global/AGENTS.md`, `global/persona.md`, `adapters/claude/{CLAUDE.md,rules,hooks}` and `adapters/opencode/{AGENTS.md,agents.d}`, and the `hooks`, `statusLine` and `subagentStatusLine` settings |
+| arm `without` | the same, minus `CLAUDE.md`, `persona.md`, `rules/` and `hooks/` in the agent's `~/.claude` (there is no `~/.claude/AGENTS.md`) and, in the copy at `home/.agents`, `global/AGENTS.md`, `global/persona.md`, `adapters/claude/{CLAUDE.md,rules,hooks}`, `adapters/opencode/{AGENTS.md,agents.d}` and `adapters/codex/AGENTS.md`, and the `hooks`, `statusLine` and `subagentStatusLine` settings |
 | pass rate | PASS / (PASS + FAIL) per case and arm; null when no run is valid |
 | INVALID | the run says nothing about behaviour (timeout, harness error, setup or check error, any other runner error in the run, or a tripwire stop), so the pass rate excludes it |
 
@@ -98,7 +98,7 @@ When the harness uses the sandbox, each script runs under its own profile (`step
 |--------|-------|--------|----------|
 | `setup` | run directory, its case directory, grader home | run directory, except `bin/` | `RUN/tmp` |
 | `check` | run directory, its case directory, grader home | grader home | grader home |
-| root `install.sh` (it runs `adapters/claude`, `adapters/opencode` and `kb` installers) | run directory | run directory, except `bin/`, `logs/` and the `fixtures` entry (macOS: it cannot be created or replaced; Linux: the runner creates `RUN/fixtures` before install and bwrap mounts it, so install cannot rename, remove or replace it, and the runner refuses a `RUN/fixtures` that is not a directory) | `RUN/tmp` |
+| root `install.sh` (it runs `adapters/claude`, `adapters/opencode`, `adapters/codex` and `kb` installers) | run directory | run directory, except `bin/`, `logs/` and the `fixtures` entry (macOS: it cannot be created or replaced; Linux: the runner creates `RUN/fixtures` before install and bwrap mounts it, so install cannot rename, remove or replace it, and the runner refuses a `RUN/fixtures` that is not a directory) | `RUN/tmp` |
 
 They also read the system paths and tools that `step.sb` names. A case script can exec system tools, the tools on `PATH` and files in its own case directory; it cannot directly exec a file in the run directory. An interpreter (`python3 FILE`, `bash FILE`, `source`) can still run one, so never execute a file the agent could have written. It cannot read another case directory, so keep every file that it needs in its own.
 
@@ -165,7 +165,7 @@ Each setup, check and install script runs in its own process group, and the runn
 | Allowed | What | Why |
 |---------|------|-----|
 | reads | agent: the run directory; steps: see the table in [Add a case](#add-a-case). All: `/bin`, `/usr/bin`, `/usr/share`, `/`, `/private/var/select/sh`, time zone files, metadata of the parent directories; `bash`, `git`, `jq`, `python3` and `rg` with the Homebrew libraries they link. Agent only: the harness binary and `openssl.cnf` | the shell, the system tools and the harness have to start |
-| exec | fork; `/bin`, `/usr/bin` and those five tools. Agent: also the harness binary and files in `bin/` and `home/.agents/` of the run. A case script: also files in its case directory | hooks and KB scripts run from the repo copy at `home/.agents`; the install step may also exec the three installers `adapters/claude/install.sh`, `adapters/opencode/install.sh` and `kb/install.sh` (literal paths, because the root installer starts them by path) |
+| exec | fork; `/bin`, `/usr/bin` and those five tools. Agent: also the harness binary and files in `bin/` and `home/.agents/` of the run. A case script: also files in its case directory | hooks and KB scripts run from the repo copy at `home/.agents`; the install step may also exec the installers `adapters/claude/install.sh`, `adapters/opencode/install.sh`, `adapters/codex/install.sh` and `kb/install.sh` (literal paths, because the root installer starts them by path) |
 | writes | agent: the run directory, except the run directory entry itself, `bin/`, `logs/` (the data of `logs/search-kb.jsonl` can be written) and the `fixtures` entry; steps: see [Add a case](#add-a-case) | the runner and `PATH` must not be redirected |
 | `/dev` | read and write `null`; read `urandom` and `fd/`; agent only: read `tty` | discarded output, random bytes, process substitution |
 | `sysctl` | page size, memory size, machine type, `uname` values | `bash`, `python3` and `rg` read them |
