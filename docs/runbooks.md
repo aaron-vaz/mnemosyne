@@ -371,7 +371,7 @@ Pitfalls:
 
 - The hooks ship as the `mnemosyne` plugin, not in `settings.json`, so a machine whose `settings.json` is not linked (Omarchy writes its own) still gets them. The marketplace is the repo root (`.claude-plugin/marketplace.json`) and the plugin loads in place from the clone: a pull needs no `claude plugin update`. Plugin hooks do not run under `claude --bare`, or when a project sets `enabledPlugins` `"mnemosyne@mnemosyne": false`.
 - `~/.claude/hooks` and `~/.claude/tests` are links into `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/claude`. The tests run against the installed home and `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb`, not against a development clone.
-- The commit gate `hooks/run-claude-config-tests.sh` runs every `~/.claude/tests/*.sh` before a `git commit` that stages files under `adapters/claude/`, and denies the commit when one fails.
+- The commit gate `hooks/run-claude-config-tests.sh` runs every `~/.claude/tests/*.sh` before a `git commit` while files under `adapters/claude/` are staged, and denies the commit when one fails. A command that is not a plain index-only commit (`-m`/`-F`, optionally `&& git push`) also counts unstaged and untracked files there.
 
 ## Add a public repo to the leak guard
 

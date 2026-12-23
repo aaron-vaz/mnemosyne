@@ -24,6 +24,6 @@ bash tests/test-install.sh                        # the installer, in a fake hom
 ## Traps
 
 - The mechanical tests run against `~/.claude` and `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb`, not against a development clone.
-- `hooks/run-claude-config-tests.sh` denies a `git commit` that stages files here when any `~/.claude/tests/*.sh` fails.
+- `hooks/run-claude-config-tests.sh` denies a `git commit` when any `~/.claude/tests/*.sh` fails and files here are staged, or changed in any way and the command is not a plain index-only commit.
 - There is no `~/.claude/AGENTS.md` link on purpose: Claude Code would load the global text twice. Keep the `CLAUDE.md` imports relative.
 - This directory's `AGENTS.md` is not in the installer's list, so it is not linked. Keep it so.
