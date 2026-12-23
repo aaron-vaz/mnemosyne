@@ -64,7 +64,7 @@ The KB lives in the public mnemosyne repo, so the store is a disclosure decision
 ## Git
 
 - Use git worktrees for feature work, except quick single-file edits.
-- Before you touch a repo in a session: `git fetch origin`, fast-forward the clean default branch or use `origin/main`. Worktrees start from `origin/main`; briefs name the base commit. Do all repos in one call on a multi-repo resume (KB `fetch-before-reading-any-repo`).
+- Before you touch a repo in a session: `git fetch origin`, fast-forward the clean default branch or use `origin/main`. Worktrees start from `origin/main`; briefs name the base commit. Do all repos in one call on a multi-repo resume (KB `fetch-before-reading-another-repo`).
 - Never commit directly to main/master, except in dotfiles, homelab, mnemosyne and the private KB repo, which commit and push to their default branch (KB `never-commit-to-main`); a homelab push that triggers an apply asks. Keep `.claude/` and `.planning/` files local.
 - Before a commit, the full build passes, not only the tests.
 - Commit format: `<type>(<scope>): <description>` with types `feat` `fix` `docs` `refactor` `test` `chore` (`BREAKING CHANGE` for breaks), then the attribution line the harness gives.
