@@ -10,7 +10,7 @@ Work through these in order. Don't mark ready until all are green.
 
 2. **Code review done** — either `self-review` skill or reviewer agent. Fix all Critical and Important findings before proceeding.
 
-3. **Inline diff comments posted** — add review comments on non-obvious design decisions, tradeoffs, or anything a reviewer would question. Key targets: opt-in flags, env-specific behavior, schema assumptions, known limitations.
+3. **Inline diff comments posted** — draft review comments on non-obvious design decisions, tradeoffs, or anything a reviewer would question. Show the drafts to the user and post them only after approval. Key targets: opt-in flags, env-specific behavior, schema assumptions, known limitations.
 
 4. **PR description accurate** — reflects current branch state, not an earlier iteration. Includes: what changed, why, key design decisions, how to verify.
 

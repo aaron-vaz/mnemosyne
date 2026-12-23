@@ -25,7 +25,7 @@ doWork(user)
 - **Inline comments on change bullets**: parenthetical rationale, constraints, caveats:
   `- **Spotless**: 7.2.1 → 8.2.1 (8.2.1 required — 8.0.0 breaks with Spring Boot 4 transitive deps)`
 - **Test plan**: only when manual verification is needed after merge (unchecked boxes). Omit it when automated tests cover the change. Never a checked-box list (`- [x]`).
-- **Self-annotate after creation:** post inline comments on diff lines for non-obvious choices, constraints and areas that need careful review. Batch them with `gh api repos/{owner}/{repo}/pulls/{number}/reviews` and a `comments` array (`path`, `line`, `body`). This is separate from the description.
+- **Self-annotate after creation:** draft inline comments (`path`, `line`, `body`) on diff lines for non-obvious choices, constraints and areas that need careful review. Show the drafts to the user and post them only after approval. Batch the approved comments with `gh api repos/{owner}/{repo}/pulls/{number}/reviews` and a `comments` array. This is separate from the description.
 
 ## General principles
 - Prefer immutability (`val` over `var`, immutable collections).
