@@ -40,11 +40,9 @@ description: Use when creating Jira issues from tech docs, meeting notes, one-li
 
 **Command:** "Create Jira from tech doc: [link or paste content]"
 
-**Process:** Load extract-tech-doc.md pattern (see that file for details)
-
 ## Workflow Steps
 
-1. **Load extraction pattern** - Based on input type
+1. **Identify the input type**
 2. **Extract/build sections** - Background (required), Acceptance Criteria (required), Tech hints (optional), Reference (optional)
 3. **Present draft** - Show formatted Jira body for review
 4. **Get title** - Suggest tag if applicable, get user approval
@@ -73,7 +71,7 @@ Before calling `addCommentToJiraIssue`, `transitionJiraIssue`, `editJiraIssue`, 
 
 ## Atlassian MCP Tool Usage
 
-**When updating/creating Jira descriptions:**
+**When updating Jira descriptions (`editJiraIssue`):**
 
 Use plain markdown strings, NOT ADF format:
 
@@ -102,8 +100,6 @@ The MCP tool handles markdown-to-ADF conversion internally. Send markdown string
 1. `createJiraIssue` with summary + issuetype only (no description)
 2. `editJiraIssue` with `fields.description` + top-level `contentFormat: markdown` — this path handles newlines correctly
 3. `editJiraIssue` for custom fields (Pod, Functional Area) if not done in step 2
-
-Confirmed failure: PROJ-1234 (2026-06-16) — description created via `createJiraIssue` rendered as one unformatted block. Fixed by re-posting via `editJiraIssue` with `contentFormat: markdown`.
 
 **`createJiraIssue` silently drops some custom fields from `additional_fields`.** Confirmed drops on PROJ: `customfield_10317` (Pod) and `customfield_10361` (Functional Area) are accepted by the schema but not persisted. Steps 2+3 above can be combined into one `editJiraIssue` call.
 
@@ -138,10 +134,10 @@ After any `editJiraIssue` description update, `getJiraIssue` and diff to confirm
 3. Pass that exact value: `{"transition": {"id": "31"}, "fields": {"resolution": {"name": "<sibling-value>"}}}`
 4. If that still fails, the workflow may not accept *any* resolution from this transition — try a different transition id (e.g. "Resolve Issue" instead of "Done"), or transition without `fields` first and let the workflow default fire.
 
-Recurring failure pattern (4x identical errors on PROJ-5678, 2026-05-22): looping `transitionJiraIssue` with different `resolution.name` values without first fetching a working sibling — never converges, just rotates through "cannot be chosen" errors.
+Do not loop on `transitionJiraIssue` with different `resolution.name` values without first fetching a working sibling: it never converges.
 
 **Confluence CQL search (`searchConfluenceUsingCql`) quirks:**
-- `limit` must be a **number**, not a string — `"limit": 5` fails validation; use `"limit": 5` as integer.
+- `limit` must be a **number**, not a string — `"limit": "5"` fails validation; use `"limit": 5`.
 - Valid CQL space fields are `space.key`, `space.type`, `space.category`, `space.title` — there is no `space.creator`.
 - `space.title = "..."` often errors with "Could not parse cql" — prefer `space.key = "<KEY>"` when targeting a specific space.
 - When a Confluence URL is known, skip CQL entirely and use `getConfluencePage`/page-id lookups instead of search.

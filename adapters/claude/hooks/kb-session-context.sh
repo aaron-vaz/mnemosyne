@@ -163,7 +163,7 @@ fi
 [[ -x "$KB_ROOT/search-kb.sh" ]] || PARTIAL=1
 BRIEF="$("$KB_ROOT/search-kb.sh" --project "$PROJECT" --brief 2>/dev/null | head -8)"
 if [[ -n "$BRIEF" ]]; then
-  echo "## KB entries possibly relevant to repo '$PROJECT' — ask the user which (if any) to load in full via search-kb.sh --full, do not dump all of them:"
+  echo "## KB entries possibly relevant to repo '$PROJECT' — load in full (search-kb.sh <slug> --full) only those the task needs, do not dump all of them:"
   echo "$BRIEF"
 fi
 

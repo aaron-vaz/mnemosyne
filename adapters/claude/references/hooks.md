@@ -23,25 +23,6 @@ cat ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/claude/plugin/hooks
 
 ## Examples by Use Case
 
-### Session Context Loading
-
-**Purpose:** Auto-load session context at start
-
-```json
-{
-  "hooks": {
-    "SessionStart": [{
-      "type": "command",
-      "command": "cat ~/.claude/sessions/current.md 2>/dev/null || echo 'No current session context'"
-    }]
-  }
-}
-```
-
-**What it does:**
-- Loads previous session context automatically
-- Falls back gracefully if no session file exists
-
 ### Pre-Commit Reminders
 
 **Purpose:** Remind to run quality checks before committing

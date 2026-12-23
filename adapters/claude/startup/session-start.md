@@ -20,7 +20,7 @@ echo 'feature-slug-here' > ~/.claude/sessions/.rename-request
 
 The session renames automatically within a few seconds. Examples: `homelab-caddy-fix`, `dotfiles-cleanup`, `api-refactor`, `instrument-v02-audit`.
 
-**When (hard rule, not a nice-to-have):**
+**When:**
 - The startup turn only says "Ready" — there is no task yet, so do NOT rename then.
 - On the **first user message that states a task**, make the rename the **first tool call of that turn**, before any reading, searching or delegating. If the startup context and the task arrive in the same turn, rename before starting the task.
 - Name the work, not the repo: `orders-api` alone is useless; `meeting-venue-fix` says what the session is for.

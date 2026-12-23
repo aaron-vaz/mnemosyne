@@ -59,7 +59,7 @@ Or invoke `/session-archiver` to archive a valuable session manually.
 
 ## Information Placement
 
-1. **Cross-project rules/preferences** → `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/global/AGENTS.md`
+1. **Cross-project rules/preferences** → the KB (`rules/`); a line in `global/AGENTS.md` only when every session needs it
 2. **Feature-specific knowledge** → KB entry in `projects/<name>/` (store chosen by content)
 3. **Project-specific conventions** → `<project>/AGENTS.md`
 

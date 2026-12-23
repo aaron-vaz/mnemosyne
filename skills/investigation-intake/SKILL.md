@@ -22,7 +22,7 @@ ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <keyword> --brie
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --tag <relevant-tag> --brief
 ```
 
-Also check `~/.claude/sessions/current.md`. Surface anything relevant before you ask anything.
+Surface anything relevant before you ask anything.
 
 ### 3. Close the open decisions
 

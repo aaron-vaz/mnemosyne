@@ -29,4 +29,4 @@ A delegated agent has a hard turn limit (`maxTurns` in its definition; a turn is
 
 - Each agent definition in `~/.claude/agents/` has a "Turn budget and handoff" section with its own numbers (70% and 85% of its `maxTurns`).
 - `tests/delegation-mechanical.sh` (T8e) checks every definition has the section and names its own limit.
-- The delegation bullet in `AGENTS.md` points here for controllers.
+- The delegation bullet in `CLAUDE.md` points here for controllers.

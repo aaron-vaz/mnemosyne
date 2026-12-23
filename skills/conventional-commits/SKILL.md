@@ -1,23 +1,6 @@
 ---
 name: conventional-commits
 description: Use when committing code changes that need semantic versioning.
-hooks:
-  PreToolUse:
-    - matcher: "Bash"
-      hooks:
-        - type: command
-          command: |
-            if echo "$CLAUDE_BASH_COMMAND" | grep -q "git commit"; then
-              # Extract commit message from command
-              MSG=$(echo "$CLAUDE_BASH_COMMAND" | sed -n "s/.*-m ['\"]\\(.*\\)['\"].*/\\1/p")
-              # Check if follows conventional format (type: description or type(scope): description)
-              if ! echo "$MSG" | grep -qE '^(feat|fix|docs|style|refactor|perf|test|chore|ci)(\(.+\))?: .+'; then
-                echo '{"decision": "ask", "reason": "Commit message does not follow conventional format. Expected: type(scope): description"}' >&2
-                exit 2
-              fi
-            fi
-            exit 0
-          timeout: 5
 ---
 
 # Conventional Commits

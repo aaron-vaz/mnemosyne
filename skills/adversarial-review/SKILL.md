@@ -81,19 +81,9 @@ Agent(
 
 **Model selection:**
 
-Default adversarial reviewer: **fable tier** → `kimi-k2.7-code` (via `ANTHROPIC_DEFAULT_FABLE_MODE` in settings).
+Default reviewer: the `fable` tier. If `fable` did the work or is not available, use `opus`, then `sonnet`.
 
-Rationale:
-- Fable-tier, coding-specialized reasoning — strong at finding logic flaws, edge cases, flawed assumptions
-- 1,350 requests per 5-hour window — sufficient for periodic review gates
-- Different architecture from `qwen3.7-plus` (primary sonnet) AND `deepseek-v4-pro` (primary opus) — avoids reviewing own work
-- Cost-equivalent to other OpenCode models — no cost penalty
-
-Fallback chain if fable tier unavailable or is the primary model:
-1. **opus tier** → `deepseek-v4-pro` — opus-tier, 3,450/5h
-2. **sonnet tier** → `glm-5.2` via settings override, or `qwen3.7-plus` as last resort
-
-The key principle: **different model than primary**, not necessarily bigger model. Different architectures have different failure modes.
+The rule: a **different model** from the one that did the work, not necessarily a bigger one.
 
 ### Step 3 — Independent assessment first, then compare
 

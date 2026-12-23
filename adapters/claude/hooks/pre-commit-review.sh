@@ -42,10 +42,10 @@ if [[ "$LINES_CHANGED" -gt "$MIN_LINES" ]]; then
 Files staged: $STAGED_FILES
 Lines changed: $LINES_CHANGED
 
-💡 RECOMMENDATION: Review before committing
+💡 RECOMMENDATION: Review this change
 
-  1. /code-review high
-  2. self-review skill (staff-engineer pass over your own diff)
+  1. Before the commit: /code-review high
+  2. After the commit, before the push: self-review skill
 
 To skip review and commit anyway:
   - Continue with commit (review can happen later)

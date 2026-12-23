@@ -5,7 +5,7 @@
 | Build fails: multiple errors | Read ALL errors, fix ALL in one pass, rebuild once |
 | Git command fails | Use plain `git` in repo CWD; `git -C <path>` only for cross-directory |
 | Find past session knowledge | `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --tag <tag>` |
-| Can't find memory/conversation | `~/.claude/scripts/search-memories.sh` or `grep -r` in `~/.claude/sessions/` |
+| Can't find a past session | Runbook "Search past sessions" in `docs/runbooks.md` of the mnemosyne repo |
 | Subagent Bash permission denied | Subagents have sandboxed Bash; set CWD to target dir or have parent handle cross-dir ops |
 | `Cannot create agent worktree: not in a git repository` | Task tool needs git repo CWD. From non-git scratch dir, `cd` into real repo before dispatching, or work inline in parent. |
 | `git rm` on untracked file | Use `rm` for files never committed; `git rm` only works on tracked files |

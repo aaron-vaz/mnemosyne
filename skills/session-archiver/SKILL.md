@@ -11,13 +11,7 @@ Manually archive valuable sessions to the knowledge base.
 
 ### Step 1: Identify Session to Archive
 
-**Option A: From session file**
-```bash
-find ~/.claude/sessions -name "20*.md" -mtime -7 -type f | sort -r
-```
-Skip `current.md`.
-
-**Option B: From current context** — if user says "archive this session", use the current session's content.
+Use the current session's content.
 
 ### Step 2: Check for Duplicates
 
@@ -50,7 +44,7 @@ If an existing entry already covers the same decision/root cause, skip or note a
 - Content fully derivable from code/git history
 - One-off throwaway query with no reusable insight
 
-**When in doubt, skip.** A missing KB entry costs nothing — the session file still exists. A junk KB entry wastes time on every future search. Bias toward under-archiving.
+**When in doubt, skip.** A missing KB entry costs nothing. A junk KB entry wastes time on every future search. Bias toward under-archiving.
 
 ### Step 4: Create KB Entry
 

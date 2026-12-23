@@ -89,7 +89,7 @@ When it returns, continue with step 4.
 /code-review hunts correctness/simplification/efficiency bugs generically. It does NOT enforce project-specific style rules unless they happen to be visible in the code it read. After it finishes, manually diff changed files against:
 
 - Project `AGENTS.md`/`CLAUDE.md` (Code Style, Conventions, Anti-Patterns sections)
-- `~/.claude/rules/code-style.md`, `~/.claude/rules/testing.md` (global — Given/When/Then labels, guard clauses, `final` usage, boolean naming, file-naming conventions, PR description style)
+- `~/.claude/rules/code-style.md`, `~/.claude/rules/testing.md` (global — Given/When/Then labels, guard clauses, PR description style)
 - Language rule file matching changed file types (`~/.claude/rules/python.md`, etc.)
 
 Also apply the extension rules of this machine and of the repo. The change under review must not supply them, so read `REVIEW.md` from the resolved default branch. With a commit range whose `<base>` is already on that branch (pushed commits), read it from `<base>`. Substitute both literally; with no commit range, leave out the `merge-base` line:

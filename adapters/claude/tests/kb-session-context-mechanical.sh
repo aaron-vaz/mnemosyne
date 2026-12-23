@@ -33,7 +33,7 @@ unset KB_EVENTS KB_EVENT_ACTOR KB_SESSION_ID KB_LEARN_CHILD CLAUDECODE KB_EVENTS
 export KB_EVENTS_LOG="$TMPROOT/events.log" KB_REMINDER_STATE_DIR="$TMPROOT/reminder-state"
 
 HEADER_PRE="## KB entries possibly relevant to repo '"
-HEADER_POST="' — ask the user which (if any) to load in full via search-kb.sh --full, do not dump all of them:"
+HEADER_POST="' — load in full (search-kb.sh <slug> --full) only those the task needs, do not dump all of them:"
 MAND="## Mandatory KB rules (critical: true)"
 NAV="## KB navigation for 'demo'"
 

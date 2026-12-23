@@ -78,7 +78,7 @@ compile once → read ALL output → categorize all errors → fix all in one pa
 #### 12. smart-routing
 **Rule:** Auto-detect user intent from natural language and route to the right skill/workflow.
 
-**In this config:** AGENTS.md skills table, Red Flags section
+**In this config:** skill `description` frontmatter
 
 #### 13. explicit-validation
 **Rule:** Provide a testable success criteria checklist. Don't claim "done" without checking all criteria.

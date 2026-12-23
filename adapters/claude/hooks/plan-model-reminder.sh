@@ -8,5 +8,5 @@ PROMPT=$(jq -r '.prompt // empty' 2>/dev/null || true)
 [[ -z "$PROMPT" ]] && exit 0
 
 if echo "$PROMPT" | grep -qiE '\b(brainstorm|tech.{0,5}discovery|write.{0,10}plan|create.{0,10}plan|lets.{0,5}design)\b'; then
-  printf '%s\n' '{"systemMessage":"Planning session? /model opusplan for the main loop","hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"PLANNING TRIGGER: prompt matches planning/design keywords. AGENTS.md routes planning/research/architecture to the fable tier and design docs to opus. If the session is currently on a lower tier, remind the user once that /model opusplan switches the main loop to Opus."}}'
+  printf '%s\n' '{"systemMessage":"Planning session? /model opusplan for the main loop","hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"PLANNING TRIGGER: prompt matches planning/design keywords. If the session runs on a lower tier than Opus, remind the user once that /model opusplan switches the main loop to Opus."}}'
 fi

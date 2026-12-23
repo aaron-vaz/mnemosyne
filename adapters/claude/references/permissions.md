@@ -21,13 +21,13 @@ Use `permissions.allow` rules to:
 {
   "permissions": {
     "allow": [
-      "ToolName(parameter:pattern*)"
+      "ToolName(specifier)"
     ],
     "deny": [
-      "ToolName(parameter:pattern*)"
+      "ToolName(specifier)"
     ],
     "ask": [
-      "ToolName(parameter:pattern*)"
+      "ToolName(specifier)"
     ],
     "defaultMode": "default"
   }
@@ -38,9 +38,8 @@ Use `permissions.allow` rules to:
 
 **Bash commands:**
 ```json
-"Bash(command:gh pr view*)"      // Allow all gh pr view commands
-"Bash(command:git -C /tmp/*)"    // Allow git in /tmp directories
-"Bash(command:npm test)"         // Exact match only
+"Bash(gh pr view *)"      // Allow all gh pr view commands
+"Bash(npm test)"          // Exact match only
 ```
 
 **File operations:**
@@ -53,7 +52,7 @@ Use `permissions.allow` rules to:
 A `file_path:` prefix inside `Read`, `Edit` or `Write` never matches anything. Claude Code warns about it at startup, and a deny written that way protects nothing. Write the path form directly: `~/path` for home-relative or `//abs/path` for absolute. A single leading `/` anchors at the settings source, not at the filesystem root. The live deny list in `settings.json` is the working example.
 
 **Wildcards:**
-- `*` matches any characters within a path segment
+- In file paths, `*` matches any characters within a path segment
 - Use exact paths for security-critical operations
 - Pattern matching uses standard glob syntax
 
@@ -71,9 +70,9 @@ A `file_path:` prefix inside `Read`, `Edit` or `Write` never matches anything. C
 {
   "permissions": {
     "allow": [
-      "Bash(command:git status*)",
-      "Bash(command:git log*)",
-      "Bash(command:gh pr view*)"
+      "Bash(git status *)",
+      "Bash(git log *)",
+      "Bash(gh pr view *)"
     ]
   }
 }
@@ -91,9 +90,7 @@ A `file_path:` prefix inside `Read`, `Edit` or `Write` never matches anything. C
 {
   "permissions": {
     "allow": [
-      "Bash(command:gh repo clone*)",
-      "Bash(command:git -C /tmp/pr-review-*)",
-      "Bash(command:rm -rf /tmp/pr-review-*)"
+      "Bash(gh repo clone *)"
     ]
   }
 }
@@ -115,15 +112,9 @@ A `file_path:` prefix inside `Read`, `Edit` or `Write` never matches anything. C
 {
   "permissions": {
     "allow": [
-      "Bash(command:gh pr view*)",
-      "Bash(command:gh pr diff*)",
-      "Bash(command:gh pr checkout*)",
-      "Bash(command:gh pr checks*)",
-      "Bash(command:gh api*repos/*/pulls/*/reviews*)",
-      "Bash(command:gh api*repos/*/pulls/*/comments*)",
-      "Bash(command:gh repo clone*)",
-      "Bash(command:git -C /tmp/pr-review-*)",
-      "Bash(command:rm -rf /tmp/pr-review-*)"
+      "Bash(gh pr view *)",
+      "Bash(gh pr diff *)",
+      "Bash(gh pr checks *)"
     ]
   }
 }
@@ -137,10 +128,10 @@ A `file_path:` prefix inside `Read`, `Edit` or `Write` never matches anything. C
 {
   "permissions": {
     "allow": [
-      "Bash(command:./gradlew test*)",
-      "Bash(command:./gradlew build*)",
-      "Bash(command:mvn test*)",
-      "Bash(command:npm test*)"
+      "Bash(./gradlew test *)",
+      "Bash(./gradlew build *)",
+      "Bash(mvn test *)",
+      "Bash(npm test *)"
     ]
   }
 }
@@ -154,11 +145,11 @@ A `file_path:` prefix inside `Read`, `Edit` or `Write` never matches anything. C
 {
   "permissions": {
     "allow": [
-      "Bash(command:git status*)",
-      "Bash(command:git log*)",
-      "Bash(command:git diff*)",
-      "Bash(command:git show*)",
-      "Bash(command:git branch --list*)"
+      "Bash(git status *)",
+      "Bash(git log *)",
+      "Bash(git diff *)",
+      "Bash(git show *)",
+      "Bash(git branch --list *)"
     ]
   }
 }
@@ -168,13 +159,14 @@ A `file_path:` prefix inside `Read`, `Edit` or `Write` never matches anything. C
 
 ### defaultMode Options
 
-- `"default"` - Prompt for each operation (default)
-- `"dontAsk"` - Auto-approve all operations (use with caution)
-- `"acceptEdits"` - Auto-approve file edits only
+- `"default"` - Prompt for each operation (`claude -p` and the SDK use it by default)
+- `"auto"` - A classifier reviews actions instead of prompting (terminal and VS Code sessions start in it from v2.1.283)
+- `"dontAsk"` - Deny every call that would otherwise prompt
+- `"acceptEdits"` - Auto-approve file edits and filesystem commands (`mkdir`, `touch`, `mv`, `cp`) in the working directories
 - `"plan"` - Require plan approval before execution
 - `"bypassPermissions"` - Skip permission system entirely (dangerous)
 
-**Recommendation:** Use specific `allow` rules instead of `defaultMode: "dontAsk"`
+**Recommendation:** Use specific `allow` rules instead of `defaultMode: "bypassPermissions"`
 
 ## Debugging
 
@@ -188,11 +180,9 @@ cat <repo>/.claude/settings.json | jq .permissions
 
 **Test a permission:**
 1. Add the rule to settings.json
-2. Restart Claude Code session (settings are loaded at startup)
-3. Try the operation - should not prompt
+2. Try the operation (permission edits reload live) - should not prompt
 
 **Common issues:**
-- Forgot to restart session after editing settings.json
 - Pattern too specific (use `*` wildcards)
 - Pattern too broad (creates security risk)
 - Wrong tool name (use exact tool name from Claude Code)
@@ -202,35 +192,15 @@ cat <repo>/.claude/settings.json | jq .permissions
 1. **Principle of least privilege:** Only allow what you need
 2. **Scope to temp directories:** `/tmp/pr-review-*` not `/tmp/*`
 3. **Use repo-specific over global:** Limits blast radius
-4. **Avoid blanket wildcards:** `command:*` is dangerous
+4. **Avoid blanket wildcards:** `Bash(*)` is dangerous
 5. **Review regularly:** Audit `.claude/settings.json` monthly
 6. **Document why:** Add comments explaining each allow rule
 
 ## Skills and Permissions
 
-**Important:** Skills cannot configure permissions in frontmatter.
-
-```yaml
----
-name: my-skill
-# ❌ No permission fields supported here
----
-```
-
-**Workaround:** Document required permissions in skill README, ask users to add to their settings.json.
-
-**Agent mode parameter:** When spawning agents, you can pass `mode: "dontAsk"` to bypass prompts for that agent only:
-
-```javascript
-Agent(
-  subagent_type="code-reviewer",
-  mode="dontAsk",  // Agent runs without permission prompts
-  prompt="Review changes"
-)
-```
+A skill can pre-approve tools with the `allowed-tools` frontmatter field. The grant lasts for the turn that invokes the skill and clears at the next user message.
 
 ## References
 
 - Official settings schema: `~/.claude/settings.json` (see validation errors for field names)
 - Hook configuration: `~/.claude/references/hooks.md`
-- Skills index: `~/.claude/references/skills-index.md`

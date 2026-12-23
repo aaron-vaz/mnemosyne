@@ -10,7 +10,7 @@ working log and the permanent record — no separate handoff file, no duplicatio
 
 ### How It Works
 - **Create immediately** — draft KB entry (`${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/private/projects/<name>/<date>-<slug>.md`; public `entries/projects/<name>/` only if publishable)
-  as soon as a feature/investigation starts (per AGENTS.md Workflow Checkpoints)
+  as soon as a feature/investigation starts
 - **Update incrementally** — append findings, decisions, dead ends as they happen, not just
   at the end (guards against losing work to context compaction mid-session)
 - **Resuming work** — `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <keyword>` or `--tag <project>`, not a
@@ -61,7 +61,6 @@ Workaround for tests: mock service in unit tests, use WireMock in integration te
 - Completing a phase (for handoff)
 
 ### End-of-Session Cleanup
-Use `end-session` skill to:
 1. Review changes against original task
 2. Run code quality checks (`self-review` skill)
 3. Finalize the feature's KB entry (outcome, lessons learned) — no separate archive step needed
