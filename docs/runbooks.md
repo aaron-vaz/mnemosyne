@@ -388,13 +388,15 @@ Pitfalls:
 
 Pitfalls:
 
-- `install.sh` runs the install step when `public-repos` exists.
+- `install.sh` runs the install step when `public-repos` or `private-repos` exists.
+- For a private repo (personal identifiers must not reach it): append its path to `~/.config/mnemosyne/private-repos`, write one regex per line to `~/.config/mnemosyne/private-repo-patterns.txt`, then run step 2. A repo in both lists is treated as public ([Private repos](../kb/leakcheck/README.md#private-repos)).
+- Once `private-repos` exists, a public push without `kb/private/leak-patterns.txt` blocks.
 - Moving mnemosyne leaves a dangling link, and git skips a hook it cannot run, so the push passes unchecked. Run `status`, then `install`, to relink.
 - Employer, product and host names go in the private patterns file, never in this repo.
 
 ## Read a leak check block
 
-1. Read the hit: `BLOCK [builtin:<name>] <short sha> <path>:<line>: <matched text>`, `BLOCK [private pattern #N] ...` (line N of the private file), or a configuration or judge message. The table of messages is in [kb/leakcheck/README.md](../kb/leakcheck/README.md) ("Failure modes").
+1. Read the hit: `BLOCK [builtin:<name>] <short sha> <path>:<line>: <matched text>`, `BLOCK [private pattern #N] ...` (line N of the private file), `BLOCK [private-repo pattern #N] ...` (line N of `private-repo-patterns.txt`), or a configuration or judge message. The table of messages is in [kb/leakcheck/README.md](../kb/leakcheck/README.md) ("Failure modes").
 2. Fix the content in the commit that added it. For commits not pushed yet, `git commit --amend`, or `git reset --soft <base>` and a new commit, removes the line from history. A later commit that deletes it does not: the hook scans every new commit.
 3. Check the files before pushing: `python3 -I kb/leakcheck/leakcheck.py scan-files <path>...` exits 1 on a block.
 4. A `BLOCK` on an e-mail that is safe to publish: see [Allow an e-mail address](#allow-an-e-mail-address). A `BLOCK` on a session-URL or session-trailer rule that a file quotes on purpose: see [Allow rule text in a file](#allow-rule-text-in-a-file). `WARN` lines never stop a push.

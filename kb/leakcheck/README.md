@@ -1,6 +1,6 @@
 # Leak check
 
-A git `pre-push` hook for public repos. It scans what a push adds and stops the push when it finds private data: tokens, private hosts, internal IPs, personal paths and e-mails, and anything a model judge flags. The hook is generic. The names and patterns that are private to one machine stay in per-machine files that are never tracked.
+A git `pre-push` hook with a profile for public repos and one for private repos ([Private repos](#private-repos)). Everything here describes the public profile unless it says otherwise. It scans what a push adds and stops the push when it finds private data: tokens, private hosts, internal IPs, personal paths and e-mails, and anything a model judge flags. The hook is generic. The names and patterns that are private to one machine stay in per-machine files that are never tracked.
 
 ## What it checks
 
@@ -76,7 +76,9 @@ All paths come from `$HOME`. No environment variable moves them. None of them is
 |------|------|
 | `~/.config/mnemosyne/leak-check.json` | Judge config: `harness`, optional `model`, optional `timeout_seconds` |
 | `~/.config/mnemosyne/leak-check-emails` | Extra allowed e-mails |
-| `~/.config/mnemosyne/public-repos` | Repos that get the hook |
+| `~/.config/mnemosyne/public-repos` | Repos that get the hook, public profile |
+| `~/.config/mnemosyne/private-repos` | Repos that get the hook, private profile |
+| `~/.config/mnemosyne/private-repo-patterns.txt` | Personal regexes that stay out of the private repos |
 | `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/private/leak-patterns.txt` | Your private regexes |
 | `~/.local/state/mnemosyne/leak-check.log` | Log of bypasses |
 
@@ -105,7 +107,7 @@ dana@quillfeather-corp.test
 /path/to/public-repo-two
 ```
 
-`leak-patterns.txt`: one Python regex per line, matched case-insensitively, `#` comments, every pattern is a block. Put employer names, internal product names and private hosts here, never in this repo. If the file is missing, the hook prints `private patterns file not found; built-in patterns only` and continues. An invalid regex blocks with `private pattern #N is not a valid regex`.
+`leak-patterns.txt`: one Python regex per line, matched case-insensitively, `#` comments, every pattern is a block. Put employer names, internal product names and private hosts here, never in this repo. If the file is missing, the hook prints `private patterns file not found; built-in patterns only` and continues. When `private-repos` exists on the machine, a push instead blocks (this covers a dangling `kb/private` link). An invalid regex blocks with `private pattern #N is not a valid regex`.
 
 ```
 # example only
@@ -113,9 +115,20 @@ Quillfeather Ltd
 vault\.quillfeather\.example-lab
 ```
 
+## Private repos
+
+The private profile stops the opposite leak: personal identifiers going into a private (for example work) repo.
+
+- A repo gets it when its git common dir is that of a repo in `private-repos` (so linked worktrees match) and of none in `public-repos` (public wins). Every other repo gets the public profile. Both lists have the same format, and each path must be the top of a repo.
+- Only `private-repo-patterns.txt` applies: one regex per line, as in `leak-patterns.txt`. It is matched against added lines, paths, messages, tags and the author, committer and tagger lines. A hit is `[private-repo pattern #N]`.
+- There are no built-in patterns, no `leak-patterns.txt`, no allowlists, no judge and no y/N prompt.
+- A binary over 1 MiB warns instead of blocking.
+- A missing or unreadable patterns file, or an invalid regex, blocks. The bypass and a chained hook work as in the public profile.
+- `scan-files` and `judge` always use the public profile.
+
 ## Install on a machine
 
-1. List the public repos in `~/.config/mnemosyne/public-repos` (see above).
+1. List the repos in `~/.config/mnemosyne/public-repos` or `private-repos` (see above).
 2. Install the hook:
 
 ```bash
@@ -124,7 +137,7 @@ kb/leakcheck/leakcheck-install install
 kb/leakcheck/leakcheck-install status
 ```
 
-- `install` links `<hooks dir>/pre-push` to `kb/leakcheck/pre-push` in each listed repo. You can also pass repo paths as arguments instead of using the list.
+- `install` links `<hooks dir>/pre-push` to `kb/leakcheck/pre-push` in each repo of both lists. You can also pass repo paths as arguments instead of using the list.
 - The hooks dir is the one git reports, so `core.hooksPath` is honoured. The helper does not create a hooks dir outside the git dir unless `core.hooksPath` is set.
 - A repo with its own `pre-push` hook is left alone. `install --chain` moves that hook to `pre-push.chained` and links ours. The leak check runs the chained hook first, with the same arguments and the same stdin. If the chained hook fails, the push stops. It refuses when `pre-push.chained` already exists.
 - `install` refuses a repo where `pre-push.chained` exists but `pre-push` does not. It does not adopt a chained hook it did not create.
@@ -132,7 +145,7 @@ kb/leakcheck/leakcheck-install status
 - `uninstall` removes only our link. It moves `pre-push.chained` back only when it removed our link in the same run and nothing else exists at `pre-push`. It never touches a foreign hook.
 - `status` prints `installed`, `foreign`, `not installed` or `BROKEN` per repo. It exits non-zero when any repo is broken or not installed.
 - **Moving mnemosyne leaves a dangling link.** Git skips a hook it cannot run, so the push passes unchecked. Run `kb/leakcheck/leakcheck-install status`, then `install`, to relink. `BROKEN` means the link target is missing or points at another mnemosyne.
-- `install.sh` runs `leakcheck-install install` when `public-repos` exists. If a repo fails, it prints a warning and goes on. Without the list, it prints a hint that points here.
+- `install.sh` runs `leakcheck-install install` when either list exists. If a repo fails, it prints a warning and goes on. Without a list, it prints a hint that points here.
 
 ## The judge
 
@@ -218,6 +231,9 @@ Rules: give the model no tools and no write access, do not print stderr from the
 | `BLOCK [builtin:...]` | A built-in pattern matched an added line, path, message or e-mail | Remove the content. For an e-mail, add it to `leak-check-emails` only if it is safe to publish. |
 | `BLOCK [private pattern #N]` | Line N of `leak-patterns.txt` matched | Remove the content |
 | `private pattern #N is not a valid regex` | Bad regex in the private file | Fix line N |
+| `[private-repo pattern #N]` | Line N of `private-repo-patterns.txt` matched in a private repo | Remove the content, or fix the commit identity |
+| `private-repo-patterns.txt not found` | The repo is in `private-repos` and there is no patterns file | Write the file |
+| `private patterns file not found, and private-repos exists` | A public push without `leak-patterns.txt` | Restore `kb/private` |
 | `leak check configuration is broken` | Bad `leak-check.json` or no adapter | Fix the file or add the adapter |
 | `agent leak check did not run` | No harness, or the binary is missing | Answer the prompt, or install the harness |
 | `no terminal: push stopped` | The prompt needs a terminal | Push from a terminal |

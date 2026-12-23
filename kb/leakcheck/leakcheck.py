@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pre-push leak check for public repositories: pattern scan plus optional agent judge."""
+"""Pre-push leak check. Public repos: pattern scan plus optional agent judge. Private repos: their own patterns only."""
 import json
 import os
 import re
@@ -237,16 +237,15 @@ def load_builtin():
     return out
 
 
-def load_private():
+def load_patterns(path, label):
     """Returns (patterns, invalid line numbers, found)."""
-    path = os.path.join(mnemosyne_root(), "kb", "private", "leak-patterns.txt")
     try:
         with open(path, "rb") as fh:
             data = fh.read()
     except FileNotFoundError:
         return [], [], False
     except OSError:
-        raise ScanError("private patterns file unreadable: push stopped")
+        raise ScanError("%s patterns file unreadable: push stopped" % label)
     pats, invalid = [], []
     for lineno, raw in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
         line = raw.strip()
@@ -257,9 +256,12 @@ def load_private():
         except Exception:
             invalid.append(lineno)
             continue
-        pats.append(Pattern("block", "private pattern #%d" % lineno, rx, None))
+        pats.append(Pattern("block", "%s pattern #%d" % (label, lineno), rx, None))
     return pats, invalid, True
 
+
+def load_private():
+    return load_patterns(os.path.join(mnemosyne_root(), "kb", "private", "leak-patterns.txt"), "private")
 
 def load_allowlist():
     exact, domains = set(), set()
@@ -306,8 +308,75 @@ def load_rule_text():
     return pairs
 
 
+# ---------------------------------------------------------------- repo profile
+
+# Git may export these to a hook, and they would override "git -C <listed repo>".
+REPO_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_NAMESPACE")
+
+def listed_repos(name):
+    try:
+        with open(paths.config_file(name), "rb") as fh:
+            lines = fh.read().decode("utf-8", "surrogateescape").splitlines()
+    except FileNotFoundError:
+        return []
+    except OSError:
+        raise ScanError("%s list unreadable: push stopped" % name)
+    stripped = (line.strip() for line in lines)
+    return [line for line in stripped if os.path.isabs(line)]
+
+def common_dir(repo=None):
+    """Git common dir of repo (default: the pushing repo), or None when repo is not the top of a repository."""
+    args, env = ["git"], git_env()
+    if repo is not None:
+        args += ["-C", repo]
+        env = {k: v for k, v in env.items() if k not in REPO_ENV}
+    try:
+        proc = subprocess.run(args + ["rev-parse", "--show-prefix", "--git-common-dir"], stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, env=env)
+    except OSError:
+        raise ScanError("cannot run git: push stopped")
+    out = os.fsdecode(proc.stdout).split("\n")
+    if proc.returncode != 0 or len(out) < 2 or (repo is not None and out[0]):
+        return None
+    return os.path.realpath(os.path.join(repo or os.getcwd(), out[1]))
+
+def private_profile():
+    private = listed_repos("private-repos")
+    if not private:
+        return False
+    current = common_dir()
+    if current is None:
+        raise ScanError("cannot locate the git directory: push stopped")
+
+    def listed(repos):
+        found = (common_dir(repo) for repo in repos if os.path.isdir(repo))
+        return any(path is not None and os.path.samefile(path, current) for path in found)
+
+    return not listed(listed_repos("public-repos")) and listed(private)
+
 class Scanner(object):
-    def __init__(self):
+    def __init__(self, private=False, push=False):
+        self.private = private
+        self.push = push
+        self.blocked = False
+        self.email_hint = False
+        self.seen = set()
+        self.patch_budget = PATCH_CAP
+        self.home_prefix = ""
+        self.patterns, self.rule_text = [], set()
+        self.exact, self.domains = set(), set()
+        if private:
+            self.load_private_profile()
+        else:
+            self.load_public_profile()
+
+    def load_private_profile(self):
+        self.patterns, invalid, found = load_patterns(paths.config_file("private-repo-patterns.txt"), "private-repo")
+        if not found:
+            raise ScanError("private-repo-patterns.txt not found: push stopped")
+        self.block_invalid("private-repo", invalid)
+
+    def load_public_profile(self):
         self.patterns = load_builtin()
         self.rule_text = load_rule_text()
         home = home_dir()
@@ -319,14 +388,16 @@ class Scanner(object):
         self.patterns += private
         self.patterns.sort(key=lambda p: p.severity != "block")
         self.exact, self.domains = load_allowlist()
-        self.blocked = False
-        self.email_hint = False
-        self.seen = set()
-        self.patch_budget = PATCH_CAP
-        if not found:
+        if not found and self.push and os.path.lexists(paths.config_file("private-repos")):
+            err("BLOCK private patterns file not found, and private-repos exists on this machine: push stopped")
+            self.blocked = True
+        elif not found:
             err("WARNING: private patterns file not found; built-in patterns only")
-        for lineno in invalid:
-            err("BLOCK private pattern #%d is not a valid regex" % lineno)
+        self.block_invalid("private", invalid)
+
+    def block_invalid(self, label, linenos):
+        for lineno in linenos:
+            err("BLOCK %s pattern #%d is not a valid regex" % (label, lineno))
             self.blocked = True
 
     def email_ok(self, addr):
@@ -358,7 +429,7 @@ class Scanner(object):
     def check_ident(self, line, where, sha):
         """Blocks an author/committer/tagger line whose e-mail the allowlists reject."""
         match = IDENT_RE.match(line)
-        if not match:
+        if self.private or not match:
             return
         value = match.group(1)
         lt = value.find("<")
@@ -1012,7 +1083,8 @@ def scan_commit(scanner, material, sha):
         if sizes[blob] > BINARY_LIMIT:
             if old_oids.get(rawpath) == blob:
                 continue
-            scanner.note("block", "builtin:binary-size", sha, path, "binary file over 1 MiB is not inspected")
+            severity = "warn" if scanner.private else "block"
+            scanner.note(severity, "builtin:binary-size", sha, path, "binary file over 1 MiB is not inspected")
             excluded.append(rawpath)
         else:
             scanner.note("warn", "builtin:binary", sha, path, "binary not inspected by the judge")
@@ -1178,7 +1250,7 @@ def pre_push(argv):
     refs = [r for r in parse_ref_lines(stdin_data) if not is_zero(r[1])]
     if not refs:
         return 0
-    scanner = Scanner()
+    scanner = Scanner(private=private_profile(), push=True)
     material = Material()
     scanned = set()
     for _, local_sha, _, remote_sha in refs:
@@ -1195,6 +1267,9 @@ def pre_push(argv):
     if scanner.blocked:
         err("leak check: pattern scan found blocking hits: push stopped")
         return 1
+    if scanner.private:
+        err("leak check: private repo: pattern scan clean")
+        return 0
     if not scanned and not material.parts:
         return 0
 

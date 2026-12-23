@@ -1776,6 +1776,172 @@ assert "Trusted context" not in lc.build_prompt("x\n", 1, 1, None)
 ' "$LC"
 end_case
 
+# ---------------------------------------------------------------- private repo profile
+
+PERSONAL_WORD="personal-placeholder"
+public_patterns () {
+  mkdir -p "$H/Code/shell/mnemosyne/kb/private"
+  printf '%s\n' "$PRIVATE_WORD" > "$H/Code/shell/mnemosyne/kb/private/leak-patterns.txt"
+}
+list_private () { printf '# private\n%s\n' "${1:-$W}" > "$H/.config/mnemosyne/private-repos"; }
+private_setup () {
+  public_patterns
+  list_private
+  printf '# personal\n\n%s\n' "$PERSONAL_WORD" > "$H/.config/mnemosyne/private-repo-patterns.txt"
+}
+
+new_case private-profile-term-public
+install_hook; use_fake allow; seed; public_patterns
+commit_file notes.txt "working on $PRIVATE_WORD today"
+pushn origin main
+rc_fail 'private term blocks in a public repo'
+out_has 'public pattern reported' 'private pattern #1'
+end_case
+
+new_case private-profile-pass
+install_hook; use_fake block; seed; private_setup
+COWORKER="coworker@example.org"
+printf 'x\n' > "$W/who.txt"
+commit_file notes.txt "working on $PRIVATE_WORD with $COWORKER on $HOST at $IP"
+in_env GIT_AUTHOR_EMAIL="$COWORKER" git -C "$W" commit -q --allow-empty -m "docs: ask $COWORKER about $SESSION_URL"
+NEW=$(g rev-parse HEAD)
+pushn origin main
+rc_is 'work term, coworker e-mail and internal host pass in a private repo' 0
+remote_is 'remote advanced' refs/heads/main "$NEW"
+out_has 'says which profile ran' 'private repo: pattern scan clean'
+judge_not_run 'judge not run for a private repo'
+end_case
+
+new_case private-profile-content
+install_hook; use_fake allow; seed; private_setup
+commit_file notes.txt "my PERSONAL-Placeholder server"
+pushn origin main
+rc_fail 'personal pattern blocks in private repo content'
+out_has 'private-repo pattern reported' 'private-repo pattern #3'
+remote_is 'remote unchanged' refs/heads/main "$BASE"
+end_case
+
+new_case private-profile-identity
+install_hook; use_fake allow; seed; private_setup
+printf 'x\n' > "$W/ok.txt"; g add -A
+in_env GIT_AUTHOR_EMAIL="me@$PERSONAL_WORD.invalid" git -C "$W" commit -q -m "feat: personal identity"
+pushn origin main
+rc_fail 'personal pattern blocks in the author e-mail'
+out_has 'reported on the author line' 'author'
+out_lacks 'no allowlist hint' 'leak-check-emails'
+remote_is 'remote unchanged' refs/heads/main "$BASE"
+end_case
+
+new_case private-profile-worktree
+install_hook; use_fake block; seed; private_setup
+g worktree add -q -b topic "$T/wt"
+printf 'see %s\n' "$HOST" > "$T/wt/a.txt"
+in_env git -C "$T/wt" add -A
+in_env git -C "$T/wt" commit -q -m "feat: from a worktree"
+RC=0; in_env python3 -I "$HELPER" notty -- git -C "$T/wt" push origin topic > "$OUT" 2>&1 || RC=$?
+rc_is 'linked worktree gets the private profile' 0
+judge_not_run 'judge not run from the worktree'
+end_case
+
+new_case private-profile-unlisted-worktree
+install_hook; use_fake allow; seed; private_setup
+in_env git init -q "$T/other"
+list_private "$T/other"
+g worktree add -q -b topic "$T/wt"
+printf 'see %s\n' "$HOST" > "$T/wt/a.txt"
+in_env git -C "$T/wt" add -A
+in_env git -C "$T/wt" commit -q -m "feat: from a worktree"
+RC=0; in_env python3 -I "$HELPER" notty -- git -C "$T/wt" push origin topic > "$OUT" 2>&1 || RC=$?
+rc_fail 'worktree of an unlisted repo keeps the public profile'
+out_has 'built-in reported' 'builtin:private-hostname'
+end_case
+
+new_case private-profile-subdir
+install_hook; use_fake allow; seed; private_setup
+mkdir -p "$W/sub"; list_private "$W/sub"
+commit_file a.txt "see $HOST"
+pushn origin main
+rc_fail 'a listed subdirectory does not make the enclosing repo private'
+end_case
+
+new_case private-profile-both-lists
+install_hook; use_fake allow; seed; private_setup
+printf '%s\n' "$W" > "$H/.config/mnemosyne/public-repos"
+commit_file a.txt "see $HOST"
+pushn origin main
+rc_fail 'a repo in both lists gets the public profile'
+out_has 'built-in reported' 'builtin:private-hostname'
+end_case
+
+new_case private-profile-no-patterns
+install_hook; use_fake allow; seed; private_setup
+rm "$H/.config/mnemosyne/private-repo-patterns.txt"
+commit_file a.txt fine
+pushn origin main
+rc_fail 'missing private-repo-patterns.txt blocks'
+out_has 'names the file' 'private-repo-patterns.txt not found'
+remote_is 'remote unchanged' refs/heads/main "$BASE"
+end_case
+
+new_case private-profile-bad-regex
+install_hook; use_fake allow; seed; private_setup
+printf '(unclosed-grp\n' > "$H/.config/mnemosyne/private-repo-patterns.txt"
+commit_file a.txt fine
+pushn origin main
+rc_fail 'invalid private-repo regex blocks'
+out_has 'says which line' 'private-repo pattern #1 is not a valid regex'
+out_lacks 'pattern text not printed' 'unclosed-grp'
+end_case
+
+new_case private-profile-public-config-ignored
+install_hook; seed; private_setup
+set_config '{"harness": '
+printf 'junk\n' > "$LC/rule-text-allowlist.txt"
+commit_file a.txt fine
+pushn origin main
+rc_is 'broken judge config and rule-text allowlist do not affect a private push' 0
+out_lacks 'never asks' 'Push anyway?'
+end_case
+
+new_case private-profile-binary
+install_hook; use_fake allow; seed; private_setup
+python3 -c 'open("'"$W"'/big.bin","wb").write(b"\0" * ((1 << 20) + 1))'
+g add -A; g commit -q -m "feat: big"
+pushn origin main
+rc_is 'binary over 1 MiB passes in a private repo' 0
+out_has 'and warns' 'WARN [builtin:binary-size]'
+end_case
+
+for kind in absent dangling; do
+  new_case "public-patterns-$kind"
+  install_hook; use_fake allow; seed
+  in_env git init -q "$T/other"; list_private "$T/other"
+  [[ "$kind" == absent ]] || ln -s "$T/nowhere" "$H/Code/shell/mnemosyne/kb/private"
+  commit_file a.txt fine
+  pushn origin main
+  rc_fail "$kind leak-patterns.txt blocks a public push when private-repos exists"
+  out_has "$kind: says why" 'private-repos exists on this machine'
+  remote_is "$kind: remote unchanged" refs/heads/main "$BASE"
+  end_case
+done
+
+new_case install-both-lists
+in_env git init -q "$T/priv"
+printf '%s\n' "$W" > "$H/.config/mnemosyne/public-repos"
+printf '%s\n%s\n' "$T/priv" "$W" > "$H/.config/mnemosyne/private-repos"
+RC=0; in_env "$LC/leakcheck-install" install > "$OUT" 2>&1 || RC=$?
+rc_is 'install reads both lists' 0
+check 'public repo hooked' test -L "$W/.git/hooks/pre-push"
+check 'private repo hooked' test -L "$T/priv/.git/hooks/pre-push"
+check 'a repo in both lists is handled once' test "$(grep -c "$W\$" "$OUT")" = 1
+RC=0; in_env "$LC/leakcheck-install" status > "$OUT" 2>&1 || RC=$?
+rc_is 'status reads both lists' 0
+rm "$H/.config/mnemosyne/public-repos"
+RC=0; in_env "$LC/leakcheck-install" uninstall > "$OUT" 2>&1 || RC=$?
+rc_is 'uninstall works from the private list alone' 0
+check 'private repo unhooked' test ! -e "$T/priv/.git/hooks/pre-push"
+end_case
+
 # ---------------------------------------------------------------- self-scan and wrap-up
 
 new_case self-scan

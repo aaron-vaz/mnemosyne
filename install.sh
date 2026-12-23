@@ -293,7 +293,7 @@ print_missing_setup () {
 "$ROOT/kb/install.sh" ${DRY_RUN_ARGS[@]+"${DRY_RUN_ARGS[@]}"}
 
 public_repos="$CONFIG_DIR/public-repos"
-if [[ -f "$public_repos" ]]; then
+if [[ -f "$public_repos" || -f "$CONFIG_DIR/private-repos" ]]; then
   if ! "$ROOT/kb/leakcheck/leakcheck-install" install ${DRY_RUN_ARGS[@]+"${DRY_RUN_ARGS[@]}"}; then
     printf '  [ WARN ] leak-check hook not installed in every listed repo (see above)\n' >&2
   fi

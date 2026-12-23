@@ -1,6 +1,6 @@
 # kb/leakcheck
 
-A git `pre-push` hook for public repos. It scans the added lines, paths and commit messages of what a push adds, then asks a model judge. Full reference: [README.md](README.md).
+A git `pre-push` hook. For public repos it scans the added lines, paths and commit messages of what a push adds, then asks a model judge. For repos in `private-repos` it matches only the personal patterns, with no judge ([README.md](README.md#private-repos)). Full reference: [README.md](README.md).
 
 ## Entry points
 
@@ -24,7 +24,7 @@ bash tests/test-leakcheck.sh   # from the repo root; offline, fake HOME, fake ha
 - The rule-text allowlist takes only `session-url` and `session-trailer`, per exact path, for file content. Never widen it to other patterns, globs, messages or paths.
 - It fails closed: when it cannot scan, the push stops (a malformed allowlist included). The judge can add a block, never remove one.
 - Private patterns live in `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/private/leak-patterns.txt` and match case-insensitively. A hit names the line number, never the text. Never print or copy that file.
-- Per-machine files are in `~/.config/mnemosyne/` (`leak-check.json`, `leak-check-emails`, `public-repos`). No variable moves them.
+- Per-machine files are in `~/.config/mnemosyne/` (`leak-check.json`, `leak-check-emails`, `public-repos`, `private-repos`, `private-repo-patterns.txt`). No variable moves them.
 - Python is standard library only, run as `python3 -I`.
 - `MNEMOSYNE_LEAK_CHECK=skip` is for humans. An agent never sets it.
 - `test-live.sh` costs tokens: run it only when asked.

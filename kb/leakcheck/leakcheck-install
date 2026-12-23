@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Links the leak-check pre-push hook into the public repos listed in
-# ~/.config/mnemosyne/public-repos. Usage:
+# Links the leak-check pre-push hook into the repos listed in
+# ~/.config/mnemosyne/public-repos and private-repos. Usage:
 #   leakcheck-install install [--chain] [--dry-run] [REPO...]
 #   leakcheck-install uninstall [--dry-run] [REPO...]
 #   leakcheck-install status [REPO...]
@@ -13,7 +13,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd -P)
 HOOK_TARGET="$HERE/pre-push"
 CONFIG_DIR="$HOME/.config/mnemosyne"
-LIST="$CONFIG_DIR/public-repos"
+LISTS=("$CONFIG_DIR/public-repos" "$CONFIG_DIR/private-repos")
 
 usage () {
   echo "usage: leakcheck-install install [--chain] [--dry-run] [REPO...]"
@@ -46,20 +46,26 @@ warn () { printf '  [ WARN ] %s\n' "$1" >&2; }
 say () { printf '  %s\n' "$1"; }
 
 if [[ ${#REPOS[@]} -eq 0 ]]; then
-  if [[ ! -f "$LIST" ]]; then
-    echo "no repo list at $LIST"
-    echo "create it with absolute repo paths, one per line (# comments allowed), e.g.:"
+  if [[ ! -f "${LISTS[0]}" && ! -f "${LISTS[1]}" ]]; then
+    echo "no repo list at ${LISTS[0]} or ${LISTS[1]}"
+    echo "create one with absolute repo paths, one per line (# comments allowed), e.g.:"
     echo "  mkdir -p ~/.config/mnemosyne && echo /path/to/public-repo >> ~/.config/mnemosyne/public-repos"
     exit 0
   fi
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    line="${line#"${line%%[![:space:]]*}"}"
-    line="${line%"${line##*[![:space:]]}"}"
-    [[ -z "$line" || "$line" == \#* ]] && continue
-    if [[ "$line" != /* ]]; then warn "$LIST: relative path skipped: $line"; continue; fi
-    if [[ ! -d "$line" ]]; then warn "$LIST: path does not exist, skipped: $line"; continue; fi
-    REPOS+=("$line")
-  done < "$LIST"
+  for list in "${LISTS[@]}"; do
+    [[ -f "$list" ]] || continue
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      line="${line#"${line%%[![:space:]]*}"}"
+      line="${line%"${line##*[![:space:]]}"}"
+      [[ -z "$line" || "$line" == \#* ]] && continue
+      if [[ "$line" != /* ]]; then warn "$list: relative path skipped: $line"; continue; fi
+      if [[ ! -d "$line" ]]; then warn "$list: path does not exist, skipped: $line"; continue; fi
+      for seen in "${REPOS[@]+"${REPOS[@]}"}"; do
+        [[ "$seen" != "$line" ]] || continue 2
+      done
+      REPOS+=("$line")
+    done < "$list"
+  done
 fi
 
 # Prints the absolute hooks dir; --path-format needs git 2.31+.
