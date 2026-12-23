@@ -37,10 +37,21 @@ Compare current state against what was recorded:
 ```bash
 git branch --show-current
 git status --short
+# Only with a recorded `Commit:` hash
+git merge-base --is-ancestor <commit> HEAD && echo ancestor || echo rewritten
+git log --oneline <commit>..HEAD
+git diff --stat <commit>    # commits and uncommitted changes
 ```
 
-- **Match:** proceed to step 4.
-- **Drift** (different branch, working tree changed since the checkpoint, uncommitted changes now gone) — **stop**. Show the user what's recorded vs. what's actually there and ask how to proceed. Do not resume Next Steps or treat Decisions as settled against state that no longer matches — a drifted premise can make the recorded next step wrong or destructive.
+A path in the recorded `Working tree:` list is expected to be dirty, but its content is unverified: read it against the Next Steps before you act on it.
+
+Classify the difference before you stop:
+
+- **Stop** for a different branch, rewritten history (the recorded commit is not an ancestor of `HEAD`), lost uncommitted work (now in neither the working tree nor a commit), a listed path that contradicts the Next Steps, or any change that touches files or premises of the Next Steps or Decisions.
+- **No recorded commit:** stop on any observed difference in branch or working tree. Do not guess a baseline from dates or the reflog.
+- **With no difference, or otherwise with a recorded commit, proceed** to step 4, and report any difference in one line. Examples: new commits on the recorded branch (by this or another session) that leave the Next Steps premises true, a fast-forward, unrelated untracked files.
+
+On a stop, show what's recorded vs. what's actually there. Ask how to proceed with one recommended action and its consequence, so a plain "yes" accepts it. Do not resume Next Steps or treat Decisions as settled — a drifted premise can make the recorded next step wrong or destructive.
 
 ### 4. Resume
 

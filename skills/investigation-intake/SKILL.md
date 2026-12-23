@@ -22,19 +22,23 @@ ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <keyword> --brie
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --tag <relevant-tag> --brief
 ```
 
-Also check `~/.claude/sessions/current.md`. Surface anything relevant before grilling.
+Also check `~/.claude/sessions/current.md`. Surface anything relevant before you ask anything.
 
-### 3. Grill the user until picture is complete
+### 3. Close the open decisions
 
-Do NOT form plan yet. Ask 2-4 sharp questions per round, grouped by theme, follow up on what each answer opens. Keep going until no branch unresolved.
+Do NOT form plan yet. Answer every fact question yourself from ticket, docs, code, config and KB: prior work, stated constraints, data limits. Look up only what frames the work; the investigation's own questions go into the step 4 plan.
 
-Ask concrete version, not category:
-- **Done state:** "Deliverable = written recommendation or working POC?" not "what's the scope?"
-- **Prior work:** "Has anyone checked whether X has the data? Do you already know the answer to question 2?"
-- **Constraints:** "Ticket says 'use X' — hard constraint or starting guess?"
-- **Data limits:** "Known gaps — retention windows, missing data, edge cases?"
-- **Blast radius / timeline:** "Reversible exploration or could this touch prod? Hard deadline?"
-- **Leaning:** "Preferred direction to pressure-test, or start neutral?"
+A done state or constraint strength that the sources do not state (e.g. "use X": hard or a guess) is an open decision. A fact only the user has (deadline, budget) that lookup did not find may be asked.
+
+Then ask the user only those facts and the decisions that remain. One per message, each with a recommended answer and its consequence, worded so a plain "yes" accepts it. Wait for the answer (silence is not approval), and follow up on what it opens.
+
+No open decision → state goal and done state in one line, then go to step 4.
+
+Ask the concrete version, not the category:
+- **Done state:** "I deliver a written recommendation, not a working POC, so you get no running code. OK?"
+- **Constraints:** "Ticket says 'use X'. I treat it as a starting guess and compare one alternative, which adds one step. OK?"
+- **Blast radius:** "I stay read-only and do not touch prod, so write behaviour stays unverified. OK?"
+- **Leaning:** "I start neutral instead of pressure-testing one direction, so the comparison takes longer. OK?"
 
 Never ask "anything else I should know?" — name the specific gap.
 
@@ -62,7 +66,7 @@ Run only what plan calls for, in plan order.
 | "I'll understand as I read" | Unstructured reading = fragmented findings. |
 | "Parallel fan-out is faster" | Fan-out without plan = noise. |
 | "KB won't have this" | 2 seconds to check vs 20 minutes to re-derive. |
-| "I'll propose once I have something" | User may redirect entirely. Align first — cheap. |
+| "I'll propose once I have something" | User may redirect entirely. Close open decisions first — cheap. |
 
 ## KB Entry
 

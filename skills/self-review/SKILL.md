@@ -15,12 +15,9 @@ passes counted as step 7 describes.
 
 ### 1. Determine Scope
 
-Ask user:
-```
-Reviewing recent commits or full branch?
-- Recent: Last N commits (faster, incremental review)
-- Full: Entire branch diff vs main (comprehensive)
-```
+Do not ask. The default is the **full branch**, against the origin default branch resolved below. A commit count or "recent" in the request means **recent commits**: N commits when a number is given, else the commits made in this session (if there are none, review the full branch and say so).
+
+If the chosen range is empty after the `git add -N` below (for example, work already on the origin default branch), use this session's commits. If there are none, say there is nothing to review and ask for a commit count, with a recommended number. Never report a clean review on an empty range. With a commit range, use `HEAD~N` wherever a later command names `origin/main`.
 
 First, so that later steps can see files **created** during the review — `git diff` ignores untracked files, and steps 3 and 5 both add new ones:
 
@@ -43,18 +40,17 @@ Commands below are written against `origin/main`. **Substitute whatever the comm
 **Recent commits:**
 ```bash
 git log --oneline -10  # Show last 10 for context
-# Ask: "How many commits back to review?"
 git diff HEAD~N
 ```
 
 **Full branch:**
 ```bash
-git diff --merge-base origin/main HEAD
+git diff --merge-base origin/main
 ```
 
-**Two-dot, not `git diff origin/main...HEAD`.** Three-dot resolves to `merge-base..HEAD`, which is **committed-only** — it cannot see the working tree. Steps 3 and 5 both write code into the working tree, so a three-dot range means every step after them reviews a snapshot that predates their edits. `git diff HEAD~N` is already two-dot and needs no change.
+**Two-dot, not `git diff origin/main...HEAD`.** Three-dot resolves to `merge-base..HEAD`, which is **committed-only** — it cannot see the working tree. Steps 3 and 5 both write code into the working tree, so a three-dot range means every step after them reviews a snapshot that predates their edits. A trailing `HEAD` after `--merge-base origin/main` is committed-only too, so leave it off. `git diff HEAD~N` is already two-dot and needs no change.
 
-Whichever scope the user picked, that is the range for the whole review. Later steps refer to it as **the review range**; none of them silently widen it.
+Whichever scope applies, that is the range for the whole review. Later steps refer to it as **the review range**; none of them silently widen it.
 
 ### 2. Gather Context
 
@@ -62,7 +58,7 @@ Whichever scope the user picked, that is the range for the whole review. Later s
 ```bash
 git branch --show-current
 git log --oneline origin/main..HEAD              # All commits on branch
-git diff --stat --merge-base origin/main HEAD    # Files changed
+git diff --stat --merge-base origin/main         # Files changed
 ```
 
 **Read CLAUDE.md** for project patterns and conventions.

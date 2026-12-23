@@ -45,6 +45,7 @@ If it prints nothing: new file in **`${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/h
 
 - **Repo/worktree — mandatory, absolute path** (`pwd` or `git rev-parse --show-toplevel`). A fresh session starts in an arbitrary CWD; without this, pickup can't find the work. If CWD isn't a git repo, record the path anyway and note "not a git repo."
 - Branch: `git branch --show-current`
+- Commit: `git rev-parse HEAD` (pickup compares against it)
 - Working tree: full `git status --short` output (not just clean/dirty — pickup needs to know what's uncommitted)
 - Task/goal — what's being done, why
 - Decisions made and why (rejected alternatives if relevant)
@@ -77,6 +78,7 @@ What's being done, why.
 ### State
 Repo: <absolute path>
 Branch: <branch>
+Commit: <git rev-parse HEAD>
 Working tree: <git status --short output, or "clean">
 
 ### Decisions
