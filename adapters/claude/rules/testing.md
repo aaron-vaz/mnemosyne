@@ -37,7 +37,6 @@ Tests follow Given-When-Then with `// Given`, `// When`, `// Then` labels (capit
 ./gradlew clean test                                        # Clean + run
 ```
 
-- The Elasticsearch Testcontainer is a shared singleton across all tests (see `ESContainer.kt`).
 - Orphaned containers: `docker ps -aq --filter "label=org.testcontainers" | xargs docker rm -f`
 
 ## Before you mark tests passing
