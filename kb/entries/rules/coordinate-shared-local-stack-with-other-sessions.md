@@ -1,8 +1,8 @@
 ---
 name: "coordinate-shared-local-stack-with-other-sessions"
-description: "Never run local tests against a shared local stack (docker compose DB, emulators, servers on shared ports, scenario scripts, schema ALTERs) while another agent session may be using it. Message that session and agree first."
+description: "Never run local tests against a shared local stack (docker compose DB, emulators, servers on shared ports, scenario scripts, schema ALTERs) while another agent session may be using it. Message that session and agree first. Nor edit or pull a checkout another session runs from."
 type: feedback
-tags: [local-deploy, multi-session, testing, coordination, docker]
+tags: [local-deploy, multi-session, testing, coordination, docker, worktrees]
 status: active
 ---
 
@@ -15,3 +15,4 @@ Before any local test that touches a shared local stack, coordinate with every o
 - Say what you will leave behind (schema changes, rows, running processes). Clean up or hand it back afterwards.
 - Testcontainers-based suites are isolated and do not need this. They still contend on the Gradle cache lock, so expect retries, not a shared-state conflict.
 - If no coordination is possible, ask the user instead of proceeding.
+- A shared git checkout is shared state too: when another agent session may be running anything from it (for example a paid eval that stops when a tracked file changes), do not edit or pull that checkout. Work in a git worktree, or wait until that session says it is done.
