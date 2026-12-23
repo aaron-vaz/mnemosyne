@@ -1,6 +1,6 @@
 #!/bin/bash
 # Reminds to run adversarial-review (Gate 2) after editing a SKILL.md file.
-# Runs as a PostToolUse hook on Edit|Write. Per AGENTS.md Workflow Checkpoints.
+# Runs as a PostToolUse hook on Edit|Write. Gate definition: skills/adversarial-review.
 set +e
 
 # Tool metadata arrives as JSON on stdin. CLAUDE_TOOL_NAME / CLAUDE_TOOL_INPUT
@@ -20,5 +20,5 @@ LOCK_FILE="/tmp/claude-skillmd-reminded-${LOCK_KEY}-$(date +%Y%m%d%H)"
 [[ -f "$LOCK_FILE" ]] && exit 0
 touch "$LOCK_FILE" 2>/dev/null
 
-printf '%s\n' '{"systemMessage":"SKILL.md edited — run adversarial-review (Gate 2) before finalizing","hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"STOP before finalizing: this SKILL.md draft has not been through adversarial-review Gate 2 yet. Invoke it now (once for this drafting session is enough — you will not be reminded again this hour)."}}'
+printf '%s\n' '{"systemMessage":"SKILL.md edited — run adversarial-review (Gate 2) if this is a new skill or changes triggers, steps or rules","hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"Run adversarial-review (Gate 2) for a new SKILL.md, or for a change to its triggers, steps or rules; skip it for wording and pointer fixes (once for this drafting session is enough — you will not be reminded again this hour)."}}'
 exit 0
