@@ -22,7 +22,7 @@ hooks:
 
 # Conventional Commits
 
-This project uses semantic-release. Commit message format determines version bumps.
+Commit message format determines version bumps.
 
 ## Format
 ```
@@ -52,12 +52,5 @@ This project uses semantic-release. Commit message format determines version bum
 
 - **Always `git add` before `git commit`** - check `git status` first; commits fail silently with "Changes not staged for commit" if files aren't staged. This has been a recurring issue.
 
-## Critical: Branch Protection
-**Never commit directly to master/main** - these branches are protected. Always create a feature branch first.
-
-Pattern:
-1. Create feature branch: `git checkout -b feature/description`
-2. Make changes and commit: `git commit -m "type: description"`
-3. Push to remote and create PR
-
-If you're on master/main, stop and create a branch before committing.
+## Branches
+The "Git" section of `global/AGENTS.md` owns the branch rule, including when a direct commit to the default branch is allowed. Check it before you commit on master/main.
