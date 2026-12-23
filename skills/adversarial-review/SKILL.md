@@ -54,36 +54,44 @@ OPEN QUESTIONS: <still unsure about>
 
 ### Step 2 — Delegate to adversarial reviewer
 
-Use the Agent tool to delegate review to a different model:
+Start a fresh reviewer on a different model with the harness's subagent tool, and give it this prompt:
+
+```
+You are an adversarial reviewer. Your job is to find what's wrong with this artifact. Be specific, be harsh, be constructive.
+
+<artifact>
+[content string from Step 1]
+</artifact>
+
+Gates 2 and 3 only: if the artifact is a file path, read that document. Before any critique, state from the document alone (a) what it proposes and (b) how the existing system works according to it. Read code only after that.
+
+Find:
+1. Assumptions that might be wrong
+2. Edge cases not handled
+3. Missing considerations
+4. Risks not identified
+5. Simpler alternatives that were overlooked
+
+For each finding, rate confidence (high/medium/low) and explain your reasoning.
+```
+
+In Claude Code, use the Agent tool:
 
 ```
 Agent(
   description: "Adversarial review — Gate N",
-  prompt: "You are an adversarial reviewer. Your job is to find what's wrong with this artifact. Be specific, be harsh, be constructive.
-
-  <artifact>
-  [content string from Step 1]
-  </artifact>
-
-  Gates 2 and 3 only: if the artifact is a file path, read that document. Before any critique, state from the document alone (a) what it proposes and (b) how the existing system works according to it. Read code only after that.
-
-  Find:
-  1. Assumptions that might be wrong
-  2. Edge cases not handled
-  3. Missing considerations
-  4. Risks not identified
-  5. Simpler alternatives that were overlooked
-
-  For each finding, rate confidence (high/medium/low) and explain your reasoning.",
+  prompt: "<the prompt above>",
   model: "fable"
 )
 ```
 
+In a harness that cannot set the model per call, use a subagent configured with a different model, or run another agent CLI on a different model. A subagent with no model of its own can inherit yours: that is not a cross-model review.
+
 **Model selection:**
 
-Default reviewer: the `fable` tier. If `fable` did the work or is not available, use `opus`, then `sonnet`.
+Default reviewer in Claude Code: the `fable` tier. If `fable` did the work or is not available, use `opus`, then `sonnet`.
 
-The rule: a **different model** from the one that did the work, not necessarily a bigger one.
+The rule: a **different model** from the one that did the work, not necessarily a bigger one. Never report a same-model review as a cross-model review.
 
 ### Step 3 — Independent assessment first, then compare
 
@@ -110,6 +118,7 @@ Advisory only — never halt work autonomously. Present findings and let the use
 | Review succeeds, findings present | Present findings |
 | Review succeeds, findings empty | Note "Gate N passed — no issues found" |
 | Review errors / model unavailable | Note "Gate N skipped — model unavailable", continue |
+| No way to run a different model | Note "Gate N skipped — no different model", continue |
 
 ## Integration with Existing Skills
 

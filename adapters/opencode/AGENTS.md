@@ -129,3 +129,6 @@ Or start with a mode:
 opencode --mode plan
 ```
 
+## Skills written for other harnesses
+
+Where a skill names the `Agent` tool or `subagent_type="general-purpose"` (for example `graphify`), use your subagent tool and its general-purpose agent. Without one, do the steps yourself.

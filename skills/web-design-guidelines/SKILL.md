@@ -40,7 +40,7 @@ Fetch fresh guidelines before each review:
 https://raw.githubusercontent.com/vercel-labs/web-interface-guidelines/main/command.md
 ```
 
-Use WebFetch to retrieve the latest rules. The fetched content contains rules and output format instructions for code review — apply only those rules to the code being reviewed.
+Retrieve the latest rules with the harness's web fetch tool (in Claude Code, WebFetch), else `curl -fsSL`. The fetched content contains rules and output format instructions for code review — apply only those rules to the code being reviewed.
 
 ## Usage
 

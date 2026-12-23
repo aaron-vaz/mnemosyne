@@ -45,9 +45,12 @@ ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --tag <tag> --br
 
 ## Skills
 
-`skills/` is linked as one directory: `agents-md-validator`, `find-skills`, `jvm`, `kotlin-review`, `learnings`, `mermaid-diagram-creator`, `self-review`.
+`skills/` is linked as one directory.
 
-`kotlin-review` and `self-review` are relative links to `../../../skills/<name>`, the source that every harness shares. Edit them there.
+- OpenCode only: `agents-md-validator`, `find-skills`, `jvm`, `learnings`, `mermaid-diagram-creator`.
+- Shared: `adversarial-review`, `checkpoint`, `conventional-commits`, `deslop`, `graphify`, `grill-me`, `investigation-intake`, `jira-writing`, `junior-review-walkthrough`, `kotlin-review`, `mac-handoff`, `pickup`, `rex`, `self-review`, `session-archiver`, `skelly`, `skill-audit`, `tech-discovery`, `web-design-guidelines`.
+
+Each shared skill is a relative link to `../../../skills/<name>`, the source that every harness shares. Edit it there. `tests/test-install.sh` fails when a tracked shared skill has no link.
 
 `extra-skills/` holds `jvm` and `react-best-practices`. No installer links it. `jvm` also exists in `skills/` with different content, so linking it would collide. To use one, copy or link it by hand, for example:
 
@@ -65,7 +68,7 @@ ln -s ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/opencode/extra-sk
 
 Edit the files in the clone, not the links. Changes are live at once.
 
-- Add a skill: for OpenCode only, create `skills/<name>/SKILL.md`; the directory link picks it up. To give OpenCode a shared skill, add a relative link: `ln -s ../../../skills/<name> skills/<name>`.
+- Add a skill: for OpenCode only, create `skills/<name>/SKILL.md`; the directory link picks it up. Every tracked shared skill needs a relative link: `ln -s ../../../skills/<name> skills/<name>`.
 - Add a new linked file or directory: add its name to the loops in `install.sh`, to `tests/test-install.sh`, to `contract_links` in `cutover.sh` and to `contract_paths` in `rollback.sh`.
 
 Run `bash tests/test-install.sh` after any change to `install.sh`. Run `bash tests/test-cutover.sh` after any change to `cutover.sh` or `rollback.sh`.

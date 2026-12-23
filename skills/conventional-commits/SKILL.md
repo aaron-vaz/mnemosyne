@@ -36,4 +36,4 @@ Commit message format determines version bumps.
 - **Always `git add` before `git commit`** - check `git status` first; commits fail silently with "Changes not staged for commit" if files aren't staged. This has been a recurring issue.
 
 ## Branches
-The "Git" section of `global/AGENTS.md` owns the branch rule, including when a direct commit to the default branch is allowed. Check it before you commit on master/main.
+The "Git" section of `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/global/AGENTS.md` owns the branch rule, including when a direct commit to the default branch is allowed. Check it before you commit on master/main.

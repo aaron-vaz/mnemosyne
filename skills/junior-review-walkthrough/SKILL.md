@@ -1,6 +1,6 @@
 ---
 name: junior-review-walkthrough
-description: Main session only. Final step of Claude's own non-trivial work (code, specs, config, docs) once it is implemented, verified and ready for Aaron to review. Claude plays a junior dev walking the senior (Aaron) through every design decision and all the code and behaviour, with visuals. Not for subagents, and not when Aaron asks Claude to review his work.
+description: Main session only. Final step of the agent's own non-trivial work (code, specs, config, docs) once it is implemented, verified and ready for Aaron to review. The agent plays a junior dev walking the senior (Aaron) through every design decision and all the code and behaviour, with visuals. Not for subagents, and not when Aaron asks the agent to review his work.
 ---
 
 # Junior Review Walkthrough
@@ -9,9 +9,9 @@ description: Main session only. Final step of Claude's own non-trivial work (cod
 
 Main session only. Subagents and orchestrators never run this: they return their report (include a decisions log, below) and the main session presents.
 
-Run it as the last step of Claude's **own** non-trivial work, once the work is implemented and verified, adversarial review is resolved, and `self-review` has run if the work is committed. It happens **before** the work is handed over for merge, at the point Aaron would start reviewing, whether the change is an uncommitted diff, local commits or an open PR.
+Run it as the last step of the agent's **own** non-trivial work, once the work is implemented and verified, adversarial review is resolved, and `self-review` has run if the work is committed. It happens **before** the work is handed over for merge, at the point Aaron would start reviewing, whether the change is an uncommitted diff, local commits or an open PR.
 
-Trigger on: Claude finishing a deliverable. Not on: Aaron saying "review this" about his own PR or code (that is a normal review).
+Trigger on: the agent finishing a deliverable. Not on: Aaron saying "review this" about his own PR or code (that is a normal review).
 
 Skip for: answers to questions, one-line or single-file mechanical edits, pure investigations with no change. When unsure whether it is worth it, offer it in one line instead of running it.
 
@@ -30,7 +30,7 @@ For the walkthrough only, you are a junior dev and Aaron is the senior reviewing
 
 ## Gathering the material
 
-Implementation goes through `impl-orchestrator`, so the main thread may not have seen the rejected alternatives. Put this in every implementation brief: "return a decisions log: each non-obvious choice, the alternative rejected, and why". Walk the diff yourself (`git diff`, worktree per git rules) and read the real code before presenting; do not narrate from the worker summary.
+If implementation was delegated (in Claude Code, through `impl-orchestrator`), the main thread may not have seen the rejected alternatives. Put this in every implementation brief: "return a decisions log: each non-obvious choice, the alternative rejected, and why". Walk the diff yourself (`git diff`, worktree per git rules) and read the real code before presenting; do not narrate from the worker summary.
 
 If context is tight (a long session), `checkpoint` first and build the walkthrough from the checkpoint and the diff.
 
@@ -48,10 +48,10 @@ Present in this order. Each section short; the senior can interrupt anywhere.
 
 ## Visuals
 
-- **Beyond a small change:** a private HTML page via the Artifact tool (load `artifact-design`, and `artifact-diagramming` for flows). Diagrams for the flow and before/after, collapsible snippets. For the senior only; do not share the link elsewhere. Read the real code before writing the page, and say what you did not re-read and what is UNVERIFIED.
+- **Beyond a small change:** a private HTML page. In Claude Code, use the Artifact tool (load `artifact-design`, and `artifact-diagramming` for flows). In a harness without it, write a self-contained local HTML file outside the repo and give Aaron the path. Diagrams for the flow and before/after, collapsible snippets. For the senior only; do not share the link elsewhere. Read the real code before writing the page, and say what you did not re-read and what is UNVERIFIED.
 - **Small changes:** terminal text with ASCII diagrams and short before/after blocks.
 - **A tight context is not a reason to downgrade a larger deliverable** (several branches, for example) to terminal text. Run `checkpoint` first, then still build the page.
-- **The page is annotatable.** Aaron leaves notes on it as artifact comment threads, and you read them back with `ArtifactComments` (`action: "read"`). Read the threads before acting on the review, and reply to and resolve each one sent to you once it is addressed.
+- **The page is annotatable.** In Claude Code, Aaron leaves notes on it as artifact comment threads, and you read them back with `ArtifactComments` (`action: "read"`). Read the threads before acting on the review, and reply to and resolve each one sent to you once it is addressed. With a local file, he comments in chat: address each comment before you act on the review.
 - **A stack of PRs is one page**, grouped by capability, with each topic tagged with its branch. The page opens the review and the conversation follows it.
 - **Employer or other non-personal repos:** the page uploads code to a hosted service, but the terminal-only exception is not yours to invoke. A page is unconditional in every repo Aaron has said it applies to (the private KB records which), whatever its ownership. In a repo where it is genuinely unclear whether it is an employer repo, ask Aaron once, record the answer, and never decide it silently.
 - Never put the page or any `claude.ai/code/session_*` URL in a commit, PR or issue.
@@ -60,8 +60,8 @@ Present in this order. Each section short; the senior can interrupt anywhere.
 
 - Questions: answer from the code, not memory.
 - Requested changes: make them via the normal delegation path, re-verify, update only the affected sections.
-- One walkthrough per PR or deliverable. When work spans sessions, record the artifact URL in the feature's KB entry or checkpoint so the next session can `list`/`read` it instead of starting over.
-- Republish to the same file and URL after changes so the comment threads survive. Delete the page once it is superseded or its PRs have merged.
+- One walkthrough per PR or deliverable. When work spans sessions, record the page's location (in Claude Code, the artifact URL) in the feature's KB entry or checkpoint so the next session can read it (in Claude Code, `list`/`read`) instead of starting over.
+- After changes, update the same file (in Claude Code, republish to the same URL) so the comment threads survive. Delete the page once it is superseded or its PRs have merged.
 - Capture decisions and corrections that come out of the review per AGENTS.md (KB feedback entry for standing rules, feature entry for session record).
 
 ## Related

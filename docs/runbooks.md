@@ -272,8 +272,8 @@ Pitfalls:
 1. Create `skills/<name>/SKILL.md`. Follow a neighbouring skill and track it.
 2. Installer-managed skills (`aws-*`, `amazon-bedrock`, `launch-with-aws`, `signing-in-to-aws`, `synced/`, `.trash/`) share `skills/` but are ignored by name in `.gitignore`. Add any new installer-written skill name there.
 3. On Linux, run `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/install.sh` so `adapters/claude/link-skills.sh` links it. On macOS the whole `skills` directory is one link, so nothing more is needed.
-4. The OpenCode installer links `adapters/opencode/skills/`. To give OpenCode a shared skill, add a relative link there: `ln -s ../../../skills/<name> adapters/opencode/skills/<name>`. Do not copy it: copies drift. OpenCode-only skills are real directories there. Nothing links `adapters/opencode/extra-skills/`: its `jvm` shares a name with one in `adapters/opencode/skills/`, so link one by hand if you need it (see `adapters/opencode/README.md`).
-5. Verify: `bash tests/test-gitignore.sh`, and `ls ~/.claude/skills/<name>/SKILL.md`.
+4. The OpenCode installer links `adapters/opencode/skills/`. Every tracked skill in `skills/` needs a relative link there, or `tests/test-install.sh` fails: `ln -s ../../../skills/<name> adapters/opencode/skills/<name>`. Do not copy it: copies drift. OpenCode-only skills are real directories there. Nothing links `adapters/opencode/extra-skills/`: its `jvm` shares a name with one in `adapters/opencode/skills/`, so link one by hand if you need it (see `adapters/opencode/README.md`).
+5. Verify: `bash tests/test-gitignore.sh`, `bash tests/test-install.sh`, and `ls ~/.claude/skills/<name>/SKILL.md`.
 
 ## Add a KB entry
 

@@ -1,21 +1,21 @@
 ---
 name: skill-audit
-description: Audit skill files for token waste — identifies content Claude already knows from training vs pain-learned project-specific rules. Run periodically or after adding new skills.
+description: Audit skill files for token waste — identifies content the model already knows from training vs pain-learned project-specific rules. Run periodically or after adding new skills.
 ---
 
 # Skill Audit
 
-Audit `~/.claude/skills/` to identify token waste. Skills should be precision tools, not textbooks.
+Audit the skills directory to identify token waste. Skills should be precision tools, not textbooks.
 
 ## The Litmus Test
 
 For each instruction, ask:
-1. **Would Claude do this correctly without being told?** → cut it
+1. **Would the model do this correctly without being told?** → cut it
 2. **Did this come from a real failure in a real session?** → keep the rule, consider trimming the explanation
 3. **Is this a choice between valid approaches?** → one line stating the choice, cut justification
 4. **Is it enforced by tooling (linters, CI, formatters)?** → cut it, tooling catches it
 
-Write for the diff, not the default. Claude has read every language book and open-source codebase. It doesn't need general best practices — it needs what's different about your project.
+Write for the diff, not the default. The model has read every language book and open-source codebase. It doesn't need general best practices — it needs what's different about your project.
 
 ## What to Keep
 - Exact commands, file paths, tool names, API endpoints specific to this setup
@@ -29,7 +29,7 @@ Write for the diff, not the default. Claude has read every language book and ope
 - Explanations of why a rule is good
 - Examples of the wrong approach
 - "When to Use / When NOT to Use" sections that restate the frontmatter description
-- General language/framework idioms Claude defaults to correctly
+- General language/framework idioms the model defaults to correctly
 - "Common Mistakes" sections that are preemptive coaching rather than real failures
 - Output format templates (model formats well without rigid templates)
 - Update/sync instructions for externally-sourced skills
@@ -37,10 +37,10 @@ Write for the diff, not the default. Claude has read every language book and ope
 
 ## Workflow
 
-1. Run this prompt on all skills using Opus:
+1. Run this prompt on all skills, on the strongest reasoning model the harness offers (in Claude Code, Opus). The skills directory is `~/.claude/skills/` in Claude Code, else `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/skills/`:
 
 ```
-Read all SKILL.md files in ~/.claude/skills/ (recursively).
+Read all SKILL.md files in <skills directory> (recursively).
 For each skill, apply the litmus test above.
 Report: current lines, estimated lines after trim, % reduction,
 specific line ranges to cut with reason (preemptive vs model-already-knows vs redundant),
@@ -50,7 +50,7 @@ Be conservative about pain-learned rules — keep the rule even when trimming th
 ```
 
 2. Review the report — for each proposed cut, confirm it's not a pain-learned rule that just looks generic
-3. Apply trims using parallel agents, one per skill
+3. Apply trims using parallel agents, one per skill (without subagents, one skill at a time)
 4. Commit: `chore(skills): trim token waste — N lines removed`
 
 ## Drift Detection

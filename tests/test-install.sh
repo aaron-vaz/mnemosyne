@@ -156,6 +156,16 @@ missing=$(jq -r '.hooks[][].hooks[].command // empty' "$C/plugin/hooks/hooks.jso
   | while read -r f; do [[ -f "$f" ]] || echo "$f"; done)
 if [[ -z "$missing" ]]; then pass 'every plugin hook script exists'; else fail "plugin hook scripts missing: $missing"; fi
 
+echo '== opencode links every tracked shared skill'
+tracked=0
+while IFS= read -r path; do
+  skill=$(basename "$(dirname "$path")")
+  link="$ROOT/adapters/opencode/skills/$skill"
+  tracked=$((tracked + 1))
+  check "opencode skill link: $skill" bash -c '[[ -L "$1" && "$(readlink "$1")" == "$2" && -f "$1/SKILL.md" ]]' _ "$link" "../../../skills/$skill"
+done < <(git -C "$ROOT" ls-files 'skills/*/SKILL.md')
+check 'tracked shared skills were found' test "$tracked" -gt 0
+
 echo '== second run'
 before=$(snapshot "$H1")
 HOME="$H1" "$A/install.sh" > "$TMP/run2.out" 2>&1 || fail 'second install.sh failed'

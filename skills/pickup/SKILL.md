@@ -1,11 +1,11 @@
 ---
 name: pickup
-description: Resume session state saved by /checkpoint. Pass the checkpoint slug printed at checkpoint time (e.g. "/pickup checkpoint-myrepo-auth-refactor"). With no slug, lists active checkpoints to choose from.
+description: Resume session state saved by the checkpoint skill. Use when the user asks to resume a checkpoint. Pass the slug printed at checkpoint time (in Claude Code, e.g. "/pickup checkpoint-myrepo-auth-refactor"). With no slug, lists active checkpoints to choose from.
 ---
 
 # Pickup
 
-Restore state from a `/checkpoint` KB entry and resume work.
+Restore state from a `checkpoint` skill KB entry and resume work.
 
 ## Workflow
 
@@ -62,4 +62,4 @@ Summarize Task, State, Decisions, Next Steps, Blockers back to the user. Resume 
 
 ### 5. Keep it current
 
-Append progress to the **same** entry (new `## Checkpoint <timestamp>` section) rather than creating a new one, so a later `/pickup <slug>` still finds one coherent file. When all Next Steps are done, set the entry's `status: done` — this excludes it from `search-kb.sh`'s default active-only listing (step 1's no-slug case) without deleting the record.
+Append progress to the **same** entry (new `## Checkpoint <timestamp>` section) rather than creating a new one, so a later pickup of that slug (in Claude Code, `/pickup <slug>`) still finds one coherent file. When all Next Steps are done, set the entry's `status: done` — this excludes it from `search-kb.sh`'s default active-only listing (step 1's no-slug case) without deleting the record.

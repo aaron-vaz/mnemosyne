@@ -1,6 +1,6 @@
 ---
 name: checkpoint
-description: Save current session state to a KB entry so work survives a context clear. Prints the /pickup command to resume. Use when user says "checkpoint", "save state", before an expected context clear/compaction, at a natural milestone mid-task, or when a PreCompact hook reminder fires.
+description: Save current session state to a KB entry so work survives a context clear. Prints how to resume (in Claude Code, the /pickup command). Use when user says "checkpoint", "save state", before an expected context clear/compaction, at a natural milestone mid-task, or when a PreCompact hook reminder fires.
 ---
 
 # Checkpoint
@@ -15,7 +15,7 @@ Dump current session state into a KB entry (disk, not conversation memory — su
 PROJECT="$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")"
 ```
 
-SLUG = kebab-case of the task/topic — from what the user named this turn if they gave one, else inferred from the current work (branch name, active goal). **No date in the filename** — a fixed name keeps the `/pickup` command printed at step 6 permanently valid, and turns the dedupe check in step 2 into an exact match instead of a fuzzy search.
+SLUG = kebab-case of the task/topic — from what the user named this turn if they gave one, else inferred from the current work (branch name, active goal). **No date in the filename** — a fixed name keeps the resume command printed at step 6 permanently valid, and turns the dedupe check in step 2 into an exact match instead of a fuzzy search.
 
 Filename: `checkpoint-<PROJECT>-<SLUG>.md`
 
@@ -97,12 +97,20 @@ Open questions or "none".
 
 ### 6. Print pickup command
 
-Last line of output, exactly this (nothing else on the line, so it copy-pastes clean):
+Print the form for the current harness as the last line of output, and nothing else on that line, so it copy-pastes clean.
+
+In Claude Code, exactly this:
 
 ```
 /pickup <filename-without-.md>
 ```
 i.e. `/pickup checkpoint-<project>-<slug>` for a new dedicated file, or `/pickup <existing-entry-slug>` when appended to a feature entry.
+
+In a harness where `/pickup` does not start a skill, use that harness's own skill invocation. If you do not know it, print this instead, with the same slug:
+
+```
+Use the pickup skill with <slug>
+```
 
 ## Known limitation
 

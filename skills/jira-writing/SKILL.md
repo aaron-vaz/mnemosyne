@@ -47,7 +47,7 @@ description: Use when creating Jira issues from tech docs, meeting notes, one-li
 3. **Present draft** - Show formatted Jira body for review
 4. **Get title** - Suggest tag if applicable, get user approval
 5. **User reviews** - Make changes if needed
-6. **Create Jira** - Use Atlassian MCP tools
+6. **Create Jira** - Use Atlassian MCP tools. Without them, give the user the approved draft to paste.
 
 ## Jira Creation Settings
 

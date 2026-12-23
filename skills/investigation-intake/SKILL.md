@@ -1,6 +1,6 @@
 ---
 name: investigation-intake
-description: Use when starting any investigation, feasibility, spike, or research task — before reading code, running queries, or fanning out parallel searches. Symptoms you're about to skip this: opening files immediately, "the questions are right in the ticket", running queries before knowing what you're looking for.
+description: "Use when starting any investigation, feasibility, spike, or research task — before reading code, running queries, or fanning out parallel searches. Symptoms you're about to skip this: opening files immediately, \"the questions are right in the ticket\", running queries before knowing what you're looking for."
 ---
 
 # Investigation Intake
