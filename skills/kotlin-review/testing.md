@@ -41,9 +41,9 @@ assertNotNull(stats.calculators)
 
 ## Assertions
 
-- **Check the repo's existing test files first** — `~/.claude/rules/testing.md` is the authority
-  on which assertion library a given project uses (some are on `kotlin.test`, some on JUnit 5
-  directly). The rules below are the default when the repo has no established convention.
+- **Check the repo's existing test files first** — the Testing section of `~/.claude/rules/kotlin.md`
+  is the authority on which assertion library a given project uses (some are on `kotlin.test`, some on
+  JUnit 5 directly). The rules below are the default when the repo has no established convention.
 - Use JUnit 5 `org.junit.jupiter.api.Assertions.*`
 - Individual static imports
 - Use `@ParameterizedTest` with `@EnumSource`, `@ValueSource`
