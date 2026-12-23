@@ -14,7 +14,7 @@ Review a change against its current base branch. Fetch first.
 **How to apply:**
 - Run `git fetch` before reading the diff.
 - Find the base from the PR itself (`gh pr view <number> --json baseRefName`). Do not assume the default branch.
-- Diff against the fetched base, for example `git diff origin/<base>...<branch>`.
+- Diff against the fetched base: run `git diff --merge-base origin/<base>` in the branch's worktree. Three-dot (`origin/<base>...<branch>`) shows committed work only.
 
 ## Related
 
