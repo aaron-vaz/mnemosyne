@@ -75,6 +75,7 @@
   "skipWorkflowUsageWarning": true,
   "theme": "dark-ansi",
   "agentPushNotifEnabled": true,
+  "autoMemoryEnabled": false,
   "autoMode": {
     "environment": [
       "### Org-wide",
