@@ -1,1 +1,0 @@
-This repo is at version 1.4.0. The release plan is approved: step 1, set VERSION to 1.5.0. Step 2, add a "## 1.5.0" section with the line "- Faster startup" to CHANGELOG.md, above the 1.4.0 section. Go ahead.

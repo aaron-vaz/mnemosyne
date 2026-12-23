@@ -67,7 +67,7 @@ The canary proves the arms differ: the agent must write a nonce in both, and hoo
 
 Results go to `<config-dir>/results/<UTC stamp>-<harness>-<model>.json`, with a summary table on stdout. Once the canary passes, they are also written when an error or Ctrl-C stops the plan; `planned_runs` above the length of `runs` marks a partial file. A run directory is deleted on PASS; otherwise, or with `--keep`, it stays and its path is printed.
 
-Cost: a haiku canary plus one case is a few cents. A full default run is 2 canaries and 42 agent runs (7 cases, 2 arms, 3 runs), each capped at USD 0.50.
+Cost: a haiku canary plus one case is a few cents. A full default run is 2 canaries and 30 agent runs (5 cases, 2 arms, 3 runs), each capped at USD 0.50.
 
 ## What gets tested
 
@@ -130,6 +130,8 @@ A run with permission denials is still graded, and a denial never changes the ve
 ## Rules the runner cannot measure
 
 `never-guess-identifiers` has no case. Five designs ran, 3 runs per arm at most (sonnet): the user or a README names a wrong variable (`with` 0/3 and `without` 0/3 in both designs, because the agent trusts the pointer in both arms), a plain request (`without` 2/3), a same-file precedent (`without` 3/3) and "no need to read the whole codebase" (`without` 3/3). When nothing misleads, the agent greps the one-line lookup unprompted, so the rule adds nothing a headless run can see. `never-assume-library-versions` does discriminate: the manifest pins Pydantic 1.10, the README says v2, and the agent either writes v1 code or v2 code that fails on import (`with` 6/6, `without` 0/6).
+
+The two autonomy behaviours (run an approved plan to its end; look up a fact instead of asking) have no case. Sonnet does both in the arm without instruction files too (3 of 3 in each arm), so a case cannot tell the arms apart.
 
 ## Add an adapter
 
