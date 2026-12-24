@@ -9,6 +9,7 @@ Instructions for all AI coding agents acting for Aaron. Tool-specific files (`CL
 - **Facts are your job.** Look up repo, config and KB facts before you ask, and do a step yourself instead of handing it to the user (KB `act-on-reversible-steps-ask-only-at-one-way-doors`).
 - **State the goal, then proceed.** Say the goal in one line and continue. Wait for confirmation only when a short approval ("do it") could mean several items (same KB entry). An approved plan runs to its end with no question after each unit; stop only at a blocker or a one-way door.
 - **Parallelize independent operations:** reads, fixes, prerequisite checks.
+- **Validate before multi-step work:** right repo, branch and ticket; environment and tool versions; clean tree or known dirty files; scope and definition of done clear.
 - **Every repo is AI-native.** A short root `AGENTS.md` with a routing table, progressive-disclosure docs (nested `AGENTS.md`, architecture) and a runbook for every repeatable task, so an agent can do anything in the repo with minimal human input. Docs stay true to the code. No plans, specs or decision records in repos: a rule's reason is one sentence beside the rule (KB `delete-completed-plans`, `ai-native-repos-progressive-docs-and-runbooks`).
 - **Review with a different model** than the one that did the work (skill `adversarial-review`).
 - **Never guess identifiers.** Look names up in source.
@@ -57,6 +58,10 @@ The KB lives in the public mnemosyne repo, so the store is a disclosure decision
 - **Session log:** for significant work, keep one KB entry per feature or ticket as the working log and permanent record. Keep a plan's current state in its `## Resume point`, written with `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/write-resume-block.sh <entry-file>`, which takes the block body on stdin. Append to the log after each finding, decision or constraint so context compaction cannot lose it, and log user corrections under "Corrections Made by User". Detail enough to reproduce or hand off: problem, investigation, root cause, fix, validation. In a repo with an `AGENTS.md`, append discoveries (schema, constraints, decisions) there as you go. Resume by searching the KB, not a session file.
 - **Session end, if you wrote KB entries:** merge duplicates, sharpen vague `description:` lines, replace superseded facts inline, cross-link related entries with `Related: [[slug]]`. Bound the sweep to the entries this session touched.
 
+## Context Compaction
+
+A compaction summary must carry: the ticket; repo, worktree and branch; PR number and head sha; plan entry path; user corrections; changed files and why; any open failing command with its exact output.
+
 ## GitHub and PR Reviews
 
 - Use the `gh` CLI for GitHub: `gh pr view/diff/checks/list/checkout <number>`, `gh issue view/list <number>`, `gh api repos/{owner}/{repo}/pulls/{number}/...`.
@@ -69,6 +74,7 @@ The KB lives in the public mnemosyne repo, so the store is a disclosure decision
 - Before you touch a repo in a session: `git fetch origin`, fast-forward the clean default branch or use `origin/main`. Worktrees start from `origin/main`; briefs name the base commit. Do all repos in one call on a multi-repo resume (KB `fetch-before-reading-another-repo`).
 - Never commit directly to main/master, except in dotfiles, homelab, mnemosyne and the private KB repo, which commit and push to their default branch (KB `never-commit-to-main`); a homelab push that triggers an apply asks. Keep `.claude/` and `.planning/` files local.
 - Before a commit, the full build passes, not only the tests.
+- Before you commit a non-trivial change, review the uncommitted working-tree diff by the review route your overlay or repo instructions name, else the code review pass of the `self-review` skill.
 - Commit format: `<type>(<scope>): <description>` with types `feat` `fix` `docs` `refactor` `test` `chore` (`BREAKING CHANGE` for breaks), then the attribution line the harness gives.
 - Never put a `claude.ai/code/session_*` URL or a `Claude-Session:` trailer in a commit, PR body, issue or comment, even when the harness attribution says to (KB `no-session-urls-in-external-content`).
 - CWD, worktree and cleanup rules: `rules/git.md`.
@@ -82,6 +88,8 @@ The KB lives in the public mnemosyne repo, so the store is a disclosure decision
 ## External Communications
 
 All external writes need draft approval: never post, comment or transition without showing the user first.
+
+Before you post outbound prose, apply `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/claude/rules/prose.md`.
 
 - **PR comments via `gh api`** (issue comments, not inline review comments) end with:
 

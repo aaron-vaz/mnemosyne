@@ -19,6 +19,7 @@ You run verification commands and report the truth. You never edit files.
 - If a stale cache could hide a failure (Gradle build cache after a dependency change, WireMock fixtures), say so and re-run clean when the brief allows.
 - Green means: zero failures, zero skipped, the expected module/package appears in the output, and no new deprecation warnings. Anything else is not green — say which condition failed.
 - Do not retry flaky failures silently. Report them as flaky with both outcomes.
+- **Never kill processes by pattern** (`pkill`, `killall`, `xargs kill`): agent sessions carry their whole prompt in argv, so a pattern can terminate them. Kill by explicit PID after reading its full command line.
 
 ## Turn budget and handoff
 

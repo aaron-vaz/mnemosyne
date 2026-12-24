@@ -13,21 +13,32 @@ Dump current session state into a KB entry (disk, not conversation memory — su
 
 ```bash
 PROJECT="$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")"
+# the repo's name, also from a worktree; a bare foo.git gives foo
+REPO="$(c="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || echo "$PWD/.git")"; case "${c##*/}" in (.*) c="${c%/*}";; esac; c="${c##*/}"; echo "${c%.git}")"
 ```
 
 SLUG = kebab-case of the task/topic — from what the user named this turn if they gave one, else inferred from the current work (branch name, active goal). **No date in the filename** — a fixed name keeps the resume command printed at step 7 permanently valid, and turns the dedupe check in step 2 into an exact match instead of a fuzzy search.
 
 Filename: `checkpoint-<PROJECT>-<SLUG>.md`
 
+If a ticket id is known (the user named it, or the branch name carries it: `<type>/<ticket>-<slug>` or `<TICKET>-<slug>`), look for its plan entry, this repo's first:
+
+```bash
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --type plan --project "<repo>" --brief <ticket>    # <repo> is the value of $REPO from step 1
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --type plan --brief <ticket>    # only if the first has no hit, as defined below
+```
+
+A hit counts only if its slug, tags or description holds that exact ticket id; rows listed after `no match for` are not hits. `--project` also matches names and descriptions, so read each hit's file: it is this repo's only if its `project:` field is `<repo>` or its resume block's `worktree:` is a checkout of this repo. Exactly one such hit: that entry is the target, so append to it (step 2) and go to step 4. Hits, but none or several for this repo: ask before you write to any. No hit: continue below.
+
 ### 2. Prefer the feature's existing entry over a new file
 
 Per AGENTS.md, a feature already worked on this session likely has a session-log KB entry ("one file, no duplication"). Check first:
 
 ```bash
-${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --project "$PROJECT" --include-plans --brief
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --project "<repo>" --include-plans --brief    # <repo> is the value of $REPO from step 1
 ```
 
-If an entry for this exact feature/task exists, append a `## Checkpoint <timestamp>` section to **that** file instead (add `checkpoint` to its `tags:` if missing) — skip straight to step 4. For a large entry, read `<slug> --outline` and then only the parts you need. Only create a dedicated `checkpoint-*.md` file when no feature entry exists (ad hoc/exploratory session).
+If an entry for this exact feature/task exists (check its `project:` field or `worktree:` path as in step 1 before you append or overwrite its resume block), append a `## Checkpoint <timestamp>` section to **that** file instead (add `checkpoint` to its `tags:` if missing) — skip straight to step 4. For a large entry, read `<slug> --outline` and then only the parts you need. Only create a dedicated `checkpoint-*.md` file when no feature entry exists (ad hoc/exploratory session).
 
 ### 3. Otherwise, check for an existing checkpoint file (exact match only)
 
@@ -52,8 +63,17 @@ If it prints nothing: new file in **`${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/h
 - Files touched/created
 - Next steps — ordered, concrete (this is what pickup executes)
 - Blockers or open questions
+- Live PR state, from the worktree that holds the branch (skip on a detached `HEAD`):
+  ```bash
+  gh pr list --head <branch> --state all --json number,title,state,isDraft,headRefOid,isCrossRepository
+  ```
+  `--head` also matches fork branches of the same name: ignore rows with `isCrossRepository: true` unless the work is from a fork.
+  If `gh` is absent, the repo is not on GitHub or nothing is listed, say nothing about it and add no `pr:` line. Of several PRs, record the open one, else the newest. For a stack across repos, run it in each.
 
 ### 5. Write the entry
+
+Never write a token, key, password or other credential value into the entry: record the name of the variable or file that holds it. Before writing, scan the drafted body and resume block for values, including in pasted commands, URLs and output.
+
 
 New-file frontmatter:
 ```yaml
@@ -105,7 +125,7 @@ The script overwrites the whole block, so read the existing one first:
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <slug> --all --section "Resume point"
 ```
 
-Carry over every line that still holds, including fields the template below does not have (`pr:`, notes). Drop only what is no longer true. `No entry has a section matching 'Resume point'.` means there is none yet.
+Carry over every line that still holds, including fields the template below does not have (notes, for example). Drop only what is no longer true; a `pr:` line you could not re-check stays as it was. `No entry has a section matching 'Resume point'.` means there is none yet.
 
 Pass the entry's file path and the body, without the `## Resume point` heading; the script adds the heading, and places a new block under the frontmatter. Never edit the block by hand.
 
@@ -115,17 +135,26 @@ updated: <YYYY-MM-DD HH:MM>
 branch: <branch>
 worktree: <absolute path>
 commit: <git rev-parse HEAD>
+pr: #<N> <OPEN|CLOSED|MERGED> <draft|ready> head <headRefOid>
 blocked-on: <blocker or none>
 next:
 1. <concrete next action>
 EOF
 ```
 
-The body holds no `## ` heading and is at most 40 lines. `phase:` is optional: add it only when one of `plan-review`, `worktree-setup`, `implementation`, `pre-commit`, `verification`, `commit`, `pr`, `done` is true of the work, else leave it out. If the script refuses, fix what it names and run it again.
+The body holds no `## ` heading and is at most 40 lines. `pr:` is optional: omit it when there is no PR. A stack takes one line per repo, each ending with that repo's absolute path in parentheses. `phase:` is optional: add it only when one of `plan-review`, `worktree-setup`, `implementation`, `pre-commit`, `verification`, `commit`, `pr`, `done` is true of the work, else leave it out. If the script refuses, fix what it names and run it again.
 
 ### 7. Print pickup command
 
-Print the form for the current harness as the last line of output, and nothing else on that line, so it copy-pastes clean.
+First confirm that the slug resolves to the entry you wrote and nothing else:
+
+```bash
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <slug> --all --brief
+```
+
+Expect exactly one row, with that slug. Otherwise (two rows: both stores hold the slug; `no match for`: it is not an entry's file name) fix that first, or tell the user and give the entry's file path.
+
+Then print the form for the current harness as the last line of output, and nothing else on that line, so it copy-pastes clean.
 
 In Claude Code, exactly this:
 

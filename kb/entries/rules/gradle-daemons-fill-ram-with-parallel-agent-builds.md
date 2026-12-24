@@ -31,7 +31,7 @@ kotlin.compiler.execution.strategy=in-process
 - `idletimeout` (15 min) releases memory soon after the agents stop. This fixes the "holds memory while I am away" part.
 - `in-process` removes the separate Kotlin daemons: one JVM per build, not two. Clean builds can be slower.
 - `workers.max=8` limits the parallel tasks and test forks per build (`maxParallelForks` is capped by it). The default is the core count, 20.
-- A running daemon keeps its old settings, and a daemon with different jvmargs is not reused. After a change, stop all daemons (`pkill -f GradleDaemon; pkill -f KotlinCompileDaemon`), or the next build adds new ones beside the old ones.
+- A running daemon keeps its old settings, and a daemon with different jvmargs is not reused. After a change, stop all daemons (`./gradlew --stop`; for a leftover Kotlin daemon, find its PID with `jps` and `kill` that PID), or the next build adds new ones beside the old ones.
 
 **Limits:** about 5 GB of RSS per build that runs at the same time (4 GB heap + about 1 GB native). Three parallel builds use about 15 GB; five or more can still fill 32 GB. The next guard is to limit how many subagents build at the same time.
 

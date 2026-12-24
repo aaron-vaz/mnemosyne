@@ -40,6 +40,8 @@ description: Use when creating Jira issues from tech docs, meeting notes, one-li
 
 **Command:** "Create Jira from tech doc: [link or paste content]"
 
+**Process:** follow [extract-tech-doc.md](extract-tech-doc.md).
+
 ## Workflow Steps
 
 1. **Identify the input type**
@@ -47,7 +49,7 @@ description: Use when creating Jira issues from tech docs, meeting notes, one-li
 3. **Present draft** - Show formatted Jira body for review
 4. **Get title** - Suggest tag if applicable, get user approval
 5. **User reviews** - Make changes if needed
-6. **Create Jira** - Use Atlassian MCP tools. Without them, give the user the approved draft to paste.
+6. **Create Jira** - Use the Jira tools available. Without them, give the user the approved draft to paste.
 
 ## Jira Creation Settings
 
@@ -69,78 +71,9 @@ Before calling `addCommentToJiraIssue`, `transitionJiraIssue`, `editJiraIssue`, 
 2. Wait for explicit approval
 3. Only then call the tool
 
-## Atlassian MCP Tool Usage
+## Writing to the Jira server
 
-**When updating Jira descriptions (`editJiraIssue`):**
-
-Use plain markdown strings, NOT ADF format:
-
-```json
-{
-  "description": "## **Background**\n\nText here...\n\n## **Acceptance Criteria**\n\n- Item 1\n- Item 2"
-}
-```
-
-**DON'T use ADF format** (this fails with "Failed to convert markdown to adf"):
-```json
-{
-  "description": {
-    "type": "doc",
-    "version": 1,
-    "content": [...]
-  }
-}
-```
-
-The MCP tool handles markdown-to-ADF conversion internally. Send markdown strings directly.
-
-**Jira comments cannot be edited** -- the Atlassian MCP has no `editComment` tool. To fix a posted comment, delete it with `deleteCommentFromJiraIssue` and re-post. For `addCommentToJiraIssue` with ADF format, the `commentBody` parameter must be a JSON **object** (the ADF doc node), not a stringified JSON string.
-
-**`createJiraIssue` double-escapes `\n` in the `description` parameter.** Passing description directly in `createJiraIssue` renders as literal `\n` text in Jira — newlines and section breaks are lost. Always use a three-step pattern:
-1. `createJiraIssue` with summary + issuetype only (no description)
-2. `editJiraIssue` with `fields.description` + top-level `contentFormat: markdown` — this path handles newlines correctly
-3. `editJiraIssue` for custom fields (Pod, Functional Area) if not done in step 2
-
-**`createJiraIssue` silently drops some custom fields from `additional_fields`.** Confirmed drops on PROJ: `customfield_10317` (Pod) and `customfield_10361` (Functional Area) are accepted by the schema but not persisted. Steps 2+3 above can be combined into one `editJiraIssue` call.
-
-**PROJ required custom fields on every new story/epic:**
-- `customfield_10317` — Pod (e.g. "Platform")
-- `customfield_10361` — Functional Area (e.g. "Data - Analytics")
-
-**Source the values from a sibling ticket, not the parent epic.** Epics are often created with these fields blank; sibling stories in the same pod carry the correct values. Before creating a new child, `getJiraIssue` on a recent sibling in the same pod and copy Pod + Functional Area from there.
-
-**Blank lines between bullets break the list in markdown→ADF conversion.** `editJiraIssue` roundtrips description through ADF and treats a blank line between list items as a section terminator — items after the blank line are silently dropped or split into a new block. Write bullet lists compactly with no interleaved blank paragraphs:
-
-```markdown
-- Item 1
-- Item 2
-- Item 3
-```
-
-Not:
-```markdown
-- Item 1
-
-- Item 2
-
-- Item 3
-```
-
-After any `editJiraIssue` description update, `getJiraIssue` and diff to confirm no bullets/milestones were chopped.
-
-**`transitionJiraIssue` Resolution field gotcha.** Some workflow transitions (notably "Done" / "Closed" on PROJ stories) require `Resolution` but reject explicit values like `{"resolution": {"name": "Done"}}` with `"The selected resolution cannot be chosen during this action."`. The valid resolution is workflow-specific and cannot be discovered from the transition payload alone. Workflow:
-1. `getJiraIssue` on a recently-resolved sibling ticket in the same project
-2. Read its `fields.resolution.name` (e.g. `"Fixed"`, `"Done"`, `"Won't Do"`)
-3. Pass that exact value: `{"transition": {"id": "31"}, "fields": {"resolution": {"name": "<sibling-value>"}}}`
-4. If that still fails, the workflow may not accept *any* resolution from this transition — try a different transition id (e.g. "Resolve Issue" instead of "Done"), or transition without `fields` first and let the workflow default fire.
-
-Do not loop on `transitionJiraIssue` with different `resolution.name` values without first fetching a working sibling: it never converges.
-
-**Confluence CQL search (`searchConfluenceUsingCql`) quirks:**
-- `limit` must be a **number**, not a string — `"limit": "5"` fails validation; use `"limit": 5`.
-- Valid CQL space fields are `space.key`, `space.type`, `space.category`, `space.title` — there is no `space.creator`.
-- `space.title = "..."` often errors with "Could not parse cql" — prefer `space.key = "<KEY>"` when targeting a specific space.
-- When a Confluence URL is known, skip CQL entirely and use `getConfluencePage`/page-id lookups instead of search.
+Jira servers and MCP tools differ in field ids, required fields, formatting and workflows. Take those from your local instructions. With none, copy the fields from a recent sibling ticket, never guess a field id or value, and read the issue back after each write to confirm nothing was dropped.
 
 ## Quick Reference
 

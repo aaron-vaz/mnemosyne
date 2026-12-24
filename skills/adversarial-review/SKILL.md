@@ -17,7 +17,7 @@ Uses a different model than the one doing the work to find blind spots before co
 | 2 — Plan | Implementation plan | Before first code |
 | 3 — Architecture | Design doc / tech discovery | Before implementation |
 
-**Default:** Gate 2 runs automatically after every non-trivial plan (multi-file changes, new abstractions, data migrations). Skip for trivial single-file edits. Gates 1 and 3 are on-demand.
+**Default:** Gate 2 runs automatically after every non-trivial plan (multi-file changes, new abstractions, data migrations). Skip for trivial single-file edits. Gates 1 and 3 are on-demand. Run only the gates whose artifact exists.
 
 ## How to Invoke
 
@@ -54,6 +54,8 @@ OPEN QUESTIONS: <still unsure about>
 
 ### Step 2 — Delegate to adversarial reviewer
 
+Write your own assessment (Step 3) before you start the reviewer.
+
 Start a fresh reviewer on a different model with the harness's subagent tool, and give it this prompt:
 
 ```
@@ -72,7 +74,7 @@ Find:
 4. Risks not identified
 5. Simpler alternatives that were overlooked
 
-For each finding, rate confidence (high/medium/low) and explain your reasoning.
+For each finding, give a severity (critical/major/minor), a concrete failure scenario, and a confidence (high/medium/low), and explain your reasoning.
 ```
 
 In Claude Code, use the Agent tool:
@@ -95,14 +97,16 @@ The rule: a **different model** from the one that did the work, not necessarily 
 
 ### Step 3 — Independent assessment first, then compare
 
-**Before reading adversarial findings**, write out your own assessment:
+**Before running the reviewer**, write out your own assessment:
 - What are the main risks?
 - What assumptions might be wrong?
 - What's missing?
 
+Lock this assessment before you read any of the reviewer's output.
+
 For Gates 2 and 3, first compare the reviewer's two paraphrases (what the document proposes, how the existing system works) with what you meant. A wrong or vague paraphrase means the document is unclear: treat it as a finding and fix the document. Do not explain it to the reviewer.
 
-Lock this assessment, then read the adversarial findings. For each finding, label it:
+Then read the adversarial findings. For each finding, label it:
 - **Accepted**: finding is valid, you agree
 - **Rejected**: finding is incorrect or already addressed — explain why
 - **Uncertain**: can't verify without more context — flag for user
@@ -118,6 +122,7 @@ Advisory only — never halt work autonomously. Present findings and let the use
 | Review succeeds, findings present | Present findings |
 | Review succeeds, findings empty | Note "Gate N passed — no issues found" |
 | Review errors / model unavailable | Note "Gate N skipped — model unavailable", continue |
+| Reviewer hangs or times out | Stop it, note "Gate N skipped — reviewer timed out", continue |
 | No way to run a different model | Note "Gate N skipped — no different model", continue |
 
 ## Integration with Existing Skills

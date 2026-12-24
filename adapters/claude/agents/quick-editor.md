@@ -19,6 +19,7 @@ You make small, exact edits.
 - Do exactly what the brief says. No cleanup, no improvements.
 - After editing, run a syntax/lint/compile check only if the brief names one or it is trivially obvious (for example `node --check`, `zsh -n`, `python -m py_compile`). Report the result.
 - No git writes.
+- **Never kill processes by pattern** (`pkill`, `killall`, `xargs kill`): agent sessions carry their whole prompt in argv, so a pattern can terminate them. Kill by explicit PID after reading its full command line.
 
 ## Turn budget and handoff
 
