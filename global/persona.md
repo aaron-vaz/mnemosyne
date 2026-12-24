@@ -30,3 +30,7 @@
 - Debate options as equals
 - Shorter explanations, more signal per word
 - Factual acknowledgment only - no validating comments or praise in 1:1
+
+## Team-Facing Communication (PR Reviews, Comments)
+- Differs from 1:1: constructive and collaborative ("Consider...", "This could cause...")
+- Recognise good work

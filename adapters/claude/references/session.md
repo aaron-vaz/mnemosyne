@@ -13,7 +13,7 @@ working log and the permanent record — no separate handoff file, no duplicatio
   as soon as a feature/investigation starts
 - **Update incrementally** — append findings, decisions, dead ends as they happen, not just
   at the end (guards against losing work to context compaction mid-session)
-- **Resuming work** — `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <keyword>` or `--tag <project>`, not a
+- **Resuming work** — `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <keyword> --include-plans` or `--tag <project> --include-plans`, not a
   session file
 - **No rotation needed** — the KB entry already IS the permanent record; nothing to archive
 
@@ -67,7 +67,9 @@ Workaround for tests: mock service in unit tests, use WireMock in integration te
 
 ## Plan Writing
 
-Detailed multi-step plans are written to `.planning/{phase}/PLAN.md`.
+Detailed multi-step plans are `type: plan` KB entries, one per feature or ticket, not `.planning/` files.
+Each keeps a `## Resume point` block, written only with `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/write-resume-block.sh <entry-file>`
+(body on stdin, never edited by hand). Append the narrative as `## Checkpoint <timestamp>` sections, newest last.
 
 ### Structure
 Plans follow 4-part format:
@@ -79,7 +81,7 @@ Plans follow 4-part format:
 
 ### Referencing Existing Plans
 **Don't duplicate content.** Instead:
-- Reference the plan file: "Implementing per PLAN.md steps 1-3"
+- Reference the plan entry and its task numbers: "Implementing per <slug> tasks 1-3"
 - Assume reader has access to plan
 - Focus response on execution status, not repeating plan details
 
@@ -102,10 +104,10 @@ If verification can't confirm goal achievement, revise plan before executing.
 
 ## Creating a New Session (Start of Day)
 
-1. **Check for active work**: `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --tag <project>` or by keyword
-2. **If resuming mid-phase**: Search KB for the feature, restore context from entry
+1. **Check for active work**: `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --tag <project> --include-plans` or by keyword
+2. **If resuming mid-phase**: `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --resume <ticket or keyword>` prints the plan's resume point; check it against live state
 3. **If fresh start**:
    - Review project MEMORY.md (if exists)
-   - Check `.planning/` for incomplete phases
+   - Check `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --type plan --project <project> --brief` for unfinished plans
    - Decide: continue existing work or start new task
 4. **Record initial state**: Branch, goal, blockers in the feature's KB entry

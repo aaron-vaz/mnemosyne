@@ -27,6 +27,12 @@ doWork(user)
 - **Test plan**: only when manual verification is needed after merge (unchecked boxes). Omit it when automated tests cover the change. Never a checked-box list (`- [x]`).
 - **Self-annotate after creation:** draft inline comments (`path`, `line`, `body`) on diff lines for non-obvious choices, constraints and areas that need careful review. Show the drafts to the user and post them only after approval. Batch the approved comments with `gh api repos/{owner}/{repo}/pulls/{number}/reviews` and a `comments` array. This is separate from the description.
 
+## Comments
+- Default to none. Write one only for a non-obvious why: a hidden constraint, an invariant, a workaround for a specific bug, surprising behaviour.
+- Say it once, where the constraint binds. Do not repeat it on tests, call sites or the other side of the relationship.
+- Cut reasons that go stale: another system's shape or format, toolchain version prophecies, change-relative phrasing ("before X existed"), restated identifiers or types, ticket and PR references.
+- Two or three lines, then stop.
+
 ## General principles
 - Prefer immutability (`val` over `var`, immutable collections).
 - Explicit over implicit.

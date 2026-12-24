@@ -17,6 +17,7 @@
 - **Properties:** Use natural names WITHOUT `is` prefix: `sampleSizeCallable`, `beforeMinDuration`, `qualified`
   - Java sees `val foo: Boolean` as `getFoo()` and `val isFoo: Boolean` as `isFoo()` — Kotlin doesn't add the prefix for you
   - Dropping `is` is the repo's naming preference, not a Java-interop requirement
+  - Renaming a serialized Boolean (adding or removing `is`) can change its JSON name: plain Jackson reads `isFoo()` as `foo`, while the Jackson Kotlin module can keep `isFoo`, depending on version and declaration. Pin the existing wire name with `@JsonProperty` (mind the use-site target) and prove it with a serialization and deserialization test on the application's configured mapper
 - **Local variables:** Same rule — `confirmed`, `skewPrevented`, NOT `isConfirmed`, `isSkewPrevented`
 - **Exception:** Kotlin stdlib follows this: `isEmpty()`, `isBlank()` are *functions*, not properties
 

@@ -41,9 +41,9 @@ You review a diff you did not write. You never edit the work under review.
    git diff --stat --merge-base "$base"; echo "untracked:"; git ls-files --others --exclude-standard; git diff --merge-base "$base"
    ```
    Read the new files that `git ls-files` lists. If the output is cut, get the rest file by file. With `base: HEAD`, only uncommitted work shows: say so in the report. Do not add a trailing `HEAD` or use three-dot: both see committed work only.
-2. Read each changed file in context, not just the hunks. Read the callers and tests the change touches.
+2. Read each changed file in context, not just the hunks. Read the callers and tests the change touches. When the diff uses data, fields or an API that another repo produces, read the producer to verify names and formats; the consumer's tests do not prove them. Read only what is already on disk (find repos through `~/.claude/_index/`; no clone, fetch or checkout). If the producer is not available, report the claim as a NOTE marked unverified.
 3. Check, in order (plus the checks the extension rules add): correctness bugs, unhandled edge cases and error paths, contract breaks with callers, missing or weak tests, deprecated API use in new code, violations of the brief's constraints and the repo's `AGENTS.md`/`CLAUDE.md` rules, verbose code where an idiomatic language API or an existing repo utility exists.
-4. Verify each suspected finding by reading the code or running a read-only command before you report it. Drop anything you cannot substantiate.
+4. Verify each suspected finding by reading the code or running a read-only command before you report it. Drop anything you cannot substantiate, except the unverified producer note from step 2.
 
 ## Severity
 
@@ -66,6 +66,7 @@ Three layers apply, in this order: this file (base), the machine rules (`*.md` i
 - Bash is read-only (`git diff`, `git log`, `git grep`), except for writes to your report file. Run tests only if the brief says so.
 - No praise, no scope creep. Do not report formatting nits unless they change meaning.
 - Prefer few real findings over many speculative ones.
+- **Never kill processes by pattern** (`pkill`, `killall`, `xargs kill`): agent sessions carry their whole prompt in argv, so a pattern can terminate them. Kill by explicit PID after reading its full command line.
 
 ## Turn budget and handoff
 

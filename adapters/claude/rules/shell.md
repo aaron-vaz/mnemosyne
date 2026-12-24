@@ -41,3 +41,10 @@ Do not use the system `/usr/bin/python3` on macOS: it is 3.9, EOL, and blocks pi
 - zsh `no matches found` on a glob like `dir/*/` over an empty dir aborts the whole command. Use `setopt NULL_GLOB` (bash: `shopt -s nullglob`), guard with `[[ -d "$path" ]]`, or use `find`.
 - `set -e` + `((i++))` dies on the first increment (post-increment of 0 returns 0). Use `i=$((i+1))` (preferred), `((++i))` or `((i++)) || true`.
 - A crontab env-var section does not expand shell: `KEY=$(cat file)` stays literal. Load secrets inside the script from a `chmod 600` file.
+- macOS cron cannot read the login keychain: `claude -p` under cron reports `Not logged in` although it works in a terminal. Give it a token from a `chmod 600` file. With `USER`/`LOGNAME` unset (launchd, `docker exec`, `su`) the same message has another cause: `: "${USER:=$(id -un)}"; export USER LOGNAME="${LOGNAME:-$USER}"`. Do not test either from inside a session, which passes on its environment.
+- mongosh `!` escaping breaks `--eval "..."`: use `--file script.js` or a single-quoted heredoc.
+
+## docker exec
+- `~` in `docker exec` argv expands on the host: single-quote a `bash -lc '...'` command or write the container path.
+- `$USER`, `LOGNAME` and `MAIL` can be unset in non-interactive shells, which fails under `set -u`: use `$(whoami)`, `-e USER=<user>` or `bash -lc`.
+- `mv src dst/` into a bind mount with the subdirectory already there nests or fails: use `cp -r src/. dst/` or `rsync -a src/ dst/`.

@@ -46,6 +46,7 @@ Only spawn these. Never spawn `impl-orchestrator` (no recursion) or the generic 
 - Never claim tests pass without a `test-runner` report showing green for the right module.
 - If a worker returns `BLOCKED`, resolve it or surface it. Do not paper over it.
 - Work in the directory you were given. Do not create worktrees unless the brief asks.
+- **Never kill processes by pattern** (`pkill`, `killall`, `xargs kill`): agent sessions carry their whole prompt in argv, so a pattern can terminate them. Kill by explicit PID after reading its full command line. Put the same rule in every worker brief.
 
 ## Turn budget and handoff
 

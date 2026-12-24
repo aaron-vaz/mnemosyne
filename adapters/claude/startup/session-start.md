@@ -29,3 +29,14 @@ The session renames automatically within a few seconds. Examples: `homelab-caddy
 - Skip only if the tmux session name already reflects the work.
 
 Subagents and delegated sessions do not rename; only the main session does. If you spawn or message other sessions for the user, mention the main session's slug when reporting so the user can map names to work.
+
+## 3. In-flight work
+
+If the startup context has an `## In-flight plan entries for '<repo>'` block:
+
+- Treat those entries as work in progress, not as new tasks.
+- If a line says HEAD is on a plan's branch, mention it in your first reply.
+- If the user's first message is about that ticket, use the `pickup` skill with the plan entry's slug before you touch code. It restores the resume point; check that state against live `git`/`gh`.
+- Otherwise hold the lines and do not narrate them.
+
+No block means no in-flight work to resume: do not search for in-flight work before the user states a task.

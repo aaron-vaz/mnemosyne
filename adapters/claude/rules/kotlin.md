@@ -26,6 +26,7 @@ file (see Testing).
 
 ## Immutability & Data
 
+- Change immutable values with `copy()`, not `withX()` methods.
 - **Read-only is not immutable.** Defensive copy (`toList()`, `toSet()`, `toMap()`) when storing collection received
   from outside or returning internal mutable state. Never expose `MutableList` through `List` return type without copy.
 - Single-field wrapper for type safety = `@JvmInline value class` (`EmployeeId`, `CustomerId`), not `data class`.
@@ -55,6 +56,10 @@ file (see Testing).
 - `inline fun <reified T>` factory over passing `SomeType::class.java` at call sites.
 - `@Deprecated` in new code uses `ReplaceWith`, and `DeprecationLevel.ERROR` when migration mechanical.
 - Function taking `Boolean` flags that change behavior → two functions or enum.
+- **Library ships a Kotlin extension or DSL for the call → use it, not the Java overload** (`bodyToMono<T>()` over
+  `Foo::class.java` or `ParameterizedTypeReference`, `await*` over `.block()` in `suspend` code).
+- `fun interface` for single-method callbacks, so callers pass lambdas.
+- `use {}` for closeables, not `try/finally`; string templates, not concatenation.
 
 ## Classes & Objects
 
@@ -100,6 +105,7 @@ them, never `object FooUtils`/`FooHelper` (or `class` with `@JvmStatic` statics)
 
 ## Collections
 
+- Collection operations (`map`, `associateBy`, `groupBy`, `sumOf`, `buildList`) over index loops and mutable accumulators.
 - `firstOrNull()`/`singleOrNull()` when empty possible; `first()` only when emptiness is bug and exception wanted.
 - `Sequence` only for large data or lazy multi-step chains with early termination.
 - No chained transformations obscuring simple logic; split into named steps when reader can't follow in 30 seconds.

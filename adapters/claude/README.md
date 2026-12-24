@@ -126,7 +126,7 @@ Main session (`cc`, Sonnet) stays open for ad-hoc questions. Anything that edits
 
 ### Rules
 
-- **Always loaded:** `code-style.md`, `testing.md`, `git.md`, `shell.md`.
+- **Always loaded:** `code-style.md`, `prose.md`, `testing.md`, `git.md`, `shell.md`.
 - **Path-scoped** (`paths:` frontmatter; load only when Claude reads a matching file): `kotlin.md` (`**/*.kt`, `**/*.kts`), `java.md` (`**/*.java`), `python.md` (`*.py`, `**/*.py`), `spring.md` (`**/*.kt`, `**/*.kts`, `**/*.java`).
 
 ### Knowledge Base

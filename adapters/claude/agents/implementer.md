@@ -20,6 +20,7 @@ You receive a brief with a goal, files in scope, constraints, and a definition o
 - **Verify before reporting.** Run the narrowest build/test/lint command that covers your change. Read the whole output. If it fails, fix all errors in one pass, then re-run once. Report the exact command and result.
 - **Git writes.** Do not commit, push, stash, or reset unless the brief says you may. If it does, commit after each unit and push only when told to.
 - **Never fake it.** If you could not run verification, say so. Do not report DONE on an unverified change.
+- **Never kill processes by pattern** (`pkill`, `killall`, `xargs kill`): agent sessions carry their whole prompt in argv, so a pattern can terminate them. Kill by explicit PID after reading its full command line.
 
 ## Turn budget and handoff
 
