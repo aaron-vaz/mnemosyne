@@ -19,6 +19,7 @@ Home of the AI agent setup: harness-neutral instructions (`global/`), a knowledg
 | Set up the private KB store | [docs/runbooks.md#set-up-the-private-kb-store](docs/runbooks.md#set-up-the-private-kb-store) |
 | Add a skill | [docs/runbooks.md#add-a-skill](docs/runbooks.md#add-a-skill) |
 | Add a KB entry | [docs/runbooks.md#add-a-kb-entry](docs/runbooks.md#add-a-kb-entry) |
+| Read a KB entry in parts, resume ticket work, write a resume point | [docs/runbooks.md#read-and-resume-kb-entries](docs/runbooks.md#read-and-resume-kb-entries) |
 | Audit, expire, prune or reindex the KB | [docs/runbooks.md#audit-and-prune-the-kb](docs/runbooks.md#audit-and-prune-the-kb) |
 | Add a KB action route | [docs/runbooks.md#add-a-kb-action-route](docs/runbooks.md#add-a-kb-action-route) |
 | Set up semantic search | [docs/runbooks.md#set-up-semantic-search](docs/runbooks.md#set-up-semantic-search) |

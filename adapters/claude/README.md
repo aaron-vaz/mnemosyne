@@ -28,7 +28,7 @@ Source: `adapters/claude/` in the mnemosyne repo (cloned to `${MNEMOSYNE_HOME:-$
 ├── kb/                    # Link to the knowledge base (kb/install.sh)
 │   ├── entries/           # YAML-frontmatter entries
 │   ├── private/           # Untracked private store (entries that name private things)
-│   ├── search-kb.sh       # Search by tag/keyword; --brief, --medium, --section <heading>, --full, --usage; ranked FTS5 (OR + bm25), --exact for literal AND, optional --semantic/--hybrid
+│   ├── search-kb.sh       # Search by tag/keyword; --brief, --medium, --outline, --head N, --section <heading>, --resume, --full, --usage; ranked FTS5 (every word, bm25), --exact for literal AND, optional --semantic/--hybrid
 │   └── audit-kb.sh        # Find stale entries; fails on missing name/type/description, warns on descriptions >300 chars
 │
 └── sessions/ learnings/ logs/ ideas/ costs/   # Empty runtime directories the installer creates

@@ -20,7 +20,10 @@ Fetch the ticket/issue. Follow every linked doc, design doc, related issue. Read
 ```bash
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <keyword> --brief
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --tag <relevant-tag> --brief
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --resume <ticket>    # where an earlier plan for this ticket stopped
 ```
+
+`--resume` matches only `type: plan` entries; on a miss run `search-kb.sh <ticket> --all --include-plans --brief`. `--resume` matches substrings (`ABC-1` also returns `ABC-12`), and the fallback also returns entries that only mention the ticket, so check the ticket id of a result before you use it. `no match for "<ticket>" - listing all entries` on stderr means nothing was found: the rows listed with it are not results.
 
 Surface anything relevant before you ask anything.
 

@@ -26,6 +26,8 @@ Search the KB before you answer questions about past work, decisions or domain t
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --tag <tag> --brief
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <keyword> --brief
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <slug> --full
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <slug> --outline        # large entry: headings first, then --section <heading> or --head N
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --resume <ticket>       # only the "## Resume point" of matching plans
 ```
 
 - **Standing rules, corrections, "what are our rules about X" (MUST):** run `search-kb.sh --type feedback` (add `--tag <topic>`). Do not answer from this file alone: it summarizes, the KB entry has the Why and How. Do the same before an action a past correction may cover.
@@ -52,7 +54,7 @@ The KB lives in the public mnemosyne repo, so the store is a disclosure decision
 
 - **Write at the moment of insight (MUST).** When the user states a correction, preference or standing rule ("never do X", "always do Y", "we don't use Z"), write a `type: feedback` entry in the same turn, before you reply, in `rules/` of the store its content allows. Use `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/TEMPLATE-feedback.md` (frontmatter, `**Why:**`, `**How to apply:**`, `Related: [[wikilinks]]`). Do not only acknowledge it, and do not wait to be asked: an uncaptured rule must be taught again next session. The same applies to durable `user`/`reference` facts.
 - **Placement:** cross-project rules go in the KB (a line in this file only when every session needs it); feature knowledge in `projects/<name>/<YYYY-MM-DD>-<slug>.md`; project conventions in the project's `AGENTS.md`. Check this file and the KB for an existing entry before you write a new one. Do not use a harness's built-in auto-memory: the KB replaces it.
-- **Session log:** for significant work, keep one KB entry per feature or ticket as the working log and permanent record. Append after each finding, decision or constraint so context compaction cannot lose it, and log user corrections under "Corrections Made by User". Detail enough to reproduce or hand off: problem, investigation, root cause, fix, validation. In a repo with an `AGENTS.md`, append discoveries (schema, constraints, decisions) there as you go. Resume by searching the KB, not a session file.
+- **Session log:** for significant work, keep one KB entry per feature or ticket as the working log and permanent record. Keep a plan's current state in its `## Resume point`, written with `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/write-resume-block.sh <entry-file>`, which takes the block body on stdin. Append to the log after each finding, decision or constraint so context compaction cannot lose it, and log user corrections under "Corrections Made by User". Detail enough to reproduce or hand off: problem, investigation, root cause, fix, validation. In a repo with an `AGENTS.md`, append discoveries (schema, constraints, decisions) there as you go. Resume by searching the KB, not a session file.
 - **Session end, if you wrote KB entries:** merge duplicates, sharpen vague `description:` lines, replace superseded facts inline, cross-link related entries with `Related: [[slug]]`. Bound the sweep to the entries this session touched.
 
 ## GitHub and PR Reviews

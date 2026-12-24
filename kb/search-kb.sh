@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # search-kb.sh — Search the Claude Code knowledge base
 # Usage: search-kb.sh [--tag TAG] [--type TYPE] [--project NAME] [--status STATUS]
-#                     [--brief|--medium|--full|--outline|--resume] [--section HEADING]
+#                     [--brief|--medium|--full|--outline|--resume] [--head N] [--section HEADING]
 #                     [--no-private|--only-private] [--limit N] [--include-archive]
 #                     [--exact] [--include-plans] [QUERY]
 #        search-kb.sh --semantic|--hybrid [--json] [filters] [--limit N] QUERY
@@ -24,6 +24,7 @@
 #              entry with several matching headings prints all of them.
 #   --outline  a `=== slug (size, lines) ===` header, then each `## ` heading with its
 #              line number in the file
+#   --head     a `=== slug ===` header, then the first N lines after the frontmatter
 #   --full     the whole file
 #
 # --resume prints only the "## Resume point" block (written by write-resume-block.sh)
@@ -45,7 +46,7 @@
 # --semantic / --hybrid hand the QUERY to kb_semantic.py (beside this script), run
 # by KB_SEMANTIC_PYTHON, else ${KB_SEMANTIC_HOME:-~/.local/share/agent-kb}/venv/bin/python;
 # its output and exit code pass through. They return passages, so they reject
-# --full/--medium/--outline/--resume/--section/--exact; --json is only for them. --refresh-semantic
+# --full/--medium/--outline/--resume/--head/--section/--exact; --json is only for them. --refresh-semantic
 # embeds only the entries that changed (and builds the index if it is missing);
 # --rebuild-semantic deletes the index and embeds every entry: use it to force a clean
 # build (a change of model or schema already gives a new index file).
@@ -53,14 +54,19 @@
 # from keyword search.
 #
 # Otherwise QUERY is ranked full text search (SQLite FTS5, porter stemming, so "tests" finds
-# "testing"). Each whitespace-separated term is cut down to [A-Za-z0-9] tokens, and
-# the tokens are OR-joined: an entry matches if ANY term does, and bm25 ranks the
-# entries with the most (and rarest) terms first. Entries are indexed per "## "
-# section, the name/slug/description/tags weigh 3x body text, and an entry scores
-# as its best section. Ties go newest first. At most --limit N results (default
-# 10) are printed after the filters apply. Listings without a QUERY are newest
-# first and uncapped. Zero hits print one stderr line and then the brief listing of
-# every entry that passes the filters (whatever the output mode), exit 0.
+# "testing"). ASCII punctuation separates each whitespace-separated word into tokens
+# (accents are folded), and an entry matches a word when its tokens appear together. Only entries holding
+# EVERY word are returned, ranked by bm25. Entries are indexed per "## " section,
+# the name/slug/description/tags weigh 3x body text, and an entry scores as its
+# best section. Ties go newest first. At most --limit N results (default 10, 0 =
+# no limit) are printed after the filters apply. Listings without a QUERY are newest
+# first and uncapped.
+# --brief and --medium also ignore question words (how, did, the...) when other
+# words remain, and, when no entry holds every word of a 2+ word QUERY, list those
+# holding some as "(partial match)", ranked by words matched (at least half,
+# rounded up, for 3+ words). --full, --head, --outline and --section never do.
+# Zero hits print one stderr line and then the brief listing of every entry that
+# passes the filters (whatever the output mode), exit 0.
 #   --exact            the old literal search instead: every term must match (AND,
 #                      any order, case-insensitive, not a regex) against the index
 #                      row, with BODY-only matches ranked last. Live entries only;
@@ -73,7 +79,7 @@
 # archived, and rebuilt with the same staleness rule as index.tsv (built lazily, on
 # the first QUERY after a change; --rebuild-index forces it).
 #
-# Usage log: --full and --section append `timestamp<TAB>slug<TAB>visibility` per
+# Usage log: --full, --head, --resume and --section append `timestamp<TAB>slug<TAB>visibility` per
 # entry printed to $KB_ROOT/usage.log (override: KB_USAGE_LOG). Logging can never
 # fail or alter a search. --brief/--medium never write it.
 # --usage prints open counts per slug (most opened first), then the active
@@ -122,7 +128,8 @@ TAG=""
 TYPE=""
 PROJECT=""
 STATUS="active"
-MODE="brief"  # brief | medium | full | outline | resume
+MODE="brief"  # brief | medium | full | outline | resume | head
+HEAD_N=""
 STATUS_EXPLICIT=false
 SECTION=""  # non-empty = print only the matching section(s); wins over MODE
 VISIBILITY=""  # "" = both | public | private
@@ -139,7 +146,7 @@ HYBRID=false
 JSON=false
 REBUILD_SEMANTIC=false
 REFRESH_SEMANTIC=false
-LIMIT=""  # "" = 10 for ranked search, uncapped for --exact
+LIMIT=""  # "" = 10 for ranked search, uncapped for --exact; 0 = uncapped
 
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -154,6 +161,9 @@ while [[ $# -gt 0 ]]; do
     --outline)       MODE="outline"; shift ;;
     --resume)        MODE="resume"; INCLUDE_PLANS=true; shift ;;
     --section)       SECTION="$2"; shift 2 ;;
+    --head)
+      [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || { echo "--head needs a positive integer" >&2; exit 1; }
+      MODE="head"; HEAD_N="$2"; shift 2 ;;
     --usage)         USAGE=true; shift ;;
     --no-private)    VISIBILITY="public"; shift ;;
     --only-private)  VISIBILITY="private"; shift ;;
@@ -175,7 +185,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ -z "$LIMIT" || "$LIMIT" =~ ^[1-9][0-9]*$ ]] || { echo "--limit needs a positive number" >&2; exit 1; }
+[[ -z "$LIMIT" || "$LIMIT" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "--limit needs a non-negative integer without leading zeros" >&2; exit 1; }
 
 usage_error() { echo "$1" >&2; exit 2; }
 
@@ -213,11 +223,13 @@ if [[ -n "$SEMANTIC_MODE" || "$REBUILD_SEMANTIC" == true || "$REFRESH_SEMANTIC" 
     backend_args=("$index_command" --kb-root "$KB_ROOT" --private-dir "$PRIVATE_DIR")
   else
     [[ "$MODE" == "brief" && -z "$SECTION" && "$EXACT" == false ]] || \
-      usage_error "--$SEMANTIC_MODE returns passages: drop --full/--medium/--outline/--resume/--section/--exact and read an entry with its slug"
+      usage_error "--$SEMANTIC_MODE returns passages: drop --full/--medium/--outline/--resume/--head/--section/--exact and read an entry with its slug"
     [[ "$QUERY" == *[![:space:]]* ]] || usage_error "--$SEMANTIC_MODE needs a QUERY"
     backend_args=(search --kb-root "$KB_ROOT" --private-dir "$PRIVATE_DIR" --mode "$SEMANTIC_MODE")
     [[ "$JSON" == true ]] && backend_args+=(--json)
-    [[ -n "$LIMIT" ]] && backend_args+=(--limit "$LIMIT")
+    # The backend takes positive limits only.
+    if [[ "$LIMIT" == 0 ]]; then backend_args+=(--limit 1000000)
+    elif [[ -n "$LIMIT" ]]; then backend_args+=(--limit "$LIMIT"); fi
     [[ -n "$TAG" ]] && backend_args+=(--tag "$TAG")
     [[ -n "$TYPE" ]] && backend_args+=(--type "$TYPE")
     [[ -n "$PROJECT" ]] && backend_args+=(--project "$PROJECT")
@@ -580,7 +592,7 @@ EV_KIND=list
 [[ -n "$QUERY" ]] && EV_KIND=fts
 [[ "$EXACT" == true && -n "$QUERY" ]] && EV_KIND=exact
 EV_OPEN=false
-[[ -n "$SECTION" || "$MODE" == "full" || "$MODE" == "resume" ]] && EV_OPEN=true
+[[ -n "$SECTION" || "$MODE" == "full" || "$MODE" == "resume" || "$MODE" == "head" ]] && EV_OPEN=true
 OPEN_KIND="$MODE"
 [[ -n "$SECTION" ]] && OPEN_KIND=section
 
@@ -607,27 +619,84 @@ body_hit_keys() {
 # Ranked search needs the sqlite3 CLI (FTS5); without it fall back to the literal one.
 EV_FALLBACK=false
 USE_FTS=false
-# Never ranked for --resume: OR-joined tokens would answer one ticket with another's plan.
+# Never ranked for --resume: stemmed token matching could answer one ticket with another's plan.
 [[ -n "$QUERY" && "$EXACT" == false && "$MODE" != "resume" ]] && USE_FTS=true
 if [[ "$USE_FTS" == true ]] && ! command -v sqlite3 >/dev/null; then
   echo "sqlite3 not found - using --exact search" >&2
   USE_FTS=false
 fi
 
+# The words ranked search matches on. Question words are dropped from the listing modes
+# only, and only while another word remains.
+STOPWORDS=" a an the of to in on for and or is are was were be do did does how why what when where which can should i we you it my our that this with from about "
+MATCH_WORDS=()
+[[ ${#TERMS[@]} -gt 0 ]] && MATCH_WORDS=("${TERMS[@]}")
+LISTING=false
+[[ -z "$SECTION" && ( "$MODE" == "brief" || "$MODE" == "medium" ) ]] && LISTING=true
+
+# A word as it is compared with STOPWORDS: lower case, outer punctuation and a
+# contraction ending removed ("What's," -> "what", "isn't" -> "is").
+bare_word() {
+  local bare
+  bare=$(printf '%s' "$1" | LC_ALL=C sed "s/’/'/g; s/^[[:punct:]]*//; s/[[:punct:]]*\$//" | tr 'A-Z' 'a-z')
+  case "$bare" in
+    "can't") bare=can ;;
+    *"n't") bare=${bare%"n't"} ;;
+    *"'s"|*"'re"|*"'ve"|*"'ll"|*"'d"|*"'m") bare=${bare%\'*} ;;
+  esac
+  printf '%s' "$bare"
+}
+
+drop_stopwords() {
+  local word lower
+  local kept=() dropped=()
+  [[ "$LISTING" == true && ${#MATCH_WORDS[@]} -gt 1 ]] || return 0
+  for word in "${MATCH_WORDS[@]}"; do
+    lower=$(bare_word "$word")
+    # Bare punctuation is neither: it must not count as the word that remains.
+    [[ -n "$lower" ]] || continue
+    case "$STOPWORDS" in
+      *" $lower "*) dropped+=("$word") ;;
+      *) kept+=("$word") ;;
+    esac
+  done
+  [[ ${#kept[@]} -gt 0 && ${#dropped[@]} -gt 0 ]] || return 0
+  MATCH_WORDS=("${kept[@]}")
+  echo "note: ignored stopwords: ${dropped[*]}" >&2
+}
+
+# Sets PHRASES, one FTS5 string per word that has a token, and MATCH (every token OR-ed,
+# for ranking). ASCII punctuation is cut out and each word double-quoted, so no query
+# text can reach FTS5 as syntax (-, :, ", *, (, AND...). Other bytes are kept: the
+# tokenizer folds accents, and cutting them would leave a truncated word ("caf").
+build_match() {
+  local word tokens
+  PHRASES=()
+  MATCH=""
+  for word in "${MATCH_WORDS[@]}"; do
+    # Typographic punctuation is not ASCII; a word made of it would match nothing.
+    tokens=$(printf '%s' "$word" | LC_ALL=C sed 's/—/ /g; s/–/ /g; s/…/ /g; s/“/ /g; s/”/ /g; s/‘/ /g; s/’/ /g' |
+      LC_ALL=C tr '\000-\057\072-\100\133-\140\173-\177' ' ' | LC_ALL=C awk '{ $1 = $1; print }')
+    [[ -n "$tokens" ]] || continue
+    PHRASES+=("\"$tokens\"")
+    MATCH="${MATCH:+$MATCH OR }\"${tokens// /\" OR \"}\""
+  done
+}
+
 # FTS5 query -> ranked index rows (tab-separated, the index.tsv columns plus a 10th,
-# archived = 0|1). Each term is cut to [A-Za-z0-9] tokens and every token is
-# double-quoted, so no query text can reach FTS5 as syntax (-, :, ", *, (, AND...).
+# archived = 0|1, and an 11th, the number of words the entry holds).
 # An entry ranks as its best chunk; the weighted bm25 rank is lower-is-better.
 fts_rows() {
-  local match archived_max=0
-  match=$(printf '%s' "$QUERY" | LC_ALL=C tr -c 'A-Za-z0-9' ' ' | \
-    awk '{ for (i = 1; i <= NF; i++) printf "%s\"%s\"", (n++ ? " OR " : ""), $i }')
-  [[ -n "$match" ]] || return 0
+  local phrase words="0" archived_max=0
+  [[ -n "$MATCH" ]] || return 0
+  for phrase in "${PHRASES[@]}"; do
+    words="$words + (e.ekey IN (SELECT ekey FROM chunks WHERE chunks MATCH '$phrase'))"
+  done
   [[ "$INCLUDE_ARCHIVE" == true ]] && archived_max=1
   # -init /dev/null: ignore any ~/.sqliterc (.headers/.mode would corrupt the rows).
   sqlite3 -batch -init /dev/null -noheader -list -separator $'\t' "$INDEX_DB" "
-    SELECT e.date, e.status, e.project, e.tags, e.name, e.type, e.description, e.file, e.visibility, e.archived
-    FROM (SELECT ekey, MIN(rank) AS score FROM chunks WHERE chunks MATCH '$match' GROUP BY ekey) r
+    SELECT e.date, e.status, e.project, e.tags, e.name, e.type, e.description, e.file, e.visibility, e.archived, $words
+    FROM (SELECT ekey, MIN(rank) AS score FROM chunks WHERE chunks MATCH '$MATCH' GROUP BY ekey) r
     JOIN entries e ON e.ekey = r.ekey
     WHERE e.archived <= $archived_max
     ORDER BY r.score, e.date DESC;"
@@ -658,6 +727,38 @@ no_resume_match() {
   echo "Try a single ticket id (every word must appear in the entry), or --type plan --brief to list plans."
 }
 
+# Rows that hold only some words (stdin) -> the ones holding enough of them, marked "P" in a
+# 12th column. Words matched rank first; metadata hits, size and status order the ties.
+# Entries over 40KB match nearly any word, so they lose 3 points.
+partial_rows() {
+  local min=1 rows big
+  [[ ${#PHRASES[@]} -ge 3 ]] && min=$(( (${#PHRASES[@]} + 1) / 2 ))
+  rows=$(awk -F'\t' -v min="$min" '$11 >= min')
+  [[ -n "$rows" ]] || return 0
+  # Only the candidates are sized, so a filtered-out store is never touched.
+  big=$(printf '%s\n' "$rows" |
+    awk -F'\t' -v pub="$PUBLIC_DIR" -v priv="$PRIVATE_DIR" '{ print ($9 == "private" ? priv : pub) "/" $8 }' |
+    tr '\n' '\0' | xargs -0 sh -c 'find -L "$@" -maxdepth 0 -size +40k' sh 2>/dev/null || true)
+  printf '%s\n' "$rows" | KB_TERMS="$(printf '%s\n' "${MATCH_WORDS[@]}")" KB_BIG="$big" \
+    KB_PUB="$PUBLIC_DIR" KB_PRIV="$PRIVATE_DIR" awk -F'\t' '
+    BEGIN {
+      nt = split(tolower(ENVIRON["KB_TERMS"]), term, "\n")
+      n = split(ENVIRON["KB_BIG"], b, "\n"); for (i = 1; i <= n; i++) if (b[i] != "") big[b[i]] = 1
+    }
+    {
+      hi = tolower($4 "\t" $5 "\t" $7); bonus = 0
+      for (i = 1; i <= nt; i++) if (index(hi, term[i]) > 0) bonus += 2
+      if ((ENVIRON[$9 == "private" ? "KB_PRIV" : "KB_PUB"] "/" $8) in big) bonus -= 3
+      if ($2 != "active") bonus -= 1
+      printf "%d\t%d\t%s\tP\n", $11, bonus, $0
+    }' | sort -t$'\t' -k1,1nr -k2,2nr -k3,3r | cut -f3-
+}
+
+# Stdin rows, at most $1 of them; 0 = all.
+cap_rows() {
+  awk -v n="$1" 'n == 0 || NR <= n'
+}
+
 # Search: filter index
 results=$(tail -n +2 "$INDEX" | filter_rows "$STATUS")
 
@@ -670,10 +771,20 @@ if [[ -n "$SLUG_ROWS" ]]; then
     if [[ "$EV_OPEN" == true ]]; then record_event open "$OPEN_KIND" empty 0 ""; else record_event search "$EV_KIND" empty 0 ""; fi
     exit 0
   fi
-  [[ -n "$LIMIT" ]] && results=$(echo "$results" | awk -v n="$LIMIT" 'NR <= n')
+  results=$(echo "$results" | cap_rows "${LIMIT:-0}")
 elif [[ "$USE_FTS" == true ]]; then
   ensure_db
-  results=$(fts_rows | filter_rows "$STATUS" | awk -v n="${LIMIT:-10}" 'NR <= n')
+  drop_stopwords
+  build_match
+  candidates=$(fts_rows | filter_rows "$STATUS")
+  results=$(echo "$candidates" | awk -F'\t' -v n="${#PHRASES[@]}" 'NF && $11 == n')
+  if [[ -z "$results" && -n "$candidates" && "$LISTING" == true && ${#PHRASES[@]} -ge 2 ]]; then
+    results=$(echo "$candidates" | partial_rows)
+    if [[ -n "$results" ]]; then
+      echo "note: no entry contains every word of \"${MATCH_WORDS[*]}\"; showing partial matches ranked by words matched" >&2
+    fi
+  fi
+  [[ -n "$results" ]] && results=$(echo "$results" | cap_rows "${LIMIT:-10}")
   if [[ -z "$results" ]]; then
     # Must set results before the empty-results exit below. Listing mode is forced
     # to brief: --full or --section over every entry would dump the whole KB.
@@ -728,7 +839,7 @@ elif [[ -n "$QUERY" ]]; then
     results=$(echo "${index_hits:-$results}" | cut -f2- | sort -t$'\t' -k1,1 -r)
   else
     results=$(echo "$results" | sort -t$'\t' -k1,1nr -k2,2r | cut -f2-)
-    [[ -n "$LIMIT" && -n "$results" ]] && results=$(echo "$results" | awk -v n="$LIMIT" 'NR <= n')
+    [[ -n "$results" ]] && results=$(echo "$results" | cap_rows "${LIMIT:-0}")
   fi
 else
   # Latest first — filenames are date-prefixed but index build order (filesystem glob)
@@ -764,7 +875,7 @@ function brief_line(  slug, mark) {
   slug=slug_of($8)
   if ($10 == 1) slug = slug " [archived]"
   mark=($9 == "private") ? "*" : " "
-  return sprintf("%s%s | %s | [%s] | %s", mark, $1, slug, $4, $7)
+  return sprintf("%s%s | %s | [%s] | %s%s", mark, $1, slug, $4, $7, ($12 == "P" ? " (partial match)" : ""))
 }'
 
 # The file path of the row in $0. Column 8 is relative to the store.
@@ -859,7 +970,7 @@ if [[ -n "$SECTION" ]]; then
   rm -f "$flag"
   trap - EXIT
   [[ "$found" -gt 0 ]] || echo "No entry has a section matching '$SECTION'." >&2
-elif [[ "$MODE" == "resume" || "$MODE" == "outline" ]]; then
+elif [[ "$MODE" == "resume" || "$MODE" == "outline" || "$MODE" == "head" ]]; then
   opened_slugs=""
   opened_n=0
   while IFS= read -r line; do
@@ -881,6 +992,17 @@ elif [[ "$MODE" == "resume" || "$MODE" == "outline" ]]; then
       opened_slugs="${opened_slugs:+$opened_slugs,}$slug"
       [[ "$marker" != "P" ]] || opened_slugs="$opened_slugs:p"
       log_open "$slug" "$vis"
+    elif [[ "$MODE" == "head" ]]; then
+      echo "=== $slug ==="
+      # Counted from the second "---", so a banner above the frontmatter is skipped too.
+      awk -v n="$HEAD_N" '
+        fm < 2 { if ($0 == "---") fm++; next }
+        c >= n { exit }
+        { print; c++ }' "$path"
+      opened_n=$((opened_n + 1))
+      opened_slugs="${opened_slugs:+$opened_slugs,}$slug"
+      [[ "$marker" != "P" ]] || opened_slugs="$opened_slugs:p"
+      log_open "$slug" "$vis"
     else
       wc -c < "$path" | awk -v slug="$slug" -v lines="$(awk 'END { print NR }' "$path")" \
         '{ printf "=== %s (%dKB, %d lines) ===\n", slug, int(($1 + 1023) / 1024), lines }'
@@ -888,7 +1010,7 @@ elif [[ "$MODE" == "resume" || "$MODE" == "outline" ]]; then
     fi
     echo ""
   done < <(echo "$results" | row_paths)
-  [[ "$MODE" != "resume" ]] || record_event open resume ok "$opened_n" "$opened_slugs"
+  [[ "$MODE" == "outline" ]] || record_event open "$MODE" ok "$opened_n" "$opened_slugs"
 elif [[ "$MODE" == "full" ]]; then
   # awk resolves the path and prefixes a one-char visibility marker. Deliberately
   # NOT `read -r ... file visibility` with IFS=tab — see the NOTE above; bash's

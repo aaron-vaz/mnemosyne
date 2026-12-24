@@ -28,12 +28,13 @@ Start from `TEMPLATE.md`, or `TEMPLATE-feedback.md` for `feedback`/`user`/`refer
 ## Search
 
 ```bash
-${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <keywords>                  # ranked full text, any term may match
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <keywords>                  # ranked full text, every word must match
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <slug> --full               # bounded read of that one entry
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <slug> --section <heading>  # only the matching "## " section
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <keywords> --medium         # adds headings and size
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <keywords> --include-archive --include-plans
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <slug> --outline            # size and "## " headings with line numbers
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <slug> --head 20            # first 20 lines after the frontmatter
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --resume <ticket>         # only the "## Resume point" block of matching plans
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --hybrid "my bicycle wheel has gone flat"
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --semantic --json <question>
@@ -41,6 +42,8 @@ ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --refresh-semant
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --rebuild-semantic
 ```
 
+- Keyword mode returns the entries that hold every word (stemmed), at most 10; `--limit N` changes that and `--limit 0` removes the cap.
+- In `--brief` and `--medium`, question words (how, did, the...) are ignored when other words remain, and a note goes to stderr. When no entry holds every word of a 2+ word query, those holding some are listed as `(partial match)`, ranked by words matched (at least half, rounded up, for 3+ words). `--full`, `--head`, `--outline` and `--section` never do that. `--exact` does neither. A query with no match lists every entry briefly.
 - Keyword mode: a query that is exactly one slug reads only that entry (both stores if both hold it), including a `type: plan` one. If the filters exclude it, nothing is printed apart from a note on stderr.
 - `--semantic`/`--hybrid`: an exact slug ranks first. If the filters exclude it (a plan without `--include-plans` or `--type plan` counts), nothing is returned and a note goes to stderr.
 - Filters: `--tag`, `--type`, `--project`, `--status`/`--all`, `--no-private`/`--only-private`, `--limit`. Use `--no-private` when the output is headed anywhere public.
@@ -49,7 +52,7 @@ ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --rebuild-semant
 - `--resume` implies `--type plan` (an explicit `--type` wins). Every word of the query must appear, as under `--exact`; an entry that only mentions them in its body is listed just when no index row matches. A query searches every status unless `--status`/`--all` is given. Results are newest first and uncapped, and a miss says so on stdout.
 - Private rows are marked `*`. The header of `search-kb.sh` documents every flag.
 - Searches and opens are also recorded in the events log, `${XDG_STATE_HOME:-$HOME/.local/state}/mnemosyne/monitor/events.log` (`KB_EVENTS_LOG` moves it, `KB_EVENTS=off` disables it). It never holds entry bodies. The hooks write their push and reminder rows there too. Search query text (at most 120 characters) is recorded.
-- `--semantic` ranks passages by embedding similarity; `--hybrid` fuses that with keyword rank. Both return passages, so they reject `--full`, `--medium`, `--outline`, `--resume`, `--section` and `--exact`; `--json` works only with them.
+- `--semantic` ranks passages by embedding similarity; `--hybrid` fuses that with keyword rank. Both return passages, so they reject `--full`, `--medium`, `--outline`, `--resume`, `--head`, `--section` and `--exact`; `--json` works only with them.
 - Passages are about 120 words of one `##`/`###` section. A section, or the tail of a long one, under about 20 words shares a neighbour's passage, and one holding only `[[links]]` is not indexed. Text output shows the heading of the preamble as `(intro)`.
 - They never fall back to keyword search. Exit codes: 2 invalid combination, 3 backend or model not installed, 4 index unusable (run `--rebuild-semantic`).
 

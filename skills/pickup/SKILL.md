@@ -12,17 +12,33 @@ Restore state from a `checkpoint` skill KB entry and resume work.
 ### 1. No slug given
 
 ```bash
-${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --tag checkpoint --brief
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --tag checkpoint --include-plans --brief
 ```
 (`--status active` is the default filter — done checkpoints are excluded automatically.) List results (date, slug, description), ask the user which to resume.
 
 ### 2. Load the entry
 
+Given a slug, read the current state first, then only as much of the entry as you need:
+
 ```bash
-${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <slug> --all --full
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <slug> --all --section "Resume point"
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <slug> --all --outline    # size, and each "## " heading with its line number
 ```
 
-If that misses (entry moved/renamed), find the file in both stores, then read the path it prints. The pattern also matches a partial/fragment slug. The `grep`s keep only live entries (store top, `rules/`, `projects/<name>/`):
+- Small entry (the outline header shows under 40KB): `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <slug> --all --full`.
+- Large entry: `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <slug> --all --section "Checkpoint <timestamp>"`, with the last `## Checkpoint` heading from the outline; `--head N` gives the opening lines.
+- `No entry has a section matching 'Resume point'.` means the entry has no resume block. It is not a miss.
+
+Given a ticket id or words instead of a slug:
+
+```bash
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --resume <ticket>                        # matches type: plan entries only
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <ticket> --all --include-plans --brief   # when --resume matches no plan
+```
+
+`--resume` matches substrings (`ABC-1` also returns `ABC-12`), and the fallback also returns entries that only mention the ticket, so check the ticket id of a result before you use it. `no match for "<ticket>" - listing all entries` on stderr means nothing was found: the rows listed with it are not results.
+
+A slug is a miss (entry moved or renamed) only when the output is that of an unknown slug: `no match for "<slug>" - listing all entries` on stderr, or `===` headers that name other entries. Then find the file in both stores and read the path it prints. The pattern also matches a partial/fragment slug. The `grep`s keep only live entries (store top, `rules/`, `projects/<name>/`):
 ```bash
 find -L ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/private ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/entries -name '.git' -prune -o -type f -name "*<slug>*.md" -print |
   grep -E '/kb/(private|entries)/((rules|projects/[^./][^/]*)/)?[^./][^/]*\.md$' |
@@ -31,9 +47,11 @@ find -L ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/private ${MNEMOSYNE_H
 
 ### 3. Verify before touching anything
 
+The recorded state is in the latest `## Checkpoint` section and in the resume block. With no checkpoint section, use the block's `worktree:`, `branch:`, `commit:`, `updated:`, `blocked-on:` and `next:` for `Repo:`, `Branch:`, `Commit:`, the checkpoint time, Blockers and Next Steps. When both exist and differ, the newer one wins (the block's `updated:` against the heading's timestamp).
+
 Read the entry's `Repo:` path. If it differs from CWD, confirm with the user before `cd`-ing there — changing directory is a session-level move, not implied by a resume request.
 
-Compare current state against what was recorded. `Commit:` is the one in the latest `## Checkpoint` section:
+Compare current state against what was recorded:
 ```bash
 git branch --show-current
 git status --short
@@ -58,8 +76,8 @@ On a stop, show what's recorded vs. what's actually there. Ask how to proceed wi
 
 ### 4. Resume
 
-Summarize Task, State, Decisions, Next Steps, Blockers back to the user. Resume from the first Next Steps item. Treat Decisions as settled — don't re-litigate them without new information.
+Summarize Task, State, Decisions, Next Steps, Blockers back to the user. Resume from the first Next Steps (or `next:`) item of the newer record. Treat Decisions as settled — don't re-litigate them without new information.
 
 ### 5. Keep it current
 
-Append progress to the **same** entry (new `## Checkpoint <timestamp>` section) rather than creating a new one, so a later pickup of that slug (in Claude Code, `/pickup <slug>`) still finds one coherent file. When all Next Steps are done, set the entry's `status: done` — this excludes it from `search-kb.sh`'s default active-only listing (step 1's no-slug case) without deleting the record.
+Append progress to the **same** entry (new `## Checkpoint <timestamp>` section, then the resume point as in the checkpoint skill) rather than creating a new one, so a later pickup of that slug (in Claude Code, `/pickup <slug>`) still finds one coherent file. When all Next Steps are done, write a final resume block with `phase: done` and `next: none` (carrying over the lines that still hold), then set the entry's `status: done` — this excludes it from `search-kb.sh`'s default active-only listing (step 1's no-slug case) without deleting the record.

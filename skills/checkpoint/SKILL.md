@@ -15,7 +15,7 @@ Dump current session state into a KB entry (disk, not conversation memory — su
 PROJECT="$(basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")"
 ```
 
-SLUG = kebab-case of the task/topic — from what the user named this turn if they gave one, else inferred from the current work (branch name, active goal). **No date in the filename** — a fixed name keeps the resume command printed at step 6 permanently valid, and turns the dedupe check in step 2 into an exact match instead of a fuzzy search.
+SLUG = kebab-case of the task/topic — from what the user named this turn if they gave one, else inferred from the current work (branch name, active goal). **No date in the filename** — a fixed name keeps the resume command printed at step 7 permanently valid, and turns the dedupe check in step 2 into an exact match instead of a fuzzy search.
 
 Filename: `checkpoint-<PROJECT>-<SLUG>.md`
 
@@ -24,10 +24,10 @@ Filename: `checkpoint-<PROJECT>-<SLUG>.md`
 Per AGENTS.md, a feature already worked on this session likely has a session-log KB entry ("one file, no duplication"). Check first:
 
 ```bash
-${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --project "$PROJECT" --brief
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --project "$PROJECT" --include-plans --brief
 ```
 
-If an entry for this exact feature/task exists, append a `## Checkpoint <timestamp>` section to **that** file instead (add `checkpoint` to its `tags:` if missing) — skip straight to step 4. Only create a dedicated `checkpoint-*.md` file when no feature entry exists (ad hoc/exploratory session).
+If an entry for this exact feature/task exists, append a `## Checkpoint <timestamp>` section to **that** file instead (add `checkpoint` to its `tags:` if missing) — skip straight to step 4. For a large entry, read `<slug> --outline` and then only the parts you need. Only create a dedicated `checkpoint-*.md` file when no feature entry exists (ad hoc/exploratory session).
 
 ### 3. Otherwise, check for an existing checkpoint file (exact match only)
 
@@ -95,7 +95,35 @@ Working tree: <git status --short output, or "clean">
 Open questions or "none".
 ```
 
-### 6. Print pickup command
+### 6. Overwrite the resume point
+
+On every checkpoint, after the `## Checkpoint` section is written, replace the entry's `## Resume point` block, the short current state a cold session reads first.
+
+The script overwrites the whole block, so read the existing one first:
+
+```bash
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <slug> --all --section "Resume point"
+```
+
+Carry over every line that still holds, including fields the template below does not have (`pr:`, notes). Drop only what is no longer true. `No entry has a section matching 'Resume point'.` means there is none yet.
+
+Pass the entry's file path and the body, without the `## Resume point` heading; the script adds the heading, and places a new block under the frontmatter. Never edit the block by hand.
+
+```bash
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/write-resume-block.sh <entry-file> <<'EOF'
+updated: <YYYY-MM-DD HH:MM>
+branch: <branch>
+worktree: <absolute path>
+commit: <git rev-parse HEAD>
+blocked-on: <blocker or none>
+next:
+1. <concrete next action>
+EOF
+```
+
+The body holds no `## ` heading and is at most 40 lines. `phase:` is optional: add it only when one of `plan-review`, `worktree-setup`, `implementation`, `pre-commit`, `verification`, `commit`, `pr`, `done` is true of the work, else leave it out. If the script refuses, fix what it names and run it again.
+
+### 7. Print pickup command
 
 Print the form for the current harness as the last line of output, and nothing else on that line, so it copy-pastes clean.
 

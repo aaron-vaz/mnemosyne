@@ -291,6 +291,15 @@ Pitfalls:
 
 Pitfalls: `critical: true` injects the description at every session start, so keep it rare. A public entry names no employer, private product, internal host or person (see the leak guard below).
 
+## Read and resume KB entries
+
+All commands are `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh`; [kb/README.md](../kb/README.md#search) has the matching rules.
+
+1. Find: `search-kb.sh <words> --brief`. Every word must match; `(partial match)` rows hold only some. `--limit 0` shows all matches.
+2. Read a large entry in parts: `<slug> --outline` (size and headings with line numbers), then `--section <heading>` or `--head N`. Use `--full` for small ones.
+3. Resume ticket work: `search-kb.sh --resume <ticket>` prints only the `## Resume point` of each matching `type: plan` entry. For another type, read `<slug> --section "Resume point"`.
+4. Update the resume point with `kb/write-resume-block.sh <entry-file>`, body on stdin (format: [kb/README.md](../kb/README.md#resume-point)). The `checkpoint` skill does this at every checkpoint.
+
 ## Audit and prune the KB
 
 1. Audit both stores. The default is a dry run:

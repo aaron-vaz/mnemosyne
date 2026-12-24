@@ -180,7 +180,7 @@ out=$("$SEARCH" "kubernetes" --brief)
 assert_not_contains "filter: superseded hidden by default" "$out" "retired-note"
 out=$("$SEARCH" "kubernetes" --status superseded --brief)
 assert_equals "filter: --status" "retired-note" "$(echo "$out" | first_slug)"
-out=$("$SEARCH" "context unit tests confirmation kubernetes" --limit 2 --brief)
+out=$("$SEARCH" "context" --limit 2 --brief)
 assert_equals "limit: caps results" "2" "$(echo "$out" | wc -l | tr -d ' ')"
 set +e
 "$SEARCH" "x" --limit abc >/dev/null 2>&1
@@ -244,7 +244,7 @@ assert_equals "slug: --exact also reads the entry alone" "1" "$(echo "$out" | wc
 out=$("$SEARCH" "note" --brief)
 assert_contains "non-slug: prefix still ranks note-12" "$out" "| note-12 |"
 assert_contains "non-slug: prefix still ranks note-123" "$out" "| note-123 |"
-out=$("$SEARCH" "note-12 narwhal" --brief)
+out=$("$SEARCH" "note-12 zzzqqq" --brief 2>/dev/null)
 assert_contains "non-slug: extra word keeps ranked search" "$out" "note-123"
 out=$("$SEARCH" "Note-12" --brief)
 assert_contains "non-slug: slug match is case-sensitive" "$out" "note-123"
@@ -865,6 +865,127 @@ printf 'phase: pr\n' | PATH="$WORK/stub:$PATH" "$WRITE" "$PLAN" > /dev/null 2>&1
 set -e
 assert_equals "write: a failed move leaves the file and no temp file" "1:yes:" \
   "$code:$(cmp -s "$PLAN" "$WORK/before" && echo yes):$(find "$WORK" -maxdepth 1 -name '.plan.md.*')"
+
+# --head, --limit 0, and the all-words / stopword / partial rules of ranked search.
+# Words used here appear in no other fixture.
+write_entry private head-fixture knowledge active "headtag" "Head fixture." \
+  $'first body line\nsecond body line\nthird body line'
+out=$("$SEARCH" head-fixture --head 2)
+assert_contains "head: slug header" "$out" "=== head-fixture ==="
+assert_contains "head: private banner" "$out" "PRIVATE KB ENTRY"
+assert_equals "head: first N body lines, frontmatter skipped, blank counted" \
+  $'\nfirst body line' "$(printf '%s\n' "$out" | sed -n '3,$p')"
+out=$("$SEARCH" theta-banner-first --head 3)
+assert_contains "head: banner-first entry skips to the body" "$out" "## Context"
+assert_not_contains "head: banner-first entry prints no frontmatter" "$out" "description:"
+for bad in 0 x 01 ""; do
+  set +e
+  "$SEARCH" head-fixture --head "$bad" >/dev/null 2>"$WORK/err"; code=$?
+  set -e
+  assert_equals "head: rejects '$bad'" "1:--head needs a positive integer" "$code:$(cat "$WORK/err")"
+done
+rm -f "$KB_EVENTS_LOG"
+"$SEARCH" head-fixture --head 1 > /dev/null
+assert_equals "events: --head is an open" "open/head/ok" "$(ev_like)"
+set +e
+"$SEARCH" q --semantic --head 2 > /dev/null 2>&1; code=$?
+set -e
+assert_equals "invalid: --semantic --head" "2" "$code"
+
+for i in 01 02 03 04 05 06 07 08 09 10 11 12; do
+  write_entry entries "bulk-$i" knowledge active "bulk" "Bulk." "quokka notes"
+done
+count_bulk() { grep -c 'bulk-'; }
+assert_equals "limit: ranked default is 10" "10" "$("$SEARCH" quokka | count_bulk)"
+assert_equals "limit: 0 is unlimited, ranked" "12" "$("$SEARCH" quokka --limit 0 | count_bulk)"
+assert_equals "limit: 0 is unlimited, exact" "12" "$("$SEARCH" quokka --exact --limit 0 | count_bulk)"
+for bad in -1 01 x; do
+  set +e
+  "$SEARCH" quokka --limit "$bad" >/dev/null 2>"$WORK/err"; code=$?
+  set -e
+  assert_equals "limit: rejects $bad" "1:--limit needs a non-negative integer without leading zeros" "$code:$(cat "$WORK/err")"
+done
+: > "$KB/kb_semantic.py"
+assert_contains "limit: 0 reaches the semantic backend as no practical cap" \
+  "$(argv --semantic q --limit 0)" "--limit 1000000"
+rm -f "$KB/kb_semantic.py"
+
+write_entry entries words-both knowledge active "w" "Both." "tamarin and wombat together"
+write_entry entries words-one knowledge active "w" "One." "tamarin alone"
+write_entry private words-split knowledge active "w" "Split." $'## A\ntamarin here\n\n## B\nwombat there'
+out=$("$SEARCH" "tamarin wombat" 2>"$WORK/err")
+assert_contains "all words: entry holding both" "$out" "words-both"
+assert_contains "all words: words in different sections count" "$out" "words-split"
+assert_not_contains "all words: one word is not enough" "$out" "words-one"
+assert_not_contains "all words: no partial mark" "$out" "(partial match)"
+
+out=$("$SEARCH" "how do the tamarin wombat" 2>"$WORK/err")
+assert_contains "stopwords: ignored" "$out" "words-both"
+assert_not_contains "stopwords: not partial" "$out" "(partial match)"
+assert_equals "stopwords: noted on stderr" "note: ignored stopwords: how do the" "$(cat "$WORK/err")"
+"$SEARCH" "the of" >/dev/null 2>"$WORK/err"
+assert_not_contains "stopwords: kept when nothing else remains" "$(cat "$WORK/err")" "ignored stopwords"
+"$SEARCH" "the tamarin" --full >/dev/null 2>"$WORK/err"
+assert_not_contains "stopwords: listing modes only" "$(cat "$WORK/err")" "ignored stopwords"
+out=$("$SEARCH" --exact "the tamarin wombat" 2>&1)
+assert_not_contains "stopwords: --exact stays literal" "$out" "ignored stopwords"
+
+out=$("$SEARCH" "tamarin zzzqqq" 2>"$WORK/err")
+assert_contains "partial: listed" "$out" "words-one"
+assert_contains "partial: marked" "$(printf '%s\n' "$out" | grep words-one)" "(partial match)"
+assert_contains "partial: noted on stderr" "$(cat "$WORK/err")" \
+  'note: no entry contains every word of "tamarin zzzqqq"; showing partial matches ranked by words matched'
+out=$("$SEARCH" "tamarin zzzqqq" --medium 2>/dev/null)
+assert_contains "partial: marked in medium" "$out" "(partial match)"
+out=$("$SEARCH" "tamarin wombat together zzzqqq" 2>/dev/null)
+assert_equals "partial: more words rank higher" "words-both" "$(printf '%s\n' "$out" | first_slug)"
+assert_not_contains "partial: under half the words of a 3+ word query is left out" "$out" "words-one"
+out=$("$SEARCH" "tamarin zzzqqq yyyqqq xxxqqq" 2>"$WORK/err")
+assert_contains "partial: needs half the words of a 3+ word query" "$(cat "$WORK/err")" "listing all entries"
+for flag in --full --outline "--head 1" "--section A"; do
+  out=$("$SEARCH" "tamarin zzzqqq" $flag 2>"$WORK/err")
+  assert_contains "partial: never expands $flag" "$(cat "$WORK/err")" "listing all entries"
+  assert_not_contains "partial: no content for $flag" "$out" "==="
+done
+
+# Partial ranking: words matched come first; metadata, size and status only order ties.
+write_entry entries rank-body knowledge active "r" "Plain." "ibis newt vole toad"
+write_entry entries rank-meta knowledge active "r" "About ibis newt vole." "text"
+out=$("$SEARCH" "ibis newt vole toad zzzqqq" 2>/dev/null)
+assert_equals "partial: more words beat a metadata hit" "rank-body" "$(printf '%s\n' "$out" | first_slug)"
+assert_contains "partial: the metadata hit is still listed" "$out" "rank-meta"
+write_entry private rank-small knowledge active "r" "Small." "heron stoat"
+write_entry private rank-big knowledge active "r" "Big." "heron stoat"
+awk 'BEGIN { for (i = 0; i < 1500; i++) print "filler line for a large entry body" }' >> "$KB/private/rank-big.md"
+sed -i.bak 's/^date: .*/date: 2026-05-05/' "$KB/private/rank-big.md"
+rm -f "$KB/private/rank-big.md.bak"
+out=$("$SEARCH" "heron stoat zzzqqq" 2>/dev/null)
+assert_equals "partial: a large entry ranks below an equal small one" "rank-small" "$(printf '%s\n' "$out" | first_slug)"
+mkdir -p "$WORK/findstub"
+printf '#!/bin/sh\necho "$*" >> "%s"\nexec "%s" "$@"\n' "$WORK/find.log" "$(command -v find)" > "$WORK/findstub/find"
+chmod +x "$WORK/findstub/find"
+PATH="$WORK/findstub:$PATH" "$SEARCH" "ibis newt vole toad zzzqqq" --no-private >/dev/null 2>&1
+assert_equals "partial: --no-private sizes no private file" "0" \
+  "$(grep -e '-size' "$WORK/find.log" | grep -c '/private' || true)"
+
+# Accented words match whole, with or without the accent in the entry.
+write_entry entries accent-on knowledge active "a" "On." "the café menu"
+write_entry entries accent-off knowledge active "a" "Off." "a cafe menu"
+out=$("$SEARCH" "café menu" 2>"$WORK/err")
+assert_contains "accents: finds the accented word" "$out" "accent-on"
+assert_contains "accents: finds the plain spelling" "$out" "accent-off"
+assert_not_contains "accents: a full match" "$out" "(partial match)"
+out=$("$SEARCH" "menu — café" 2>/dev/null)
+assert_not_contains "accents: a lone dash is not a required word" "$out" "(partial match)"
+assert_contains "accents: dash query still matches" "$out" "accent-on"
+
+# Stopwords are compared without punctuation or contraction endings.
+for q in "what's the café menu?" "how? café menu" "should café menu" "why isn't the café menu" "what’s café menu"; do
+  out=$("$SEARCH" "$q" 2>"$WORK/err")
+  assert_contains "stopwords: finds for '$q'" "$out" "accent-on"
+  assert_not_contains "stopwords: full match for '$q'" "$out" "(partial match)"
+  assert_not_contains "stopwords: no fallback for '$q'" "$(cat "$WORK/err")" "listing all entries"
+done
 
 echo ""
 echo "$((TESTS - FAILURES))/$TESTS passed"
