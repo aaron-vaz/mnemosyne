@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # search-kb.sh — Search the Claude Code knowledge base
 # Usage: search-kb.sh [--tag TAG] [--type TYPE] [--project NAME] [--status STATUS]
-#                     [--brief|--medium|--full] [--section HEADING]
+#                     [--brief|--medium|--full|--outline|--resume] [--section HEADING]
 #                     [--no-private|--only-private] [--limit N] [--include-archive]
 #                     [--exact] [--include-plans] [QUERY]
 #        search-kb.sh --semantic|--hybrid [--json] [filters] [--limit N] QUERY
@@ -22,7 +22,16 @@
 #              banner for private entries); entries with no matching section are
 #              skipped, and if none has one a note goes to stderr (exit 0). An
 #              entry with several matching headings prints all of them.
+#   --outline  a `=== slug (size, lines) ===` header, then each `## ` heading with its
+#              line number in the file
 #   --full     the whole file
+#
+# --resume prints only the "## Resume point" block (written by write-resume-block.sh)
+# of each matching plan entry, or says on stdout that no plan matched. It implies
+# --include-plans and --type plan (an explicit --type wins). A QUERY matches as under
+# --exact, searches every status unless --status or --all is given, and counts
+# body-only hits just when no index row matched. Newest first, never capped, no
+# fallback listing.
 #
 # A QUERY that is exactly one entry's slug (basename minus .md; surrounding space
 # ignored) is a bounded read of that entry alone, in any output mode and under
@@ -36,7 +45,7 @@
 # --semantic / --hybrid hand the QUERY to kb_semantic.py (beside this script), run
 # by KB_SEMANTIC_PYTHON, else ${KB_SEMANTIC_HOME:-~/.local/share/agent-kb}/venv/bin/python;
 # its output and exit code pass through. They return passages, so they reject
-# --full/--medium/--section/--exact; --json is only for them. --refresh-semantic
+# --full/--medium/--outline/--resume/--section/--exact; --json is only for them. --refresh-semantic
 # embeds only the entries that changed (and builds the index if it is missing);
 # --rebuild-semantic deletes the index and embeds every entry: use it to force a clean
 # build (a change of model or schema already gives a new index file).
@@ -113,7 +122,8 @@ TAG=""
 TYPE=""
 PROJECT=""
 STATUS="active"
-MODE="brief"  # brief | medium | full
+MODE="brief"  # brief | medium | full | outline | resume
+STATUS_EXPLICIT=false
 SECTION=""  # non-empty = print only the matching section(s); wins over MODE
 VISIBILITY=""  # "" = both | public | private
 REBUILD=false
@@ -136,11 +146,13 @@ while [[ $# -gt 0 ]]; do
     --tag)           TAG="$2"; shift 2 ;;
     --type)          TYPE="$2"; shift 2 ;;
     --project)       PROJECT="$2"; shift 2 ;;
-    --status)        STATUS="$2"; shift 2 ;;
-    --all)           STATUS=""; shift ;;
+    --status)        STATUS="$2"; STATUS_EXPLICIT=true; shift 2 ;;
+    --all)           STATUS=""; STATUS_EXPLICIT=true; shift ;;
     --full)          MODE="full"; shift ;;
     --medium)        MODE="medium"; shift ;;
     --brief)         MODE="brief"; shift ;;
+    --outline)       MODE="outline"; shift ;;
+    --resume)        MODE="resume"; INCLUDE_PLANS=true; shift ;;
     --section)       SECTION="$2"; shift 2 ;;
     --usage)         USAGE=true; shift ;;
     --no-private)    VISIBILITY="public"; shift ;;
@@ -166,6 +178,12 @@ done
 [[ -z "$LIMIT" || "$LIMIT" =~ ^[1-9][0-9]*$ ]] || { echo "--limit needs a positive number" >&2; exit 1; }
 
 usage_error() { echo "$1" >&2; exit 2; }
+
+# A plan being resumed may already be marked done, so naming one searches every status.
+if [[ "$MODE" == "resume" ]]; then
+  TYPE="${TYPE:-plan}"
+  if [[ -n "$QUERY" && "$STATUS_EXPLICIT" == false ]]; then STATUS=""; fi
+fi
 
 [[ "$SEMANTIC" == true && "$HYBRID" == true ]] && usage_error "--semantic and --hybrid are mutually exclusive"
 SEMANTIC_MODE=""
@@ -195,7 +213,7 @@ if [[ -n "$SEMANTIC_MODE" || "$REBUILD_SEMANTIC" == true || "$REFRESH_SEMANTIC" 
     backend_args=("$index_command" --kb-root "$KB_ROOT" --private-dir "$PRIVATE_DIR")
   else
     [[ "$MODE" == "brief" && -z "$SECTION" && "$EXACT" == false ]] || \
-      usage_error "--$SEMANTIC_MODE returns passages: drop --full/--medium/--section/--exact and read an entry with its slug"
+      usage_error "--$SEMANTIC_MODE returns passages: drop --full/--medium/--outline/--resume/--section/--exact and read an entry with its slug"
     [[ "$QUERY" == *[![:space:]]* ]] || usage_error "--$SEMANTIC_MODE needs a QUERY"
     backend_args=(search --kb-root "$KB_ROOT" --private-dir "$PRIVATE_DIR" --mode "$SEMANTIC_MODE")
     [[ "$JSON" == true ]] && backend_args+=(--json)
@@ -562,7 +580,9 @@ EV_KIND=list
 [[ -n "$QUERY" ]] && EV_KIND=fts
 [[ "$EXACT" == true && -n "$QUERY" ]] && EV_KIND=exact
 EV_OPEN=false
-[[ -n "$SECTION" || "$MODE" == "full" ]] && EV_OPEN=true
+[[ -n "$SECTION" || "$MODE" == "full" || "$MODE" == "resume" ]] && EV_OPEN=true
+OPEN_KIND="$MODE"
+[[ -n "$SECTION" ]] && OPEN_KIND=section
 
 # Keys ("visibility/path", one per line) of entry files whose text contains EVERY
 # term. Narrows the file list one term at a time with grep -F (literal).
@@ -587,7 +607,8 @@ body_hit_keys() {
 # Ranked search needs the sqlite3 CLI (FTS5); without it fall back to the literal one.
 EV_FALLBACK=false
 USE_FTS=false
-[[ -n "$QUERY" && "$EXACT" == false ]] && USE_FTS=true
+# Never ranked for --resume: OR-joined tokens would answer one ticket with another's plan.
+[[ -n "$QUERY" && "$EXACT" == false && "$MODE" != "resume" ]] && USE_FTS=true
 if [[ "$USE_FTS" == true ]] && ! command -v sqlite3 >/dev/null; then
   echo "sqlite3 not found - using --exact search" >&2
   USE_FTS=false
@@ -632,6 +653,11 @@ slug_rows() {
 SLUG_ROWS=""
 [[ ${#TERMS[@]} -eq 1 ]] && SLUG_ROWS=$(slug_rows "${TERMS[0]}")
 
+no_resume_match() {
+  echo "no type:${TYPE} entry matched${QUERY:+ \"$QUERY\"}${TAG:+ (tag: $TAG)}."
+  echo "Try a single ticket id (every word must appear in the entry), or --type plan --brief to list plans."
+}
+
 # Search: filter index
 results=$(tail -n +2 "$INDEX" | filter_rows "$STATUS")
 
@@ -640,7 +666,8 @@ if [[ -n "$SLUG_ROWS" ]]; then
   if [[ -z "$results" ]]; then
     # No fall-through: ranked neighbours would look like the entry that was asked for.
     echo "\"${TERMS[0]}\" is an entry, but the active filters exclude it (try --all)" >&2
-    if [[ "$EV_OPEN" == true ]]; then record_event open "$([[ -n "$SECTION" ]] && echo section || echo full)" empty 0 ""; else record_event search "$EV_KIND" empty 0 ""; fi
+    [[ "$MODE" != "resume" ]] || no_resume_match
+    if [[ "$EV_OPEN" == true ]]; then record_event open "$OPEN_KIND" empty 0 ""; else record_event search "$EV_KIND" empty 0 ""; fi
     exit 0
   fi
   [[ -n "$LIMIT" ]] && results=$(echo "$results" | awk -v n="$LIMIT" 'NR <= n')
@@ -695,8 +722,14 @@ elif [[ -n "$QUERY" ]]; then
       }
       if (!hit) score = 0
       if (hit || (($9 "/" $8) in body)) printf "%d\t%s\n", score, $0
-    }' | sort -t$'\t' -k1,1nr -k2,2r | cut -f2-)
-  [[ -n "$LIMIT" && -n "$results" ]] && results=$(echo "$results" | awk -v n="$LIMIT" 'NR <= n')
+    }')
+  if [[ "$MODE" == "resume" ]]; then
+    index_hits=$(echo "$results" | awk -F'\t' '$1 > 0')
+    results=$(echo "${index_hits:-$results}" | cut -f2- | sort -t$'\t' -k1,1 -r)
+  else
+    results=$(echo "$results" | sort -t$'\t' -k1,1nr -k2,2r | cut -f2-)
+    [[ -n "$LIMIT" && -n "$results" ]] && results=$(echo "$results" | awk -v n="$LIMIT" 'NR <= n')
+  fi
 else
   # Latest first — filenames are date-prefixed but index build order (filesystem glob)
   # is not guaranteed sorted, so sort explicitly on the date column.
@@ -704,7 +737,8 @@ else
 fi
 
 if [[ -z "$results" ]]; then
-  if [[ "$EV_OPEN" == true ]]; then record_event open "$([[ -n "$SECTION" ]] && echo section || echo full)" empty 0 ""; else record_event search "$EV_KIND" empty 0 ""; fi
+  [[ "$MODE" != "resume" ]] || no_resume_match
+  if [[ "$EV_OPEN" == true ]]; then record_event open "$OPEN_KIND" empty 0 ""; else record_event search "$EV_KIND" empty 0 ""; fi
   exit 0
 fi
 
@@ -746,19 +780,44 @@ row_paths() {
   }'
 }
 
-# Walk one entry body: frontmatter skipped, ``` fences respected so a `# comment`
+FENCE_FN='
+# fenced(line): true on a fence marker or inside a fence; a fence closes only on its own
+# character, at least as long. fc is non-empty while one is open.
+function fenced(line,    n) {
+  sub(/^ ? ? ?/, "", line)
+  if (match(line, /^(```+|~~~+)/)) {
+    n = RLENGTH
+    if (fc == "") { fc = substr(line, 1, 1); fl = n; return 1 }
+    if (substr(line, 1, 1) == fc && n >= fl && substr(line, n + 1) ~ /^[ \t\r]*$/) { fc = ""; return 1 }
+  }
+  return fc != ""
+}
+'
+
+# Walk one entry body: frontmatter skipped, code fences respected so a `# comment`
 # inside a code block is not taken for a heading.
+#   $1=outline   print each `## ` heading line with its line number in the file
+#   $1=resume    print the first `## Resume point` section
 #   $1=headings  print each `## ` heading line, indented two spaces
 #   $1=section   print every `## ` section whose heading contains $2
 #                (case-insensitive) up to the next `## `/`# ` heading or EOF
 walk_entry() {
   # The heading arrives via ENVIRON, not `-v` (see the ranking awk above).
-  KB_WANT="$2" awk -v mode="$1" '
+  KB_WANT="$2" awk -v mode="$1" "$FENCE_FN"'
     BEGIN { want = tolower(ENVIRON["KB_WANT"]) }
     NR == 1 && $0 == "---" { fm = 1; next }
     fm == 1 { if ($0 == "---") fm = 0; next }
-    /^```/ { fence = !fence }
+    { fence = fenced($0) }
     {
+      if (mode == "outline") {
+        if (!fence && $0 ~ /^## /) print "  L" NR ": " $0
+        next
+      }
+      if (mode == "resume") {
+        if (!fence && /^## /) { if (printing) exit; printing = ($0 ~ /^## Resume point/) }
+        if (printing) print
+        next
+      }
       if (mode == "headings") {
         if (!fence && $0 ~ /^## /) print "  " $0
         next
@@ -800,6 +859,36 @@ if [[ -n "$SECTION" ]]; then
   rm -f "$flag"
   trap - EXIT
   [[ "$found" -gt 0 ]] || echo "No entry has a section matching '$SECTION'." >&2
+elif [[ "$MODE" == "resume" || "$MODE" == "outline" ]]; then
+  opened_slugs=""
+  opened_n=0
+  while IFS= read -r line; do
+    marker="${line:0:1}"
+    path="${line:1}"
+    [[ -f "$path" ]] || continue
+    slug=$(basename "$path" .md)
+    vis="public"
+    if [[ "$marker" == "P" ]]; then
+      vis="private"
+      echo "<!-- PRIVATE KB ENTRY — do not paste into public or external content -->"
+    fi
+    if [[ "$MODE" == "resume" ]]; then
+      echo "=== $slug ==="
+      body=$(walk_entry resume "" "$path")
+      [[ -n "$body" ]] || body="  (no '## Resume point' block — write one with kb/write-resume-block.sh)"
+      echo "$body"
+      opened_n=$((opened_n + 1))
+      opened_slugs="${opened_slugs:+$opened_slugs,}$slug"
+      [[ "$marker" != "P" ]] || opened_slugs="$opened_slugs:p"
+      log_open "$slug" "$vis"
+    else
+      wc -c < "$path" | awk -v slug="$slug" -v lines="$(awk 'END { print NR }' "$path")" \
+        '{ printf "=== %s (%dKB, %d lines) ===\n", slug, int(($1 + 1023) / 1024), lines }'
+      walk_entry outline "" "$path"
+    fi
+    echo ""
+  done < <(echo "$results" | row_paths)
+  [[ "$MODE" != "resume" ]] || record_event open resume ok "$opened_n" "$opened_slugs"
 elif [[ "$MODE" == "full" ]]; then
   # awk resolves the path and prefixes a one-char visibility marker. Deliberately
   # NOT `read -r ... file visibility` with IFS=tab — see the NOTE above; bash's

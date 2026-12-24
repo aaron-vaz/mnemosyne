@@ -33,6 +33,8 @@ ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <slug> --full   
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <slug> --section <heading>  # only the matching "## " section
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <keywords> --medium         # adds headings and size
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <keywords> --include-archive --include-plans
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh <slug> --outline            # size and "## " headings with line numbers
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --resume <ticket>         # only the "## Resume point" block of matching plans
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --hybrid "my bicycle wheel has gone flat"
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --semantic --json <question>
 ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --refresh-semantic
@@ -44,11 +46,26 @@ ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --rebuild-semant
 - Filters: `--tag`, `--type`, `--project`, `--status`/`--all`, `--no-private`/`--only-private`, `--limit`. Use `--no-private` when the output is headed anywhere public.
 - `--tag` and `--project` differ by mode. Keyword: `--tag` is a substring match, `--project` a case-insensitive match over project, name and description. Semantic/hybrid: `--tag` is an exact tag, `--project` the exact project field or an exact tag.
 - The default `--status active` filter hides entries with no `status:` field, in both modes; use `--all`.
+- `--resume` implies `--type plan` (an explicit `--type` wins). Every word of the query must appear, as under `--exact`; an entry that only mentions them in its body is listed just when no index row matches. A query searches every status unless `--status`/`--all` is given. Results are newest first and uncapped, and a miss says so on stdout.
 - Private rows are marked `*`. The header of `search-kb.sh` documents every flag.
 - Searches and opens are also recorded in the events log, `${XDG_STATE_HOME:-$HOME/.local/state}/mnemosyne/monitor/events.log` (`KB_EVENTS_LOG` moves it, `KB_EVENTS=off` disables it). It never holds entry bodies. The hooks write their push and reminder rows there too. Search query text (at most 120 characters) is recorded.
-- `--semantic` ranks passages by embedding similarity; `--hybrid` fuses that with keyword rank. Both return passages, so they reject `--full`, `--medium`, `--section` and `--exact`; `--json` works only with them.
+- `--semantic` ranks passages by embedding similarity; `--hybrid` fuses that with keyword rank. Both return passages, so they reject `--full`, `--medium`, `--outline`, `--resume`, `--section` and `--exact`; `--json` works only with them.
 - Passages are about 120 words of one `##`/`###` section. A section, or the tail of a long one, under about 20 words shares a neighbour's passage, and one holding only `[[links]]` is not indexed. Text output shows the heading of the preamble as `(intro)`.
 - They never fall back to keyword search. Exit codes: 2 invalid combination, 3 backend or model not installed, 4 index unusable (run `--rebuild-semantic`).
+
+## Resume point
+
+A plan entry can keep its current state in one `## Resume point` block, which `--resume` prints. Overwrite it with `write-resume-block.sh`, not by hand: the script refuses bad input and leaves the file as it was.
+
+```bash
+${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/write-resume-block.sh <entry-file> <<'EOF'
+phase: implementation
+updated: 2026-01-02
+next: the next concrete action
+EOF
+```
+
+The block is at most 40 lines and holds no `## ` heading. `phase:` is optional; when present it is one of `plan-review`, `worktree-setup`, `implementation`, `pre-commit`, `verification`, `commit`, `pr`, `done`.
 
 ## Semantic search (optional)
 

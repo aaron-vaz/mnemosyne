@@ -699,6 +699,173 @@ chmod 700 "$WORK/tmp"
 assert_equals "events: unwritable log (missing dir) keeps stdout and exit code" "$norm_code:$norm_out" "$bad_code:$bad_out"
 assert_equals "events: unwritable log (read-only dir) keeps stdout and exit code" "$norm_code:$norm_out" "$ro_code:$ro_out"
 
+# --resume and --outline, and the resume block writer.
+resume_block() { printf '## Resume point\n\nphase: %s\nnext: %s\n' "$1" "$2"; }
+write_entry private/projects/demo 2026-01-02-demo-41-widget plan active "DEMO-41" "Widget plan." \
+  "$(resume_block implementation "wire the widget")
+
+## Log
+widget log line"
+write_entry entries/projects/general 2026-01-02-demo-42-gadget plan done "DEMO-42" "Gadget plan." \
+  "$(resume_block 'done' "nothing left for the gadget")
+\`\`\`
+## quoted inside the block
+\`\`\`
+after the fence
+
+## Log
+mentions DEMO-41 in passing"
+write_entry private/projects/demo 2026-01-02-demo-43-bare plan active "DEMO-43" "Bare plan." "## Log
+no block here"
+write_entry private/projects/demo 2026-01-02-demo-44-note project active "DEMO-44" "Not a plan." "## Notes
+text"
+# Distinct dates, since the order is by date.
+for f in 2026-01-02-demo-43-bare:2026-03-04 2026-01-02-demo-41-widget:2026-02-03; do
+  sed -i.bak "s/^date: .*/date: ${f#*:}/" "$KB/private/projects/demo/${f%:*}.md"
+  rm -f "$KB/private/projects/demo/${f%:*}.md.bak"
+done
+
+out=$("$SEARCH" --resume DEMO-41)
+assert_contains "resume: prints the block" "$out" "next: wire the widget"
+assert_contains "resume: slug header" "$out" "=== 2026-01-02-demo-41-widget ==="
+assert_contains "resume: private banner" "$out" "PRIVATE KB ENTRY"
+assert_not_contains "resume: stops at the next heading" "$out" "widget log line"
+assert_not_contains "resume: a body-only mention loses to an index hit" "$out" "demo-42-gadget"
+out=$("$SEARCH" --resume DEMO-42)
+assert_contains "resume: a done plan is found by query" "$out" "nothing left for the gadget"
+assert_contains "resume: a fenced heading stays in the block" "$out" "after the fence"
+assert_not_contains "resume: public entry has no banner" "$out" "PRIVATE KB ENTRY"
+assert_not_contains "resume: block ends at the real heading" "$out" "in passing"
+out=$("$SEARCH" --resume DEMO-4)
+assert_equals "resume: several matches, newest first, uncapped by --limit" \
+  "=== 2026-01-02-demo-43-bare === === 2026-01-02-demo-41-widget === === 2026-01-02-demo-42-gadget === " \
+  "$("$SEARCH" --resume DEMO-4 --limit 1 | grep '^=== ' | tr '\n' ' ')"
+assert_contains "resume: entry without a block says so" "$out" "(no '## Resume point' block"
+assert_not_contains "resume: non-plan entries are left out" "$out" "demo-44-note"
+out=$("$SEARCH" --resume)
+assert_contains "resume: no query lists active plans" "$out" "demo-41-widget"
+assert_not_contains "resume: no query leaves done plans out" "$out" "demo-42-gadget"
+set +e
+out=$("$SEARCH" --resume DEMO-99 2>"$WORK/err"); code=$?
+set -e
+assert_equals "resume: no match exits 0" "0" "$code"
+assert_contains "resume: no match is said on stdout" "$out" 'no type:plan entry matched "DEMO-99"'
+assert_not_contains "resume: no match lists nothing" "$out" "widget"
+out=$("$SEARCH" --resume 2026-01-02-demo-44-note 2>/dev/null)
+assert_contains "resume: a non-plan slug is a no-match" "$out" "no type:plan entry matched"
+out=$("$SEARCH" --resume 2026-01-02-demo-42-gadget)
+assert_contains "resume: a plan slug reads that block" "$out" "nothing left for the gadget"
+
+{
+  printf -- '---\nname: big-outline\ndescription: Outline fixture.\ntype: knowledge\ndate: 2026-01-02\nproject: demo\ntags: [outline]\nstatus: active\n---\n\n## First part\n'
+  awk 'BEGIN { for (i = 0; i < 1500; i++) print "filler line for a large entry body" }'
+  printf '~~~\n## tilde fenced\n~~~\n\140\140\140\n## backtick fenced\n\140\140\140\n## Second part\n### deeper\nend\n'
+} > "$KB/private/projects/demo/big-outline.md"
+out=$("$SEARCH" big-outline --outline)
+assert_contains "outline: header has size and line count" "$out" "=== big-outline (52KB, 1520 lines) ==="
+assert_contains "outline: heading with its file line" "$out" "  L11: ## First part"
+assert_contains "outline: last heading" "$out" "  L1518: ## Second part"
+assert_not_contains "outline: fenced headings are skipped" "$out" "fenced"
+assert_not_contains "outline: no body text" "$out" "filler"
+assert_not_contains "outline: no sub-headings" "$out" "deeper"
+assert_contains "outline: private banner" "$out" "PRIVATE KB ENTRY"
+out=$("$SEARCH" "theta-banner-first" --outline)
+assert_contains "outline: banner-first entry" "$out" "## Context"
+out=$("$SEARCH" zzznomatch --outline 2>/dev/null)
+assert_not_contains "outline: a miss falls back to the brief listing" "$out" "==="
+ev_like() { tail -n 1 "$KB_EVENTS_LOG" | awk -F'\t' '{ print $3 "/" $4 "/" $10 }'; }
+rm -f "$KB_EVENTS_LOG"
+"$SEARCH" --resume DEMO-41 > /dev/null
+assert_equals "events: resume is an open" "open/resume/ok" "$(ev_like)"
+"$SEARCH" --resume DEMO-99 > /dev/null
+assert_equals "events: resume miss is empty" "open/resume/empty" "$(ev_like)"
+for flag in --resume --outline; do
+  set +e
+  "$SEARCH" q --semantic $flag > /dev/null 2>&1; code=$?
+  set -e
+  assert_equals "invalid: --semantic $flag" "2" "$code"
+done
+
+# write-resume-block.sh
+WRITE="$SCRIPT_DIR/write-resume-block.sh"
+PLAN="$WORK/plan.md"
+body=$'phase: commit\nnext: push \`it\` for $USER\'s sake'
+seed_plan() {
+  printf -- '---\nname: p\ntype: plan\n---\n\n## Context\n\n\140\140\140\n## Resume point\nquoted\n\140\140\140\n\n## Log\nlog line\n' > "$PLAN"
+}
+# refused NAME STDIN: non-zero exit, a message, and the file byte-identical.
+refused() {
+  cp "$PLAN" "$WORK/before"
+  set +e
+  printf '%s' "$2" | "$WRITE" "$PLAN" > /dev/null 2> "$WORK/err"; code=$?
+  set -e
+  if [[ $code -ne 0 ]] && grep -q '^error: ' "$WORK/err" && cmp -s "$PLAN" "$WORK/before"; then
+    pass "write: refuses $1"
+  else
+    fail "write: refuses $1" "code=$code err=$(cat "$WORK/err")"
+  fi
+}
+
+seed_plan
+chmod 640 "$PLAN"
+printf '%s\n' "$body" | "$WRITE" "$PLAN" > /dev/null
+expected=$(printf -- '---\nname: p\ntype: plan\n---\n\n## Resume point\n\n%s\n\n\n## Context\n\n\140\140\140\n## Resume point\nquoted\n\140\140\140\n\n## Log\nlog line' "$body")
+assert_equals "write: insert after the frontmatter, quoted heading ignored" "$expected" "$(cat "$PLAN")"
+assert_equals "write: file mode is kept" "-rw-r-----" "$(ls -l "$PLAN" | cut -c1-10)"
+assert_equals "write: no temp file is left" "" "$(find "$WORK" -maxdepth 1 -name '.plan.md.*')"
+
+printf 'phase: pr\nnext: review' | "$WRITE" "$PLAN" > /dev/null
+expected=$(printf -- '---\nname: p\ntype: plan\n---\n\n## Resume point\n\nphase: pr\nnext: review\n\n## Context\n\n\140\140\140\n## Resume point\nquoted\n\140\140\140\n\n## Log\nlog line')
+assert_equals "write: replace, stdin without a final newline" "$expected" "$(cat "$PLAN")"
+
+printf -- '---\nname: p\n---\n## Resume point (as of then)\nold\n\140\140\140\n## in fence\n\140\140\140\n## Checkpoint 2026-01-02\nkept tail' > "$PLAN"
+printf 'new\n' | "$WRITE" "$PLAN" > /dev/null
+expected=$(printf -- '---\nname: p\n---\n## Resume point\n\nnew\n\n## Checkpoint 2026-01-02\nkept tail')
+assert_equals "write: replaces a suffixed heading, keeps the tail of a file without a final newline" "$expected" "$(cat "$PLAN")"
+
+for phase in plan-review worktree-setup implementation pre-commit verification commit pr "done"; do
+  seed_plan
+  set +e
+  printf 'phase: %s\n' "$phase" | "$WRITE" "$PLAN" > /dev/null 2>&1; code=$?
+  set -e
+  assert_equals "write: accepts phase $phase" "0" "$code"
+done
+
+seed_plan
+refused "empty stdin" ""
+refused "a blank block" $'  \n\n'
+refused "a heading in the body" $'phase: pr\n## Log\n'
+refused "an unknown phase" $'phase: shipping\n'
+refused "two phases in one value" $'phase: commit pr\n'
+refused "a block over 40 lines" "$(awk 'BEGIN { for (i = 0; i < 41; i++) print "x" }')"
+refused "an unclosed fence in the body" $'next:\n\140\140\140\nls\n'
+printf 'no frontmatter\n' > "$PLAN"
+refused "a file without frontmatter" $'phase: pr\n'
+printf -- '---\nname: p\n---\n## Resume point\n\140\140\140\nnever closed\n## Log\nmust survive\n' > "$PLAN"
+refused "an unclosed fence in the old block" $'phase: pr\n'
+seed_plan
+ln -s "$PLAN" "$WORK/link.md"
+cp "$PLAN" "$WORK/before"
+set +e
+printf 'phase: pr\n' | "$WRITE" "$WORK/link.md" > /dev/null 2>&1; code=$?
+set -e
+assert_equals "write: refuses a symlink" "1:yes:yes" \
+  "$code:$([[ -L "$WORK/link.md" ]] && echo yes):$(cmp -s "$PLAN" "$WORK/before" && echo yes)"
+set +e
+printf 'x\n' | "$WRITE" "$WORK/absent.md" > /dev/null 2>&1; code=$?
+"$WRITE" > /dev/null 2>&1 < /dev/null; code2=$?
+set -e
+assert_equals "write: missing file or argument fails" "1/1" "$code/$code2"
+mkdir -p "$WORK/stub"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/stub/mv"
+chmod +x "$WORK/stub/mv"
+cp "$PLAN" "$WORK/before"
+set +e
+printf 'phase: pr\n' | PATH="$WORK/stub:$PATH" "$WRITE" "$PLAN" > /dev/null 2>&1; code=$?
+set -e
+assert_equals "write: a failed move leaves the file and no temp file" "1:yes:" \
+  "$code:$(cmp -s "$PLAN" "$WORK/before" && echo yes):$(find "$WORK" -maxdepth 1 -name '.plan.md.*')"
+
 echo ""
 echo "$((TESTS - FAILURES))/$TESTS passed"
 [[ "$FAILURES" -eq 0 ]]
