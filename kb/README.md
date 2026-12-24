@@ -18,7 +18,7 @@ Clone the mnemosyne repo (next to the dotfiles repo, `~/Code/shell/mnemosyne` by
 
 ## Entry format
 
-Start from `TEMPLATE.md`, or `TEMPLATE-feedback.md` for `feedback`/`user`/`reference`. Write to `private/` unless the entry is publishable, in the folder [AGENTS.md](AGENTS.md) gives for its type. The slug is the file name without `.md`.
+Start from `TEMPLATE.md`, `TEMPLATE-plan.md` for `plan`, or `TEMPLATE-feedback.md` for `feedback`/`user`/`reference`. Write to `private/` unless the entry is publishable, in the folder [AGENTS.md](AGENTS.md) gives for its type. The slug is the file name without `.md`.
 
 - Frontmatter is flat `key: value` lines (inline `[a, b]` lists). Nested or block metadata is rejected by the Python parser, so hooks and semantic search skip such an entry. Blank lines and HTML comments may precede the opening `---`.
 - Optional `critical: true`: the description is injected at every session start, or only in its `project:` if set. Only the literal `true` counts. Keep these rare.
@@ -46,8 +46,10 @@ ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --rebuild-semant
 - In `--brief` and `--medium`, question words (how, did, the...) are ignored when other words remain, and a note goes to stderr. When no entry holds every word of a 2+ word query, those holding some are listed as `(partial match)`, ranked by words matched (at least half, rounded up, for 3+ words). `--full`, `--head`, `--outline` and `--section` never do that. `--exact` does neither. A query with no match lists every entry briefly.
 - Keyword mode: a query that is exactly one slug reads only that entry (both stores if both hold it), including a `type: plan` one. If the filters exclude it, nothing is printed apart from a note on stderr.
 - `--semantic`/`--hybrid`: an exact slug ranks first. If the filters exclude it (a plan without `--include-plans` or `--type plan` counts), nothing is returned and a note goes to stderr.
-- Filters: `--tag`, `--type`, `--project`, `--status`/`--all`, `--no-private`/`--only-private`, `--limit`. Use `--no-private` when the output is headed anywhere public.
-- `--tag` and `--project` differ by mode. Keyword: `--tag` is a substring match, `--project` a case-insensitive match over project, name and description. Semantic/hybrid: `--tag` is an exact tag, `--project` the exact project field or an exact tag.
+- Filters: `--tag`, `--type`, `--project`, `--author`, `--trigger`, `--status`/`--all`, `--no-private`/`--only-private`, `--limit`. Use `--no-private` when the output is headed anywhere public.
+- `--tag` matches one whole tag in every mode. `--author` and `--trigger` match the whole `author:` or `trigger:` frontmatter value, whatever it is.
+- `--project` differs by mode. Keyword: a case-insensitive match over project, name and description. Semantic/hybrid: the exact project field or an exact tag.
+- `--all` clears only the status filter: `type: plan` entries still need `--include-plans` or `--type plan`.
 - The default `--status active` filter hides entries with no `status:` field, in both modes; use `--all`.
 - `--resume` implies `--type plan` (an explicit `--type` wins). Every word of the query must appear, as under `--exact`; an entry that only mentions them in its body is listed just when no index row matches. A query searches every status unless `--status`/`--all` is given. Results are newest first and uncapped, and a miss says so on stdout.
 - Private rows are marked `*`. The header of `search-kb.sh` documents every flag.

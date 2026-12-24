@@ -450,6 +450,9 @@ assert_equals "delegate: semantic defaults" "$base semantic --status active -- t
 assert_equals "delegate: every flag" \
   "$base hybrid --json --limit 3 --tag t --type ty --project p --all --visibility public --include-plans --include-archive -- q " \
   "$(argv q --include-archive --include-plans --no-private --all --project p --type ty --tag t --limit 3 --json --hybrid)"
+assert_equals "delegate: --author and --trigger" \
+  "$base semantic --author agent-a --trigger proactive --status active -- q " \
+  "$(argv --semantic q --author agent-a --trigger proactive)"
 assert_contains "delegate: --status and --only-private" "$(argv --semantic q --status "done" --only-private)" \
   "--status done --visibility private -- q"
 assert_equals "delegate: rebuild" \
@@ -986,6 +989,56 @@ for q in "what's the café menu?" "how? café menu" "should café menu" "why isn
   assert_not_contains "stopwords: full match for '$q'" "$out" "(partial match)"
   assert_not_contains "stopwords: no fallback for '$q'" "$(cat "$WORK/err")" "listing all entries"
 done
+
+# --tag, --author and --trigger are exact matches, in their own KB.
+FKB="$WORK/fkb"
+mkdir -p "$FKB/entries" "$FKB/private"
+cp "$SCRIPT_DIR/search-kb.sh" "$SCRIPT_DIR/kb-events.sh" "$FKB/"
+# filter_entry SLUG TAGS_LINE EXTRA_FRONTMATTER [TYPE] [DIR]
+filter_entry() {
+  mkdir -p "$FKB/${5:-entries}"
+  printf -- '---\nname: %s\ndescription: Filter fixture.\ntype: %s\ndate: 2026-01-02\nstatus: active\n%s\n%s\n---\n\n## Resume point\nnumbat %s\n' \
+    "$1" "${4:-project}" "$2" "$3" "$1" > "$FKB/${5:-entries}/$1.md"
+}
+filter_entry f-java 'tags: [java, "quoted-tag",  spaced ]' $'author: agent-a\ntrigger: proactive'
+filter_entry f-comma "tags: ['c, d', \"e, f\", it's]" 'note: x'
+filter_entry f-javascript 'tags: [javascript]' $'author: "agent-b"  \ntrigger: \'requested\''
+filter_entry f-bare 'tags: ruby, java' 'author: agent-abc'
+filter_entry f-none 'tags: [java]' 'note: agent-a'
+filter_entry f-plan 'tags: [java]' 'author: agent-b' plan
+filter_entry f-old 'tags: [java]' 'author: agent-b' project private/archive
+
+# filtered ARGS... -> the slugs listed, sorted, on one line.
+filtered() {
+  "$FKB/search-kb.sh" "$@" 2>/dev/null | { grep -oE 'f-[a-z]+' || true; } | sort -u | tr '\n' ' '
+}
+
+assert_equals "tag: exact, not substring" "f-bare f-java f-none " "$(filtered --tag java)"
+assert_equals "tag: javascript only" "f-javascript " "$(filtered --tag javascript)"
+assert_equals "tag: part of a tag matches nothing" "" "$(filtered --tag jav)"
+assert_equals "tag: quoted" "f-java " "$(filtered --tag quoted-tag)"
+assert_equals "tag: padded" "f-java " "$(filtered --tag spaced)"
+assert_equals "tag: single-quoted with a comma" "f-comma " "$(filtered --tag 'c, d')"
+assert_equals "tag: double-quoted with a comma" "f-comma " "$(filtered --tag 'e, f')"
+assert_equals "tag: half a quoted tag matches nothing" "" "$(filtered --tag c)"
+assert_equals "tag: apostrophe mid-word" "f-comma " "$(filtered --tag "it's")"
+assert_equals "tag: first tag of an unbracketed list" "f-bare " "$(filtered --tag ruby)"
+assert_equals "author: listing" "f-java " "$(filtered --author agent-a)"
+assert_equals "author: quoted value" "f-javascript " "$(filtered --author agent-b)"
+assert_equals "trigger: listing" "f-java " "$(filtered --trigger proactive)"
+assert_equals "trigger: quoted value" "f-javascript " "$(filtered --trigger requested)"
+assert_equals "author and trigger: both must hold" "" "$(filtered --author agent-a --trigger requested)"
+assert_equals "author: ranked search" "f-java " "$(filtered numbat --author agent-a)"
+assert_equals "trigger: ranked search" "f-javascript " "$(filtered numbat --trigger requested)"
+assert_equals "author: partial match" "f-java " "$(filtered numbat nosuchword --author agent-a)"
+assert_equals "author: zero-hit fallback listing" "f-java " "$(filtered nosuchword --author agent-a)"
+assert_equals "author: --exact" "f-javascript " "$(filtered numbat --exact --author agent-b)"
+assert_equals "author: --resume" "f-plan " "$(filtered numbat --resume --author agent-b)"
+assert_equals "author: --include-archive" "f-javascript f-old " "$(filtered numbat --include-archive --author agent-b)"
+assert_equals "author: slug read passes" "f-java " "$(filtered f-java --full --author agent-a)"
+assert_equals "author: slug read excluded" "" "$(filtered f-java --full --author agent-b)"
+assert_contains "author: slug read excluded note" \
+  "$("$FKB/search-kb.sh" f-java --full --author agent-b 2>&1)" "active filters exclude it"
 
 echo ""
 echo "$((TESTS - FAILURES))/$TESTS passed"

@@ -278,7 +278,7 @@ Pitfalls:
 ## Add a KB entry
 
 1. Pick the store and folder with the table in [kb/AGENTS.md](../kb/AGENTS.md). Unsure: `kb/private/`.
-2. Copy `kb/TEMPLATE-feedback.md` (types `feedback`, `user`, `reference`, `preference`) or `kb/TEMPLATE.md` (types `project`, `knowledge`, `plan`). The slug is the file name minus `.md`. It must be unique across both stores, archive included.
+2. Copy `kb/TEMPLATE-feedback.md` (types `feedback`, `user`, `reference`, `preference`) or `kb/TEMPLATE.md` (types `project`, `knowledge`) or `kb/TEMPLATE-plan.md` (type `plan`). The slug is the file name minus `.md`. It must be unique across both stores, archive included.
 3. Fill the flat frontmatter (`name`, `description`, `type`, `tags`, `status`). Nested or block metadata makes the parsers skip the entry. Keep `description` at 300 characters or fewer: it is the routing text of every `--brief` row. In Claude Code, an Edit or Write that exceeds this is reported at once (`kb-description-limit.sh`); the hook does not see Bash or other writes, and the audit in step 4 catches those.
 4. Verify:
 
@@ -403,6 +403,7 @@ The last output is kept in `~/.config/mnemosyne/state/`. Claude Code edits `sett
 Exclude: one entry per line in the file `exclude` in the overlay's `adapters/claude/`; `#` starts a comment; all overlays' files are unioned. Claude Code only; OpenCode ignores it.
 
 - `plugins`: no marketplace add and no plugin install. Uninstall plugins installed earlier (`claude plugin uninstall mnemosyne@mnemosyne`, then the two mods) before you add the overlay; afterwards the uninstall edits the generated `settings.json`, so delete that file and rerun.
+- `mcp/<name>`: that MCP server is left out of the generated `mcp.json` files, whether the base or an overlay declares it. The installer then generates both files even when no overlay ships `mcp.json`.
 - `skills/<name>`, `agents/<file>`, `rules/<file>`, `references/<file>`, `scripts/<file>`, `workflows/<file>`: that base item is not linked, and an overlay item of the same name takes its place.
 
 Where policy blocks local marketplaces, exclude `plugins` and load them by exporting `CLAUDE_CODE_PLUGIN_DIRS` with the colon-separated paths of `adapters/claude/plugin`, `adapters/claude/mods/agents` and `adapters/claude/mods/health` under `~/.config/mnemosyne/home`, or pass it from the launcher that starts tmux.
@@ -411,14 +412,36 @@ Remove an overlay: delete its link under `overlays/` and rerun the installer. It
 
 ### Cut over from a private repo that links these paths
 
-For a machine where `~/.claude/{agents,rules,references,scripts,workflows,hooks,startup,tests}`, `settings.json`, `mcp.json` or `CLAUDE.md` are links into a private repo:
+For a machine where parts of `~/.claude` are links into a private repo. The installers leave links and files they do not own alone and only warn, so clear each path first. Set `P` to the private repo's absolute path.
 
-1. Stop the private repo's own installer from linking those paths, or it takes them back on its next run.
-2. Remove those links (`rm ~/.claude/<name>` removes the link, not the target). The installer leaves links it does not own alone, and skips the plugin step while `settings.json` is one.
-3. Move the private parts into the overlay layout and add the overlay. `settings.json` holds only the deltas.
-4. `~/.claude/hooks` stays linked to mnemosyne's hooks, so the overlay's `settings.json` must name its hook scripts by their overlays path.
-5. Base items win name clashes. To keep the private item of a clashing name, list the base one in `exclude`.
-6. Run `install.sh --dry-run`, read the warnings, then run it without the flag.
+1. Stop the private repo's own installer from linking these paths, or it takes them back on its next run.
+2. Record what is linked, for undo: `cd ~/.claude && find . ~/.mcp.json -type l | while read -r l; do printf '%s %s\n' "$l" "$(readlink "$l")"; done > ~/claude-links.before`
+3. Move the private parts into the overlay layout and add the overlay. `settings.json` and `mcp.json` hold only the deltas.
+4. Remove the links the installer replaces. `rm` removes the link, not the target.
+
+   | Path | Why it must go |
+   |------|----------------|
+   | `~/.claude/{agents,rules,references,scripts,workflows,hooks,startup,tests}` | linked to mnemosyne (or made real directories) by the installer |
+   | `~/.claude/{settings.json,mcp.json,CLAUDE.md}` | linked or generated; the plugin step is skipped while `settings.json` is foreign |
+   | `~/.mcp.json` | not generated while it is a link the installer does not own |
+   | `~/.claude/AGENTS.md` | the global instructions would load twice |
+   | `~/.claude/persona.md`, `~/.claude/README.md` | linked to mnemosyne's files; put a private persona in the overlay's `global/AGENTS.md` |
+
+5. Remove the per-skill links into the private repo, or each one keeps its name and blocks the base or overlay skill:
+
+   ```bash
+   for l in ~/.claude/skills/*; do
+     [[ -L "$l" && "$(readlink "$l")" == "$P"/* ]] && rm "$l"
+   done
+   ```
+
+   A private skill the overlay does not provide disappears with its link: add it to the overlay, or link it again after the install.
+6. Move a real `~/.claude/kb` aside (`mv ~/.claude/kb ~/.claude/kb.before`): `kb/install.sh` skips a directory. To keep the private entries in the private repo, link their folder as the private store when `kb/private` does not exist: `ln -s "$P"/<entries folder> ~/.config/mnemosyne/home/kb/private`. The KB sync skips a store that is not its own git clone, so commit it with the private repo.
+7. Keep the links the overlay does not cover (`commands`, `tooling` and anything else only the private repo has). The installer does not touch them.
+8. `~/.claude/hooks` now links to mnemosyne's hooks, so the overlay's `settings.json` must name its own hook scripts by their overlays path, and must not register a hook the mnemosyne plugin already runs.
+9. Base items win name clashes. To keep the private item of a clashing name, list the base one in `exclude`.
+10. Run `install.sh --dry-run`, read the warnings, then run it without the flag.
+11. Verify: `ls -l ~/.claude ~/.claude/skills ~/.mcp.json` shows no unexpected link into `$P`, and `~/.claude/kb/search-kb.sh --all --include-plans --brief` lists the private entries.
 
 ## Add or change a Claude Code hook
 
@@ -830,6 +853,14 @@ What to do for each card (the pane and the report show the same fix as a Fix lin
   ```bash
   rm -f "${XDG_STATE_HOME:-$HOME/.local/state}"/mnemosyne/monitor/{events.log*,health.json,health.lock,report.html}
   ```
+
+## Set the review route
+
+The review route is how code gets reviewed on this machine or in this repo. `self-review` step 3 and the pre-commit rule use the route the loaded instructions name; with none, `/code-review` in Claude Code and a manual pass elsewhere.
+
+1. Name the route in an overlay's `global/AGENTS.md` (every session with that [overlay](#add-a-private-overlay)) or in a repo's `AGENTS.md` (that repo).
+2. Optional, Claude Code: to replace the recommendation lines of the pre-commit hook's message as well, set `MNEMOSYNE_COMMIT_REVIEW_TEXT` in the shell or in an overlay's `settings.json` `env`.
+3. Verify: ask a new session which review route it will use before a commit. The hook's message goes to the model, not to the terminal.
 
 ## Extend the review rules
 

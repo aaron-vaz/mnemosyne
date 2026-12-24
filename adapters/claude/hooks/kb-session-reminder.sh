@@ -34,6 +34,6 @@ for dir in "$KB_ENTRIES_DIR" "$KB_PRIVATE_DIR"; do
 done
 
 if [[ -z "$FRESH" ]]; then
-  echo "⚠️  Commits made today but no KB entry created/updated in the last 24h ($KB_PRIVATE_DIR/ or $KB_ENTRIES_DIR/). If this session had lasting decisions or context, capture them before closing out."
+  jq -n --arg m "⚠️  Commits made today but no KB entry created/updated in the last 24h ($KB_PRIVATE_DIR/ or $KB_ENTRIES_DIR/). If this session had lasting decisions or context, capture them before closing out." '{systemMessage: $m}' || true
 fi
 exit 0

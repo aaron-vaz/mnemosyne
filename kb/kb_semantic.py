@@ -45,7 +45,7 @@ FAKE_MODEL = "fake-hash-384"
 QUERY_INSTRUCTIONS = {"BAAI/bge-small-en-v1.5": "Represent this sentence for searching relevant passages: "}
 DIM = 384
 # Bump when the tables, the chunking or the embedding input change.
-SCHEMA = 2
+SCHEMA = 3
 PASSAGE_WORDS = 120
 # A section with fewer words than this, [[links]] aside, shares a neighbour's passage.
 MIN_SECTION_WORDS = 20
@@ -234,7 +234,7 @@ def initialise(db, key):
     db.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)")
     db.execute("CREATE TABLE docs(ekey TEXT PRIMARY KEY, hash TEXT, slug TEXT, name TEXT, description TEXT,"
                " type TEXT, status TEXT, date TEXT, project TEXT, tags TEXT, visibility TEXT,"
-               " archived INTEGER, path TEXT)")
+               " archived INTEGER, path TEXT, author TEXT, trigger_value TEXT)")
     db.execute("CREATE TABLE passages(id INTEGER PRIMARY KEY, ekey TEXT, heading TEXT, line INTEGER,"
                " text TEXT, vec BLOB NOT NULL)")
     db.execute("CREATE INDEX passages_ekey ON passages(ekey)")
@@ -335,6 +335,11 @@ def delete_document(db, ekey):
     db.execute("DELETE FROM docs WHERE ekey = ?", (ekey,))
 
 
+def _text(entry, key):
+    value = entry.meta.get(key, "")
+    return value if isinstance(value, str) else ""
+
+
 def add_document(db, embedder, ekey, entry, visibility, archived, digest):
     sqlite_vec = load_sqlite_vec()
     passages = split_passages(entry)
@@ -343,9 +348,10 @@ def add_document(db, embedder, ekey, entry, visibility, archived, digest):
         "title: {} | {} | section: {}\n{}".format(title, entry.description, heading, text)
         for heading, _, text in passages])
     tags = TAG_SEP + TAG_SEP.join(entry.tags) + TAG_SEP
-    db.execute("INSERT INTO docs VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    db.execute("INSERT INTO docs VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                (ekey, digest, entry.slug, entry.name, entry.description, entry.type, entry.status,
-                entry.date, entry.project, tags, visibility, int(archived), entry.path))
+                entry.date, entry.project, tags, visibility, int(archived), entry.path,
+                _text(entry, "author"), _text(entry, "trigger")))
     meta = " ".join([entry.slug, entry.name, entry.description] + entry.tags)
     for (heading, line, text), vector in zip(passages, vectors):
         row = db.execute("INSERT INTO passages(ekey, heading, line, text, vec) VALUES(?, ?, ?, ?, ?)",
@@ -410,6 +416,10 @@ def filter_clause(args):
     if args.tag:
         clauses.append("instr(d.tags, ?) > 0")
         values.append(TAG_SEP + args.tag + TAG_SEP)
+    for column, wanted in (("author", args.author), ("trigger_value", args.trigger)):
+        if wanted:
+            clauses.append("d.{} = ?".format(column))
+            values.append(wanted)
     if args.project:
         clauses.append("(d.project = ? OR instr(d.tags, ?) > 0)")
         values.extend([args.project, TAG_SEP + args.project + TAG_SEP])
@@ -684,6 +694,8 @@ def parse_args(argv):
     search.add_argument("--tag")
     search.add_argument("--type")
     search.add_argument("--project")
+    search.add_argument("--author")
+    search.add_argument("--trigger")
     status = search.add_mutually_exclusive_group()
     status.add_argument("--status", default="active")
     status.add_argument("--all", action="store_true")

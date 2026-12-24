@@ -32,6 +32,11 @@ run_bash_hook() {
     "$(jq -Rn --arg c "$cmd" '$c')" | bash "$hook"
 }
 
+# context <hook output>; the PreToolUse additionalContext, empty for anything else
+context() {
+  printf '%s' "$1" | jq -er 'select(.hookSpecificOutput.hookEventName == "PreToolUse") | .hookSpecificOutput.additionalContext' 2>/dev/null
+}
+
 run_file_hook() {
   local tool="$1" path="$2" hook="$3"
   printf '{"hook_event_name":"PostToolUse","tool_name":%s,"tool_input":{"file_path":%s}}' \
@@ -41,7 +46,7 @@ run_file_hook() {
 echo "=== T1: validate-git-usage.sh fires on cd&&git via stdin ==="
 OUT=$(run_bash_hook "cd /tmp && git status" "$HOOKS_DIR/validate-git-usage.sh")
 RC=$?
-if [[ "$RC" -eq 0 ]] && echo "$OUT" | grep -q "Git Usage Pattern Detected"; then
+if [[ "$RC" -eq 0 ]] && context "$OUT" | grep -q "Git Usage Pattern Detected"; then
   ok "T1a: fires via stdin JSON"
 else
   bad "T1a: expected advisory, got (rc=$RC): $OUT"
@@ -53,7 +58,7 @@ echo ""
 echo "=== T2: validate-test-scope.sh fires on gradle test via stdin ==="
 OUT=$(run_bash_hook "./gradlew test" "$HOOKS_DIR/validate-test-scope.sh")
 RC=$?
-if [[ "$RC" -eq 0 ]] && echo "$OUT" | grep -q "Test Execution Checklist"; then
+if [[ "$RC" -eq 0 ]] && context "$OUT" | grep -q "Test Execution Checklist"; then
   ok "T2a: fires via stdin JSON"
 else
   bad "T2a: expected checklist, got (rc=$RC): $OUT"
@@ -70,7 +75,7 @@ echo "x" > .claude/scratch.md
 git add .claude/scratch.md
 OUT=$(run_bash_hook "git commit -m test" "$HOOKS_DIR/block-planning-commits.sh")
 RC=$?
-if [[ "$RC" -eq 0 ]] && echo "$OUT" | grep -q "Planning files detected"; then
+if [[ "$RC" -eq 0 ]] && context "$OUT" | grep -q "Planning files detected"; then
   ok "T3a: detects staged .claude/ file via stdin JSON"
 else
   bad "T3a: expected planning-file warning, got (rc=$RC): $OUT"
@@ -89,7 +94,7 @@ seq 1 200 > big.txt
 git add big.txt
 OUT=$(run_bash_hook "git commit -m test" "$HOOKS_DIR/pre-commit-review.sh" 2>&1)
 RC=$?
-if [[ "$RC" -eq 0 ]] && echo "$OUT" | grep -q "SUBSTANTIAL CHANGES DETECTED"; then
+if [[ "$RC" -eq 0 ]] && context "$OUT" | grep -q "SUBSTANTIAL CHANGES DETECTED"; then
   ok "T4a: fires via stdin JSON on a >50-line staged diff"
 else
   bad "T4a: expected substantial-changes advisory, got (rc=$RC): $OUT"

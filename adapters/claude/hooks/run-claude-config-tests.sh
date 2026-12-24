@@ -95,6 +95,7 @@ TESTS_DIR="${CLAUDE_CONFIG_TESTS_DIR:-$HOME/.claude/tests}"
 [[ -d "$TESTS_DIR" ]] || exit 0
 
 FAILURES=()
+TAILS=""
 OUTPUT_FILE="$(mktemp)"
 for test_script in "$TESTS_DIR"/*.sh; do
   [[ -f "$test_script" ]] || continue
@@ -102,12 +103,13 @@ for test_script in "$TESTS_DIR"/*.sh; do
     FAILURES+=("$(basename "$test_script")")
     echo "=== FAILED: $test_script ===" >&2
     cat "$OUTPUT_FILE" >&2
+    TAILS+=$'\n'"--- $(basename "$test_script")"$'\n'"$(tail -n 15 "$OUTPUT_FILE" | tail -c 1000)"
   fi
 done
 rm -f "$OUTPUT_FILE"
 
 if [[ ${#FAILURES[@]} -gt 0 ]]; then
-  REASON="Claude config tests failed before commit: ${FAILURES[*]}. Fix or investigate before committing (see stderr above for output)."
+  REASON="Claude config tests failed before commit: ${FAILURES[*]}. Fix or investigate before committing.${TAILS:0:3000}"
   jq -n --arg reason "$REASON" '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $reason}}'
   exit 0
 fi

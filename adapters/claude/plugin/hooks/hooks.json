@@ -25,7 +25,22 @@
           },
           {
             "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/../hooks/resume-banner.sh",
+            "timeout": 10
+          },
+          {
+            "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}\"/../hooks/mnemosyne-poke.sh",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/../hooks/postcompact-reinject.sh",
             "timeout": 5
           }
         ]
@@ -101,6 +116,11 @@
             "command": "\"${CLAUDE_PLUGIN_ROOT}\"/../hooks/deslop-staged-comments.sh",
             "if": "Bash(git commit*)",
             "statusMessage": "Checking staged comments for slop..."
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/../hooks/comment-budget.sh",
+            "timeout": 30
           },
           {
             "type": "command",
@@ -197,6 +217,11 @@
           {
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}\"/../hooks/checkpoint-reminder.sh"
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/../hooks/precompact-snapshot.sh",
+            "timeout": 15
           }
         ]
       }

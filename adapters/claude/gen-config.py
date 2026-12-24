@@ -2,7 +2,7 @@
 """Writes a Claude JSON config as the public base plus each overlay's deltas, or puts the link to the base back.
 
 Merge: objects merge key by key; permissions.allow/deny/ask are unioned; hooks.<event> lists are concatenated;
-every other list and every scalar is replaced by the overlay's value.
+every other list and every scalar is replaced by the overlay's value. --exclude-mcp then drops servers.
 """
 import argparse
 import json
@@ -57,6 +57,15 @@ def replace_file(path, data):
     os.replace(temp, path)
 
 
+def drop_servers(merged, names, dest):
+    servers = merged.get("mcpServers")
+    servers = dict(servers) if isinstance(servers, dict) else {}
+    for name in dict.fromkeys(names):
+        if servers.pop(name, None) is None:
+            note("WARN", "exclude mcp/%s: no such server for %s" % (name, dest))
+    if "mcpServers" in merged:
+        merged["mcpServers"] = servers
+
 def restore_link(args):
     saved = read_bytes(args.state)
     if saved is None:
@@ -85,6 +94,8 @@ def generate(args):
     except (OSError, ValueError) as error:
         note("WARN", "%s is not readable JSON (%s)" % (path, error))
         sys.exit(1)
+    if args.exclude_mcp:
+        drop_servers(merged, args.exclude_mcp, args.dest)
     data = (json.dumps(merged, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     saved = read_bytes(args.state)
     if os.path.islink(args.dest):
@@ -118,9 +129,10 @@ def main():
     parser.add_argument("--state", required=True, help="copy of the last generated output")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--ours", action="store_true", help="dest is a link the installer may replace")
+    parser.add_argument("--exclude-mcp", action="append", default=[], metavar="NAME", help="server to drop")
     parser.add_argument("overlay", nargs="*")
     args = parser.parse_args()
-    if args.overlay:
+    if args.overlay or args.exclude_mcp:
         generate(args)
     else:
         restore_link(args)

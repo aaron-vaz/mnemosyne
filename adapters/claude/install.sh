@@ -117,26 +117,34 @@ per_item () {
   return 1
 }
 
-# A config the overlays add to is generated; with no overlay file and no earlier output it stays a link.
+# A config the overlays add to or exclude from is generated; otherwise, with no earlier output, it stays a link.
 config_file () { # name in adapters/claude, destination, state name
-  local src="$CLAUDE_SRC/$1" dst="$2" state="$CONFIG_DIR/state/$3" overlay args=()
+  local src="$CLAUDE_SRC/$1" dst="$2" state="$CONFIG_DIR/state/$3" overlay server args=() drop=()
   if [[ "$OWNS" == 1 ]]; then
     while IFS= read -r overlay; do
       [[ ! -f "$overlay/adapters/claude/$1" ]] || args+=("$overlay/adapters/claude/$1")
     done < <(overlay_list)
+    if [[ "$1" == mcp.json ]]; then
+      while IFS= read -r server; do
+        drop+=("--exclude-mcp=$server")
+      done < <(excluded_mcp_servers)
+    fi
   fi
-  if [[ "$OWNS" == 1 && ( ${#args[@]} -gt 0 || -f "$state" ) ]]; then
+  if [[ "$OWNS" == 1 && ( ${#args[@]} -gt 0 || ${#drop[@]} -gt 0 || -f "$state" ) ]]; then
     local flags=()
     [[ "$DRY_RUN" != 1 ]] || flags=(--dry-run)
     ! ours_link "$dst" "$src" || flags+=(--ours)
     if python3 -I -B "$CLAUDE_SRC/gen-config.py" --base "$src" --dest "$dst" --state "$state" \
-      ${flags[@]+"${flags[@]}"} ${args[@]+"${args[@]}"}; then
-      # With no overlay file and nothing left to restore, fall through to the plain link.
-      [[ ! -e "$dst" && ! -L "$dst" && ${#args[@]} -eq 0 ]] || return 0
+      ${flags[@]+"${flags[@]}"} \
+      ${drop[@]+"${drop[@]}"} ${args[@]+"${args[@]}"}; then
+      # With no overlay file or exclude and nothing left to restore, fall through to the plain link.
+      [[ ! -e "$dst" && ! -L "$dst" && ${#args[@]} -eq 0 && ${#drop[@]} -eq 0 ]] || return 0
     else
       warn "$dst was not generated"
       # A missing config would lose the base deny list; an existing file keeps what it has.
       [[ ! -e "$dst" || -L "$dst" ]] || return 0
+      # The plain link would bring an excluded server back.
+      [[ ${#drop[@]} -eq 0 ]] || return 0
     fi
   fi
   link_one "$src" "$dst"
@@ -153,7 +161,7 @@ ours_link () {
 warn_unknown_excludes () {
   local entry kind name base
   while IFS= read -r entry; do
-    [[ "$entry" != plugins ]] || continue
+    [[ "$entry" != plugins && "$entry" != mcp/?* ]] || continue  # gen-config.py reports unknown servers
     kind="${entry%%/*}"
     name="${entry#*/}"
     case "$kind" in

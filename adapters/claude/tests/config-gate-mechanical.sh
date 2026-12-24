@@ -128,6 +128,17 @@ silent 'rg "(git commit|git add)" docs' "T4"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$TMPROOT/tests/always-fails.sh"
 silent 'git commit -m y' "T4 (passing tests)"
 
+echo "=== T5: the deny reason carries a bounded tail of the failing output ==="
+printf '#!/usr/bin/env bash\nseq 1 5000\necho MARKER_WHY\nexit 1\n' > "$TMPROOT/tests/always-fails.sh"
+REASON=$(jq -n '{tool_input: {command: "git commit -m y"}}' \
+  | CLAUDE_CONFIG_TESTS_DIR="$TMPROOT/tests" bash "$CONFIG/hooks/run-claude-config-tests.sh" 2>/dev/null \
+  | jq -r '.hookSpecificOutput.permissionDecisionReason')
+if [[ "$REASON" == *MARKER_WHY* && "$REASON" == *always-fails.sh* && ${#REASON} -lt 4000 ]]; then
+  ok "T5: reason has the output tail"
+else
+  bad "T5: reason (${#REASON} chars): ${REASON:0:300}"
+fi
+
 echo ""
 echo "PASS=$PASS FAIL=$FAIL"
 [[ "$FAIL" -eq 0 ]]

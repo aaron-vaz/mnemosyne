@@ -42,6 +42,14 @@ exclude_entries () {
   done < <(overlay_list)
 }
 
+# Server names from the "mcp/<server>" entries.
+excluded_mcp_servers () {
+  local entry
+  while IFS= read -r entry; do
+    [[ "$entry" != mcp/?* ]] || printf '%s\n' "${entry#mcp/}"
+  done < <(exclude_entries)
+}
+
 is_excluded () { # entry. The files are read on the first call only.
   [[ -n "${EXCLUDES+x}" ]] || EXCLUDES=$(exclude_entries)
   [[ $'\n'"$EXCLUDES"$'\n' == *$'\n'"$1"$'\n'* ]]

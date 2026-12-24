@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # audit-kb.sh — Audit knowledge base for stale entries and promotion candidates
-# Usage: audit-kb.sh [--dry-run|--apply] [--no-private|--only-private]
+# Usage: audit-kb.sh [--dry-run|--apply] [--no-private|--only-private] [--feedback-dupes]
+# --feedback-dupes only lists evergreen entries sharing 2+ tags, then exits 0.
+# PLAN_MAX_BYTES (default 40960) sets the OVERSIZED plan limit.
 
 set -euo pipefail
 
@@ -10,6 +12,7 @@ PRIVATE_DIR="${KB_PRIVATE_DIR:-$KB_ROOT/private}"
 LOG="$KB_ROOT/audit-log.txt"
 DRY_RUN=true
 VISIBILITY=""  # "" = both | public | private
+FEEDBACK_DUPES=false
 
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -17,6 +20,7 @@ while [[ $# -gt 0 ]]; do
     --dry-run)      DRY_RUN=true;  shift ;;
     --no-private)   VISIBILITY="public";  shift ;;
     --only-private) VISIBILITY="private"; shift ;;
+    --feedback-dupes) FEEDBACK_DUPES=true; shift ;;
     *)              shift ;;
   esac
 done
@@ -34,9 +38,33 @@ dup_count=0
 unfiled_count=0
 misfiled_count=0
 MAX_DESC_CHARS=300
+PLAN_MAX_BYTES=${PLAN_MAX_BYTES:-40960}
+oversized_count=0
+noresume_count=0
+badphase_count=0
+# Keep in sync with write-resume-block.sh.
+VALID_PHASES="plan-review worktree-setup implementation pre-commit verification commit pr done"
 
-echo "=== Knowledge Base Audit: $TODAY ==="
-echo ""
+# Prints "none", or "block <phase>"; finds the block and reads the phase as
+# search-kb.sh --resume and write-resume-block.sh do.
+resume_state() {
+  awk '
+    function fenced(line,    n) {
+      sub(/^ ? ? ?/, "", line)
+      if (match(line, /^(```+|~~~+)/)) {
+        n = RLENGTH
+        if (fc == "") { fc = substr(line, 1, 1); fl = n; return 1 }
+        if (substr(line, 1, 1) == fc && n >= fl && substr(line, n + 1) ~ /^[ \t\r]*$/) { fc = ""; return 1 }
+      }
+      return fc != ""
+    }
+    NR == 1 && $0 == "---" { fm = 1; next }
+    fm == 1 { if ($0 == "---") fm = 0; next }
+    { fence = fenced($0) }
+    !fence && /^## / { if (found) exit; if (/^## Resume point/) found = 1; next }
+    found && /^phase:/ { sub(/^phase: */, ""); sub(/[ \t\r]+$/, ""); phase = $0; exit }
+    END { if (found) print "block " phase; else print "none" }' "$1"
+}
 
 # Both entry stores — auditing only entries/ after the public/private split would
 # silently skip half the KB and report a clean bill of health for the other half.
@@ -47,6 +75,52 @@ for d in "$PUBLIC_DIR" "$PRIVATE_DIR"; do
   [[ -n "$VISIBILITY" ]] && [[ "$VISIBILITY" != "$v" ]] && continue
   SCAN_DIRS+=("$d")
 done
+
+if [[ "$FEEDBACK_DUPES" == true ]]; then
+  echo "=== Evergreen Tag-Overlap Audit: $TODAY ==="
+  echo ""
+  # bash 3.2 treats an empty array as unset under set -u.
+  for dir in ${SCAN_DIRS[@]+"${SCAN_DIRS[@]}"}; do
+    suffix=""; [[ "$dir" == "$PRIVATE_DIR" ]] && suffix=" [private]"
+    for f in "$dir"/*.md "$dir"/rules/*.md "$dir"/projects/*/*.md; do
+      [[ -f "$f" ]] || continue
+      case "${f##*/}" in AGENTS.md|README.md) continue ;; esac
+      frontmatter=$(awk '/^---$/{found++; next} found==1{print}' "$f")
+      type=$(echo "$frontmatter" | grep '^type:' | sed 's/type: *//' || true)
+      case "$type" in feedback|user|reference|preference) ;; *) continue ;; esac
+      status=$(echo "$frontmatter" | grep '^status:' | sed 's/status: *//' || true)
+      [[ "$status" == "active" ]] || continue
+      tags=$(echo "$frontmatter" | grep '^tags:' | sed 's/tags: *\[//;s/\]//' || true)
+      printf '%s\t%s\n' "${f#"$dir"/}$suffix" "$tags"
+    done
+  done | awk -F '\t' '
+    {
+      file[++n] = $1
+      list = $2
+      gsub(/["\047 ]/, "", list)
+      count = split(list, part, ",")
+      for (i = 1; i <= count; i++) if (part[i] != "") has[n, part[i]] = 1
+    }
+    END {
+      for (key in has) { split(key, k, SUBSEP); tags[k[1]] = tags[k[1]] "," k[2] }
+      for (a = 1; a <= n; a++) {
+        count = split(tags[a], part, ",")
+        for (b = a + 1; b <= n; b++) {
+          shared = 0
+          for (i = 1; i <= count; i++) if (part[i] != "" && (b, part[i]) in has) shared++
+          if (shared < 2) continue
+          printf "  MERGE CANDIDATE (shared %d tags):\n         %s\n         %s\n\n", shared, file[a], file[b]
+          found++
+        }
+      }
+      printf "=== Summary ===\n  Evergreen entries scanned: %d\n", n
+      printf "  Merge candidates (2+ shared tags): %d\n", found
+    }'
+  exit 0
+fi
+
+echo "=== Knowledge Base Audit: $TODAY ==="
+echo ""
 
 for dir in "${SCAN_DIRS[@]}"; do
 vis="public"; [[ "$dir" == "$PRIVATE_DIR" ]] && vis="private"
@@ -159,6 +233,29 @@ for f in "$dir"/*.md "$dir"/rules/*.md "$dir"/projects/*/*.md; do
     misfiled_count=$((misfiled_count + 1))
   fi
 
+  if [[ "$type" == "plan" ]]; then
+    bytes=$(wc -c < "$f" | tr -d ' ')
+    if [[ "$bytes" -gt "$PLAN_MAX_BYTES" ]]; then
+      echo "  OVERSIZED plan: $fname"
+      echo "         ${bytes} bytes (limit ${PLAN_MAX_BYTES}): prune the ## Log section."
+      echo ""
+      oversized_count=$((oversized_count + 1))
+    fi
+    state=$(resume_state "$f")
+    phase="${state#block }"
+    if [[ "$state" == "none" ]]; then
+      echo "  NO RESUME BLOCK: $fname"
+      echo "         Add '## Resume point' with write-resume-block.sh."
+      echo ""
+      noresume_count=$((noresume_count + 1))
+    elif [[ -n "$phase" && ( "$phase" == *" "* || " $VALID_PHASES " != *" $phase "* ) ]]; then
+      echo "  UNPARSEABLE PHASE: $fname"
+      echo "         phase: '$phase' is not one of: $VALID_PHASES"
+      echo ""
+      badphase_count=$((badphase_count + 1))
+    fi
+  fi
+
   # feedback/user/reference entries are durable facts, not session logs — they
   # don't decay on a 90-day clock, so skip staleness aging regardless of expires.
   case "$type" in feedback|user|reference|preference) continue ;; esac
@@ -250,6 +347,9 @@ echo "  Mandatory context over budget (warning only): $over_budget_count"
 echo "  Duplicate slugs (FAILS audit): $dup_count"
 echo "  Unfiled entries (warning only): $unfiled_count"
 echo "  Misfiled entries (warning only): $misfiled_count"
+echo "  Oversized plan entries (> $PLAN_MAX_BYTES bytes, warning only): $oversized_count"
+echo "  Plan entries with no ## Resume point (warning only): $noresume_count"
+echo "  Resume blocks with an unparseable phase (warning only): $badphase_count"
 if [[ "$DRY_RUN" == true ]] && [[ $stale_count -gt 0 ]]; then
   echo ""
   echo "  Run with --apply to mark stale entries."

@@ -19,15 +19,18 @@ url="${4:-}"
 group="${5:-}"
 sound="${6:-}"
 
+# Best effort: a caller under set -e must survive a denied or broken notifier.
 if command -v terminal-notifier >/dev/null 2>&1; then
   args=(-title "$title" -message "$message")
   [ -n "$subtitle" ] && args+=(-subtitle "$subtitle")
   [ -n "$url" ] && args+=(-open "$url")
   [ -n "$group" ] && args+=(-group "$group")
   [ -n "$sound" ] && args+=(-sound "$sound")
-  terminal-notifier "${args[@]}" >/dev/null 2>&1
-else
-  msg="$message"
-  [ -n "$subtitle" ] && msg="$subtitle: $message"
-  osascript -e "display notification \"${msg//\"/\\\"}\" with title \"${title//\"/\\\"}\"" >/dev/null 2>&1
+  if terminal-notifier "${args[@]}" >/dev/null 2>&1; then
+    exit 0
+  fi
 fi
+
+msg="$message"
+[ -n "$subtitle" ] && msg="$subtitle: $message"
+osascript -e "display notification \"${msg//\"/\\\"}\" with title \"${title//\"/\\\"}\"" >/dev/null 2>&1 || true

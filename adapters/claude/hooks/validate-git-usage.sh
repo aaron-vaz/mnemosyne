@@ -11,15 +11,14 @@ CMD="${CMD:-${CLAUDE_BASH_COMMAND:-}}"
 
 # Check for cd && git pattern
 if echo "$CMD" | grep -qE 'cd [^;]+(;|&&)[^;]*git'; then
-  echo ""
-  echo "⚠️  Git Usage Pattern Detected"
-  echo ""
-  echo "Found: cd <path> && git <command>"
-  echo "Better: git -C <path> <command>"
-  echo ""
-  echo "Benefits: No shell state changes, more composable, cleaner for sequential operations"
-  echo "Reference: ~/.claude/rules/git.md (auto-loaded)"
-  echo ""
+  MSG="⚠️  Git Usage Pattern Detected
+
+Found: cd <path> && git <command>
+Better: git -C <path> <command>
+
+Benefits: No shell state changes, more composable, cleaner for sequential operations
+Reference: ~/.claude/rules/git.md (auto-loaded)"
+  jq -n --arg msg "$MSG" '{hookSpecificOutput: {hookEventName: "PreToolUse", additionalContext: $msg}}'
 fi
 
 exit 0

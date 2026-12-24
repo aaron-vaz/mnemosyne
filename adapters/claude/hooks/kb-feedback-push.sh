@@ -31,8 +31,7 @@
 #
 # One search per push: `search-kb.sh --type feedback --brief` (no --tag; each
 # search costs seconds) and the brief lines are filtered here. Index tags can
-# carry literal quotes (`"kotlin"`), and --tag would match by SUBSTRING (`java`
-# also hits `javascript`), so lines are kept only on an exact tag match.
+# carry literal quotes (`"kotlin"`), so lines are kept only on an exact tag match.
 #
 # Env: KB_SEARCH overrides the search script (tests).
 set +e

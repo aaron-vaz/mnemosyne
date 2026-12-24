@@ -52,6 +52,7 @@ Home of the AI agent setup: harness-neutral instructions (`global/`), a knowledg
 | Measure or tune the judge prompt (judge eval, costs money) | [docs/runbooks.md#measure-and-tune-the-judge](docs/runbooks.md#measure-and-tune-the-judge) |
 | Change kb-learn or add a transcript reader | [kb/learn/AGENTS.md](kb/learn/AGENTS.md) |
 | Check Mnemosyne health (`kb/mnemosyne status`, `report`) | [docs/runbooks.md#check-mnemosyne-health](docs/runbooks.md#check-mnemosyne-health) |
+| Set the review route used by self-review and the pre-commit reminder | [docs/runbooks.md#set-the-review-route](docs/runbooks.md#set-the-review-route) |
 | Extend the code review rules for a machine or a repo | [docs/runbooks.md#extend-the-review-rules](docs/runbooks.md#extend-the-review-rules) |
 | Record or read review finding outcomes (`kb/mnemosyne outcome`) | [docs/runbooks.md#record-and-read-review-outcomes](docs/runbooks.md#record-and-read-review-outcomes) |
 | Read or reset the events log | [docs/runbooks.md#read-or-reset-the-events-log](docs/runbooks.md#read-or-reset-the-events-log) |

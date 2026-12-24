@@ -42,6 +42,7 @@ new_case() {
 run_hook() {
   OUT=$(COMMAND_LOG="$1" KB_ENTRIES_DIR="$CASE/entries" KB_PRIVATE_DIR="$CASE/private" bash "$HOOK" 2>&1)
   RC=$?
+  MSG=$(printf '%s' "$OUT" | jq -er '.systemMessage' 2>/dev/null) || MSG=""
 }
 
 echo "=== T1: no commit today -> silent ==="
@@ -68,8 +69,8 @@ echo "=== T4: commit today + both stores stale -> warns ==="
 new_case t4
 touch -t "$OLD_STAMP" "$CASE/real-entries/old.md" "$CASE/private/old.md"
 run_hook "$COMMIT_LOG"
-if [[ "$RC" -eq 0 ]] && echo "$OUT" | grep -q "no KB entry created/updated" \
-   && echo "$OUT" | grep -q "/private/" && echo "$OUT" | grep -q "/entries/"; then
+if [[ "$RC" -eq 0 ]] && echo "$MSG" | grep -q "no KB entry created/updated" \
+   && echo "$MSG" | grep -q "/private/" && echo "$MSG" | grep -q "/entries/"; then
   ok "T4: warns naming both stores, exit 0"
 else
   bad "T4: expected warning naming both stores (rc=$RC): ${OUT:-<empty>}"
@@ -79,7 +80,7 @@ echo ""
 echo "=== T5: commit today + both stores empty -> warns ==="
 new_case t5
 run_hook "$COMMIT_LOG"
-if [[ "$RC" -eq 0 ]] && echo "$OUT" | grep -q "no KB entry created/updated"; then
+if [[ "$RC" -eq 0 ]] && echo "$MSG" | grep -q "no KB entry created/updated"; then
   ok "T5: warns on empty stores, exit 0"
 else
   bad "T5: expected warning (rc=$RC): ${OUT:-<empty>}"
@@ -98,7 +99,7 @@ ROTATED_LOG="$TMPROOT/rotated-log.txt"
 echo "${TODAY}T12:00:00Z: echo after rotation" > "$ROTATED_LOG"
 cp "$COMMIT_LOG" "$ROTATED_LOG.1"
 run_hook "$ROTATED_LOG"
-if [[ "$RC" -eq 0 ]] && echo "$OUT" | grep -q "no KB entry created/updated"; then
+if [[ "$RC" -eq 0 ]] && echo "$MSG" | grep -q "no KB entry created/updated"; then
   ok "T7: commit line in COMMAND_LOG.1 triggers the reminder"
 else
   bad "T7: expected warning (rc=$RC): ${OUT:-<empty>}"

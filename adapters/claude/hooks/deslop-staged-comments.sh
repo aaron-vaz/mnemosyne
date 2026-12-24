@@ -6,7 +6,7 @@
 # three were violated in one session — the gap was never the criteria, it was re-running the check
 # after writing more. A hook cannot forget.
 #
-# Advisory: prints and exits 0. Blocking a commit over prose would be worse than the prose.
+# Advisory: reports and exits 0. Blocking a commit over prose would be worse than the prose.
 
 set -euo pipefail
 
@@ -76,13 +76,16 @@ CITES="$(
 
 [[ -n "$FINDINGS" ]] || exit 0
 
-printf '\n✍️  DESLOP — staged comment lines\n────────────────────────────────'
-printf '%b' "$FINDINGS"
-cat << 'EOF'
+MSG="$(
+  printf '\n✍️  DESLOP — staged comment lines\n────────────────────────────────'
+  printf '%b' "$FINDINGS"
+  cat << 'EOF'
 Judge each before acting; none of these are automatic deletions. Criteria: deslop skill.
 
 Grep catches verbatim repetition only. Four reworded copies of one idea pass this check clean, so
 a quiet run is not evidence the diff is clean — read the comments you added.
 EOF
+)"
+jq -n --arg msg "$MSG" '{hookSpecificOutput: {hookEventName: "PreToolUse", additionalContext: $msg}}'
 
 exit 0

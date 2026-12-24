@@ -8,17 +8,16 @@ CMD="${CMD:-${CLAUDE_BASH_COMMAND:-}}"
 
 # Check for test commands
 if echo "$CMD" | grep -qE '(mvn|./gradlew).*test'; then
-  echo ""
-  echo "⚠️  Test Execution Checklist"
-  echo ""
-  echo "Before running tests, verify:"
-  echo "  ✓ Running from correct module scope (not root if multi-module)"
-  echo "  ✓ Using exact enum casing from production code"
-  echo "  ✓ Field types match (string vs int for IDs)"
-  echo "  ✓ Loading expected data from JSON fixtures (not calculating)"
-  echo ""
-  echo "Reference: ~/.claude/rules/testing.md (auto-loaded)"
-  echo ""
+  MSG="⚠️  Test Execution Checklist
+
+Before running tests, verify:
+  ✓ Running from correct module scope (not root if multi-module)
+  ✓ Using exact enum casing from production code
+  ✓ Field types match (string vs int for IDs)
+  ✓ Loading expected data from JSON fixtures (not calculating)
+
+Reference: ~/.claude/rules/testing.md (auto-loaded)"
+  jq -n --arg msg "$MSG" '{hookSpecificOutput: {hookEventName: "PreToolUse", additionalContext: $msg}}'
 fi
 
 exit 0

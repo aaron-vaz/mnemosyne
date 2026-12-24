@@ -306,6 +306,30 @@ class RankingTest(KbTestCase):
                 # Then
                 self.assertEqual(expected, found, options)
 
+    def test_tag_author_and_trigger_filters_are_exact(self):
+        # Given
+        self.entry("java", tags='[java, "quoted-tag"]', author="agent-a", trigger="proactive")
+        self.entry("javascript", tags="[javascript]", author='"agent-b"', trigger="'requested'")
+        self.entry("unsigned", tags="[java]")
+        cases = [
+            (["--tag", "java"], ["java", "unsigned"]),
+            (["--tag", "quoted-tag"], ["java"]),
+            (["--tag", "jav"], []),
+            (["--author", "agent-a"], ["java"]),
+            (["--author", "agent-b"], ["javascript"]),
+            (["--author", "agent"], []),
+            (["--trigger", "requested"], ["javascript"]),
+            (["--author", "agent-a", "--trigger", "requested"], []),
+        ]
+
+        for options, expected in cases:
+            for mode in ("hybrid", "semantic"):
+                # When
+                found = self.slugs("filler", *options, mode=mode)
+
+                # Then
+                self.assertEqual(expected, sorted(found), options)
+
     def test_status_plan_and_archive_defaults(self):
         # Given
         self.entry("live")

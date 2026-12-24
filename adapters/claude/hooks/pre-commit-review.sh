@@ -35,22 +35,23 @@ LINES_CHANGED=$(git diff --cached --numstat 2>/dev/null | awk '{sum += $1 + $2} 
 MIN_LINES=50
 
 if [[ "$LINES_CHANGED" -gt "$MIN_LINES" ]]; then
-  cat << EOF
+  RECOMMENDATION="💡 RECOMMENDATION: Review this change
 
-⚠️  SUBSTANTIAL CHANGES DETECTED
-────────────────────────────────
-Files staged: $STAGED_FILES
-Lines changed: $LINES_CHANGED
-
-💡 RECOMMENDATION: Review this change
-
-  1. Before the commit: /code-review high
+  1. Before the commit: the review route the loaded instructions name, else /code-review
   2. After the commit, before the push: self-review skill
 
 To skip review and commit anyway:
   - Continue with commit (review can happen later)
 
-EOF
+"
+  MSG="
+⚠️  SUBSTANTIAL CHANGES DETECTED
+────────────────────────────────
+Files staged: $STAGED_FILES
+Lines changed: $LINES_CHANGED
+
+${MNEMOSYNE_COMMIT_REVIEW_TEXT:-$RECOMMENDATION}"
+  jq -n --arg msg "$MSG" '{hookSpecificOutput: {hookEventName: "PreToolUse", additionalContext: $msg}}'
 
   # Non-blocking advisory (don't prevent commit)
   exit 0

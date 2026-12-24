@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # search-kb.sh — Search the Claude Code knowledge base
 # Usage: search-kb.sh [--tag TAG] [--type TYPE] [--project NAME] [--status STATUS]
+#                     [--author VALUE] [--trigger VALUE]
 #                     [--brief|--medium|--full|--outline|--resume] [--head N] [--section HEADING]
 #                     [--no-private|--only-private] [--limit N] [--include-archive]
 #                     [--exact] [--include-plans] [QUERY]
 #        search-kb.sh --semantic|--hybrid [--json] [filters] [--limit N] QUERY
 #        search-kb.sh --refresh-semantic | --rebuild-semantic
 #        search-kb.sh --usage
+# --tag matches one comma-separated tag exactly; --author and --trigger match the
+# whole frontmatter value. Surrounding spaces and quotes in the entry are ignored.
 # TYPE is the frontmatter `type:` field — one of: user, preference, feedback, project, reference, knowledge, plan.
 # See kb/TEMPLATE-feedback.md for the feedback/user/reference entry shape.
 #
@@ -127,6 +130,8 @@ command -v kb_now_ms >/dev/null 2>&1 || kb_now_ms() { echo 0; }
 TAG=""
 TYPE=""
 PROJECT=""
+AUTHOR=""
+TRIGGER=""
 STATUS="active"
 MODE="brief"  # brief | medium | full | outline | resume | head
 HEAD_N=""
@@ -153,6 +158,8 @@ while [[ $# -gt 0 ]]; do
     --tag)           TAG="$2"; shift 2 ;;
     --type)          TYPE="$2"; shift 2 ;;
     --project)       PROJECT="$2"; shift 2 ;;
+    --author)        AUTHOR="$2"; shift 2 ;;
+    --trigger)       TRIGGER="$2"; shift 2 ;;
     --status)        STATUS="$2"; STATUS_EXPLICIT=true; shift 2 ;;
     --all)           STATUS=""; STATUS_EXPLICIT=true; shift ;;
     --full)          MODE="full"; shift ;;
@@ -233,6 +240,8 @@ if [[ -n "$SEMANTIC_MODE" || "$REBUILD_SEMANTIC" == true || "$REFRESH_SEMANTIC" 
     [[ -n "$TAG" ]] && backend_args+=(--tag "$TAG")
     [[ -n "$TYPE" ]] && backend_args+=(--type "$TYPE")
     [[ -n "$PROJECT" ]] && backend_args+=(--project "$PROJECT")
+    [[ -n "$AUTHOR" ]] && backend_args+=(--author "$AUTHOR")
+    [[ -n "$TRIGGER" ]] && backend_args+=(--trigger "$TRIGGER")
     if [[ -n "$STATUS" ]]; then backend_args+=(--status "$STATUS"); else backend_args+=(--all); fi
     [[ -n "$VISIBILITY" ]] && backend_args+=(--visibility "$VISIBILITY")
     [[ "$INCLUDE_PLANS" == true ]] && backend_args+=(--include-plans)
@@ -522,19 +531,62 @@ if [[ "$LIST_PROJECTS" == true ]]; then
   exit 0
 fi
 
-# Index rows (stdin) that pass the VISIBILITY/TAG/TYPE/PROJECT filters and the
+# Index rows (stdin) that pass the VISIBILITY/TAG/TYPE/PROJECT/AUTHOR/TRIGGER filters and the
 # status given as $1 ("" = any). Plans are dropped unless asked for: by $2=true
 # (default INCLUDE_PLANS) or --type plan. One awk pass; row order is preserved. Archived rows (10th column = 1, only from the FTS query) are exempt
 # from the status test: archiving does not imply any particular status.
 filter_rows() {
-  awk -F'\t' -v plans="${2:-$INCLUDE_PLANS}" -v s="$1" -v v="$VISIBILITY" -v t="$TAG" -v ty="$TYPE" -v p="$PROJECT" '
+  # Values go in via ENVIRON: -v would interpret backslashes.
+  KB_TAG="$TAG" KB_AUTHOR="$AUTHOR" KB_TRIGGER="$TRIGGER" KB_PUB="$PUBLIC_DIR" KB_PRIV="$PRIVATE_DIR" \
+  awk -F'\t' -v plans="${2:-$INCLUDE_PLANS}" -v s="$1" -v v="$VISIBILITY" -v ty="$TYPE" -v p="$PROJECT" '
+    function clean(x,    c) {
+      gsub(/^[ \t\r]+|[ \t\r]+$/, "", x)
+      c = substr(x, 1, 1)
+      if (length(x) > 1 && (c == "\"" || c == "\047") && substr(x, length(x)) == c) x = substr(x, 2, length(x) - 2)
+      return x
+    }
+    function has_tag(list, want,    n, i, c, quote, item) {
+      # An unbracketed "tags:" line reaches the index with its key.
+      sub(/^tags:/, "", list)
+      # Only a leading quote opens a string, as in kbentry.py: a quoted tag keeps its commas.
+      n = length(list)
+      for (i = 1; i <= n; i++) {
+        c = substr(list, i, 1)
+        if (quote != "") { if (c == quote) quote = "" }
+        else if ((c == "\"" || c == "\047") && item ~ /^[ \t]*$/) quote = c
+        else if (c == ",") {
+          if (clean(item) == want) return 1
+          item = ""
+          continue
+        }
+        item = item c
+      }
+      return clean(item) == want
+    }
+    # author and trigger are not indexed, so they are read from the file; first key wins.
+    function meta_matches(    path, line, fences, key, got, seen) {
+      if (author == "" && trigger == "") return 1
+      path = ENVIRON[$9 == "private" ? "KB_PRIV" : "KB_PUB"] "/" $8
+      while ((getline line < path) > 0) {
+        if (line == "---") { if (++fences == 2) break; continue }
+        if (fences != 1 || !match(line, /^(author|trigger):/)) continue
+        key = substr(line, 1, RLENGTH - 1)
+        if (key in seen) continue
+        seen[key] = 1
+        got[key] = clean(substr(line, RLENGTH + 1))
+      }
+      close(path)
+      return (author == "" || got["author"] == author) && (trigger == "" || got["trigger"] == trigger)
+    }
+    BEGIN { t = ENVIRON["KB_TAG"]; author = ENVIRON["KB_AUTHOR"]; trigger = ENVIRON["KB_TRIGGER"] }
     (plans == "true" || ty == "plan" || $6 != "plan") &&
     $8 !~ /^\// && $8 !~ /(^|\/)\.\.(\/|$)/ &&
     (v == "" || $9 == v) &&
     (s == "" || $2 == s || $10 == 1) &&
-    (t == "" || index($4, t) > 0) &&
+    (t == "" || has_tag($4, t)) &&
     (ty == "" || $6 == ty) &&
-    (p == "" || tolower($3) ~ tolower(p) || tolower($5) ~ tolower(p) || tolower($7) ~ tolower(p))'
+    (p == "" || tolower($3) ~ tolower(p) || tolower($5) ~ tolower(p) || tolower($7) ~ tolower(p)) &&
+    meta_matches()'
 }
 
 # The slug of an index path (column 8), for every awk program that needs one.
