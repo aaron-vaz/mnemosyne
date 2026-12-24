@@ -553,7 +553,7 @@ Full contract: [kb/leakcheck/README.md](../kb/leakcheck/README.md) ("Add a harne
 
 ## Run the evals
 
-Real runs call the model and cost money. Ask the owner before the first one on a machine, and never run them in an automated loop.
+Real runs call the model and cost money. Ask the owner before the first one on a machine, and never run them in an automated loop. Run only the cases that cover what the change touched; to compare a change, run those cases on both commits and repeat only a case where they differ.
 
 1. Set up once per machine. The token and config live in `~/.config/agent-evals`, outside the repo. The `claude` harness needs `python3` 3.10+, `claude`, and a sandbox backend: `sandbox-exec` on macOS, or bubblewrap on Linux.
 

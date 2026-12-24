@@ -10,7 +10,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # The script reads these from the environment; a shell that exports them would
 # point the test at the real private store or usage log.
-unset KB_PRIVATE_DIR KB_USAGE_LOG KB_SEMANTIC_PYTHON KB_SEMANTIC_HOME
+unset KB_PRIVATE_DIR KB_USAGE_LOG KB_CACHE_DIR KB_SEMANTIC_PYTHON KB_SEMANTIC_HOME
 unset KB_EVENT_ACTOR KB_SESSION_ID KB_LEARN_CHILD CLAUDECODE KB_EVENTS_TS KB_EVENTS
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 export GIT_CONFIG_GLOBAL=/dev/null
@@ -20,7 +20,7 @@ command -v sqlite3 >/dev/null || { echo "sqlite3 is required" >&2; exit 1; }
 WORK=$(mktemp -d)
 # The events log lives outside $WORK: the writer refuses a log inside the copied kb's parent.
 EVDIR=$(mktemp -d)
-trap 'rm -rf "$WORK" "$EVDIR"' EXIT
+trap 'chmod -R u+w "$WORK" 2>/dev/null; rm -rf "$WORK" "$EVDIR"' EXIT
 export KB_EVENTS_LOG="$EVDIR/events.log"
 mkdir -p "$WORK/home" "$WORK/tmp"
 export HOME="$WORK/home" TMPDIR="$WORK/tmp" XDG_STATE_HOME="$WORK/home/state" GIT_CEILING_DIRECTORIES="$WORK"
@@ -1039,6 +1039,54 @@ assert_equals "author: slug read passes" "f-java " "$(filtered f-java --full --a
 assert_equals "author: slug read excluded" "" "$(filtered f-java --full --author agent-b)"
 assert_contains "author: slug read excluded note" \
   "$("$FKB/search-kb.sh" f-java --full --author agent-b 2>&1)" "active filters exclude it"
+
+# KB_CACHE_DIR takes every file the script writes, so the kb/ tree may be read-only.
+RKB="$WORK/ro-kb"
+RCACHE="$WORK/ro-cache/nested"
+mkdir -p "$RKB/entries/archive" "$RKB/private"
+cp "$SCRIPT_DIR/search-kb.sh" "$SCRIPT_DIR/kb-events.sh" "$RKB/"
+printf -- '---\nname: r-live\ndescription: live fixture\ntype: project\ndate: 2026-01-02\nstatus: active\n---\n\n## Notes\nThe okapi grazes.\n' > "$RKB/entries/r-live.md"
+printf -- '---\nname: r-old\ndescription: archived fixture\ntype: project\ndate: 2026-01-02\nstatus: done\n---\n\n## Notes\nThe okapi retired.\n' > "$RKB/entries/archive/r-old.md"
+
+# A bare mktemp can ignore TMPDIR (macOS), so record what each call was given.
+mkdir -p "$WORK/mktempshim"
+printf '#!/bin/sh\nprintf "mktemp %%s\\n" "$*" >> "%s"\nexec "%s" "$@"\n' "$WORK/mktemp.log" "$(command -v mktemp)" > "$WORK/mktempshim/mktemp"
+chmod +x "$WORK/mktempshim/mktemp"
+
+tree_of() { (cd "$1" && find . | LC_ALL=C sort); }
+# cached ARGS... -> output and exit status of a search on the read-only KB.
+cached() {
+  local rc=0
+  env -u KB_USAGE_LOG KB_CACHE_DIR="$RCACHE" PATH="$WORK/mktempshim:$PATH" "$RKB/search-kb.sh" "$@" 2>&1 || rc=$?
+  echo "rc=$rc"
+}
+
+before=$(tree_of "$RKB")
+chmod -R a-w "$RKB"
+out=$(cached okapi)
+assert_contains "cache dir: ranked search on a read-only kb" "$out" "r-live"
+assert_contains "cache dir: ranked search exits 0" "$out" "rc=0"
+out=$(cached r-live --full)
+assert_contains "cache dir: --full" "$out" "The okapi grazes."
+assert_contains "cache dir: --full exits 0" "$out" "rc=0"
+out=$(cached okapi --section notes)
+assert_contains "cache dir: --section" "$out" "=== r-live ==="
+assert_contains "cache dir: --section exits 0" "$out" "rc=0"
+out=$(cached okapi --include-archive --all)
+assert_contains "cache dir: --include-archive" "$out" "r-old [archived]"
+out=$(cached --rebuild-index okapi)
+assert_contains "cache dir: --rebuild-index" "$out" "rc=0"
+chmod -R u+w "$RKB"
+assert_equals "cache dir: kb tree gains no file" "$before" "$(tree_of "$RKB")"
+assert_equals "cache dir: holds the index and usage log only" "index.db index.tsv usage.log " "$(ls -A "$RCACHE" 2>/dev/null | tr '\n' ' ')"
+assert_equals "cache dir: every temp file is made inside it" "" "$(grep -v "^mktemp $RCACHE/" "$WORK/mktemp.log" 2>/dev/null || true)"
+
+write_entry ../ro-kb/entries r-new project active "" "added later" "The okapi returns."
+assert_contains "cache dir: a new entry is picked up" "$(cached okapi)" "r-new"
+
+env -u KB_USAGE_LOG "$RKB/search-kb.sh" r-live --full >/dev/null
+assert_equals "cache dir unset: index and usage log stay in the kb" "yes" \
+  "$([[ -f "$RKB/index.tsv" && -f "$RKB/usage.log" ]] && echo yes || echo no)"
 
 echo ""
 echo "$((TESTS - FAILURES))/$TESTS passed"

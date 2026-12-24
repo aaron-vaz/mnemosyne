@@ -78,12 +78,14 @@
 #                      rows are tagged "[archived]" after the slug, are exempt from
 #                      the --status filter, and keep the private marker/banner.
 #                      Only meaningful with a QUERY (and not with --exact).
-# The FTS index is $KB_ROOT/index.db, built from every entry of both stores, live and
+# KB_CACHE_DIR (default $KB_ROOT) holds index.tsv, index.db and usage.log; when set,
+# temp files go there too.
+# The FTS index is index.db, built from every entry of both stores, live and
 # archived, and rebuilt with the same staleness rule as index.tsv (built lazily, on
 # the first QUERY after a change; --rebuild-index forces it).
 #
 # Usage log: --full, --head, --resume and --section append `timestamp<TAB>slug<TAB>visibility` per
-# entry printed to $KB_ROOT/usage.log (override: KB_USAGE_LOG). Logging can never
+# entry printed to usage.log (override: KB_USAGE_LOG). Logging can never
 # fail or alter a search. --brief/--medium never write it.
 # --usage prints open counts per slug (most opened first), then the active
 # entries that have never been opened.
@@ -113,13 +115,21 @@ set -euo pipefail
 KB_ROOT="$(cd "$(dirname "$0")" && pwd)"
 PUBLIC_DIR="$KB_ROOT/entries"
 PRIVATE_DIR="${KB_PRIVATE_DIR:-$KB_ROOT/private}"
-INDEX="$KB_ROOT/index.tsv"
-INDEX_DB="$KB_ROOT/index.db"
+# Every file the script writes goes here, so kb/ may be read-only. Not keyed by corpus:
+# one directory per KB.
+CACHE_DIR="${KB_CACHE_DIR:-$KB_ROOT}"
+if [[ -n "${KB_CACHE_DIR:-}" ]]; then
+  mkdir -p "$CACHE_DIR"
+  # bash 3.2 here-strings and sort spill into TMPDIR.
+  export TMPDIR="$CACHE_DIR"
+fi
+INDEX="$CACHE_DIR/index.tsv"
+INDEX_DB="$CACHE_DIR/index.db"
 # Bump when the index.db schema or chunking changes: forces a rebuild.
 DB_SCHEMA=2
 # An index.tsv with any other header line is from another layout and is rebuilt.
 TSV_HEADER=$'date\tstatus\tproject\ttags\tname\ttype\tdescription\tpath\tvisibility'
-USAGE_LOG="${KB_USAGE_LOG:-$KB_ROOT/usage.log}"
+USAGE_LOG="${KB_USAGE_LOG:-$CACHE_DIR/usage.log}"
 
 # Event recording must never break a search: without the library the calls are no-ops.
 if [[ -r "$KB_ROOT/kb-events.sh" ]]; then . "$KB_ROOT/kb-events.sh" || true; fi
@@ -332,6 +342,11 @@ publish_index() {
   rm -f "$3"
 }
 
+# macOS mktemp without a template can ignore TMPDIR.
+temp_file() {
+  if [[ -n "${KB_CACHE_DIR:-}" ]]; then mktemp "$CACHE_DIR/.tmp.XXXXXX"; else mktemp; fi
+}
+
 # Build TSV index from YAML frontmatter.
 # Column 8 is the path relative to the store root; column 9 carries visibility,
 # which is what resolves the path back to a directory. The slug is the basename
@@ -344,8 +359,8 @@ publish_index() {
 # path, so each becomes a space.
 build_index() {
   local tmpfile marker
-  tmpfile=$(mktemp)
-  marker=$(mktemp)
+  tmpfile=$(temp_file)
+  marker=$(temp_file)
   printf '%s\n' "$TSV_HEADER" > "$tmpfile"
   local dir visibility
   for dir in "$PUBLIC_DIR" "$PRIVATE_DIR"; do
@@ -466,7 +481,7 @@ emit_db_sql() {
 build_db() {
   local tmpdb marker
   tmpdb=$(mktemp "$INDEX_DB.XXXXXX")
-  marker=$(mktemp)
+  marker=$(temp_file)
   {
     echo "PRAGMA user_version=$DB_SCHEMA;"
     echo "CREATE TABLE entries(ekey TEXT PRIMARY KEY, date, status, project, tags, name, type, description, file, slug, visibility, archived INTEGER);"
@@ -993,7 +1008,7 @@ walk_entry() {
 if [[ -n "$SECTION" ]]; then
   # The loop runs in a pipeline subshell, so it reports "something printed" back
   # through a flag file (one line per entry) rather than a variable.
-  flag=$(mktemp)
+  flag=$(temp_file)
   # A pipeline that dies under set -e (e.g. SIGPIPE into `head`) would skip the rm
   # below and leak the flag file.
   trap 'rm -f "$flag"' EXIT

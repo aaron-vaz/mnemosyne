@@ -18,6 +18,7 @@ private.adopt.*/
 
 # Python bytecode. The KB scripts run from symlinks but import from this
 # directory, so any caches land here.
+cache/
 __pycache__/
 
 # Per-machine action routes may name PRIVATE slugs. The real file lives in
