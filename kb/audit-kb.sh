@@ -45,25 +45,109 @@ badphase_count=0
 # Keep in sync with write-resume-block.sh.
 VALID_PHASES="plan-review worktree-setup implementation pre-commit verification commit pr done"
 
-# Prints "none", or "block <phase>"; finds the block and reads the phase as
-# search-kb.sh --resume and write-resume-block.sh do.
-resume_state() {
-  awk '
-    function fenced(line,    n) {
-      sub(/^ ? ? ?/, "", line)
-      if (match(line, /^(```+|~~~+)/)) {
-        n = RLENGTH
-        if (fc == "") { fc = substr(line, 1, 1); fl = n; return 1 }
-        if (substr(line, 1, 1) == fc && n >= fl && substr(line, n + 1) ~ /^[ \t\r]*$/) { fc = ""; return 1 }
-      }
-      return fc != ""
+# One record per file: fields split by US (\037), newlines inside a value by RS
+# (\036). One awk per store, because exec is slow on some machines.
+READ_ENTRIES='
+  # Test membership before assigning: mawk creates val[key] before it evaluates
+  # the right-hand side.
+  function add(key, value) {
+    if (key in val) val[key] = val[key] "\n" value
+    else val[key] = value
+  }
+  function field(key,    v) {
+    v = (key in val) ? val[key] : ""
+    sub(/\n+$/, "", v)
+    gsub(/[\036\037]/, "?", v)
+    gsub(/\n/, "\036", v)
+    return v
+  }
+  function fenced(line,    n) {
+    sub(/^ ? ? ?/, "", line)
+    if (match(line, /^(```+|~~~+)/)) {
+      n = RLENGTH
+      if (fc == "") { fc = substr(line, 1, 1); fl = n; return 1 }
+      if (substr(line, 1, 1) == fc && n >= fl && substr(line, n + 1) ~ /^[ \t\r]*$/) { fc = ""; return 1 }
     }
-    NR == 1 && $0 == "---" { fm = 1; next }
-    fm == 1 { if ($0 == "---") fm = 0; next }
-    { fence = fenced($0) }
-    !fence && /^## / { if (found) exit; if (/^## Resume point/) found = 1; next }
-    found && /^phase:/ { sub(/^phase: */, ""); sub(/[ \t\r]+$/, ""); phase = $0; exit }
-    END { if (found) print "block " phase; else print "none" }' "$1"
+    return fc != ""
+  }
+  function entry(path,    line, rc, nr, found, fm, fence, block, done, phase, v, len, i) {
+    split("", val)
+    fc = ""; fl = 0
+    while ((rc = (getline line < path)) > 0) {
+      nr++
+      if (!done) {
+        if (nr == 1 && line == "---") fm = 1
+        else if (fm == 1) { if (line == "---") fm = 0 }
+        else {
+          fence = fenced(line)
+          if (!fence && line ~ /^## /) { if (block) done = 1; else if (line ~ /^## Resume point/) block = 1 }
+          else if (block && line ~ /^phase:/) {
+            v = line
+            sub(/^phase: */, "", v); sub(/[ \t\r]+$/, "", v); gsub(/[\036\037]/, "?", v); phase = v; done = 1
+          }
+        }
+      }
+      if (line == "---") { found++; continue }
+      if (found != 1) continue
+      v = line
+      if (line ~ /^status:/)      { sub(/status: */, "", v); add("status", v) }
+      else if (line ~ /^expires:/) { sub(/expires: */, "", v); add("expires", v) }
+      else if (line ~ /^name:/)    { sub(/name: *"*/, "", v); sub(/"$/, "", v); add("name", v) }
+      else if (line ~ /^type:/)    { sub(/type: */, "", v); add("type", v) }
+      else if (line ~ /^tags:/)    { sub(/tags: *\[/, "", v); sub(/\]/, "", v); add("tags", v) }
+      else if (line ~ /^description:/) { sub(/description: *"*/, "", v); sub(/"$/, "", v); add("desc", v) }
+      else if (line ~ /^critical:/) {
+        if ("critical" in val) continue
+        sub(/^critical:[ \t\r\f\v]*/, "", v); sub(/[ \t\r\f\v]*$/, "", v)
+        if (v ~ /^".*"$/) v = substr(v, 2, length(v) - 2)
+        if (v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2)
+        add("critical", v)
+      }
+      else if (line ~ /^[ \t\r\f\v]+type:/ && !("nested" in val)) { sub(/.*type: */, "", v); add("nested", v) }
+    }
+    if (rc < 0) { print "audit-kb: cannot read " path > "/dev/stderr"; exit 2 }
+    close(path)
+    # Characters, not bytes: drop the UTF-8 continuation bytes before counting.
+    v = (("desc" in val) ? val["desc"] : "")
+    sub(/\n+$/, "", v)
+    gsub(/[\200-\277]/, "", v)
+    len = length(v)
+    # print, not printf: mawk limits the size of a printf result.
+    print field("status"), field("expires"), field("name"), field("type"), field("tags"), field("desc"), len, \
+      (("critical" in val) ? 1 : 0), field("critical"), (("nested" in val) ? 1 : 0), field("nested"), \
+      (block ? "block " phase : "none"), "."
+  }
+  BEGIN { OFS = "\037"; for (i = 1; i < ARGC; i++) entry(ARGV[i]) }'
+
+US=$'\037'
+RSEP=$'\036'
+NL=$'\n'
+
+# Sets FILES to the entries of a store and RECORDS to one record for each.
+read_store() {
+  local f
+  FILES=()
+  RECORDS=""
+  # The live corpus folders; search-kb.sh reads the same ones.
+  for f in "$1"/*.md "$1"/rules/*.md "$1"/projects/*/*.md; do
+    [[ -f "$f" ]] || continue
+    case "${f##*/}" in AGENTS.md|README.md) continue ;; esac
+    FILES+=("$f")
+  done
+  [[ ${#FILES[@]} -gt 0 ]] || return 0
+  RECORDS=$(LC_ALL=C awk "$READ_ENTRIES" "${FILES[@]}")
+}
+
+# Reads the next record from fd 3 into the entry variables.
+next_record() {
+  IFS="$US" read -r status expires title type tags desc desc_len has_critical critical has_nested nested state _ <&3
+  status=${status//$RSEP/$NL}; expires=${expires//$RSEP/$NL}; title=${title//$RSEP/$NL}
+  type=${type//$RSEP/$NL}; tags=${tags//$RSEP/$NL}; desc=${desc//$RSEP/$NL}
+  # The only value used in arithmetic, which would execute a $(...) inside it.
+  if [[ ! "$desc_len" =~ ^[0-9]+$ ]]; then
+    echo "audit-kb: malformed record" >&2
+    exit 2
+  fi
 }
 
 # Both entry stores — auditing only entries/ after the public/private split would
@@ -82,17 +166,14 @@ if [[ "$FEEDBACK_DUPES" == true ]]; then
   # bash 3.2 treats an empty array as unset under set -u.
   for dir in ${SCAN_DIRS[@]+"${SCAN_DIRS[@]}"}; do
     suffix=""; [[ "$dir" == "$PRIVATE_DIR" ]] && suffix=" [private]"
-    for f in "$dir"/*.md "$dir"/rules/*.md "$dir"/projects/*/*.md; do
-      [[ -f "$f" ]] || continue
-      case "${f##*/}" in AGENTS.md|README.md) continue ;; esac
-      frontmatter=$(awk '/^---$/{found++; next} found==1{print}' "$f")
-      type=$(echo "$frontmatter" | grep '^type:' | sed 's/type: *//' || true)
+    read_store "$dir"
+    [[ ${#FILES[@]} -gt 0 ]] || continue
+    for f in "${FILES[@]}"; do
+      next_record
       case "$type" in feedback|user|reference|preference) ;; *) continue ;; esac
-      status=$(echo "$frontmatter" | grep '^status:' | sed 's/status: *//' || true)
       [[ "$status" == "active" ]] || continue
-      tags=$(echo "$frontmatter" | grep '^tags:' | sed 's/tags: *\[//;s/\]//' || true)
       printf '%s\t%s\n' "${f#"$dir"/}$suffix" "$tags"
-    done
+    done 3<<<"$RECORDS"
   done | awk -F '\t' '
     {
       file[++n] = $1
@@ -119,22 +200,32 @@ if [[ "$FEEDBACK_DUPES" == true ]]; then
   exit 0
 fi
 
+# An expiry before this day is more than 90 days old.
+PRUNE_CUTOFF=$(date -v-90d +%Y-%m-%d 2>/dev/null || date -d "$TODAY - 90 days" +%Y-%m-%d 2>/dev/null || echo "")
+
+is_past_prune() {
+  # A real calendar date needs no date call; anything else goes to date, which
+  # decides what it accepts.
+  if [[ "$1" =~ ^[0-9]{4}-((0[1-9]|1[0-2])-(0[1-9]|1[0-9]|2[0-8])|(0[13-9]|1[0-2])-(29|30)|(0[13578]|1[02])-31)$ ]]; then
+    [[ -n "$PRUNE_CUTOFF" && "$1" < "$PRUNE_CUTOFF" ]]
+    return
+  fi
+  local prune_date
+  prune_date=$(date -v+90d -j -f "%Y-%m-%d" "$1" +%Y-%m-%d 2>/dev/null || \
+    date -d "$1 + 90 days" +%Y-%m-%d 2>/dev/null || echo "")
+  [[ -n "$prune_date" && "$prune_date" < "$TODAY" ]]
+}
+
 echo "=== Knowledge Base Audit: $TODAY ==="
 echo ""
 
 for dir in "${SCAN_DIRS[@]}"; do
 vis="public"; [[ "$dir" == "$PRIVATE_DIR" ]] && vis="private"
-# The live corpus folders; search-kb.sh reads the same ones.
-for f in "$dir"/*.md "$dir"/rules/*.md "$dir"/projects/*/*.md; do
-  [[ -f "$f" ]] || continue
-  case "${f##*/}" in AGENTS.md|README.md) continue ;; esac
+read_store "$dir"
+[[ ${#FILES[@]} -gt 0 ]] || continue
+for f in "${FILES[@]}"; do
+  next_record
 
-  frontmatter=$(awk '/^---$/{found++; next} found==1{print}' "$f")
-  status=$(echo  "$frontmatter" | grep '^status:'  | sed 's/status: *//' || true)
-  expires=$(echo "$frontmatter" | grep '^expires:' | sed 's/expires: *//' || true)
-  title=$(echo   "$frontmatter" | grep '^name:'    | sed 's/name: *"*//;s/"$//' || true)
-  type=$(echo    "$frontmatter" | grep '^type:'    | sed 's/type: *//' || true)
-  tags=$(echo    "$frontmatter" | grep '^tags:'    | sed 's/tags: *\[//;s/\]//' || true)
   rel="${f#"$dir"/}"
   fname="$rel"
   [[ "$vis" == "private" ]] && fname="$fname [private]"
@@ -144,11 +235,10 @@ for f in "$dir"/*.md "$dir"/rules/*.md "$dir"/projects/*/*.md; do
   # effectively unroutable, so this is the one check that fails the audit. Empty
   # means empty after stripping quotes/whitespace (`name: ""` counts). Runs before
   # the evergreen `continue` below so every entry type is covered.
-  desc=$(echo "$frontmatter" | grep '^description:' | sed 's/description: *"*//;s/"$//' || true)
   missing=""
-  [[ -z "$(printf '%s' "$title" | tr -d "[:space:]\"'")" ]] && missing="$missing name"
-  [[ -z "$(printf '%s' "$type"  | tr -d "[:space:]\"'")" ]] && missing="$missing type"
-  [[ -z "$(printf '%s' "$desc"  | tr -d "[:space:]\"'")" ]] && missing="$missing description"
+  [[ -z "${title//[[:space:]\"\']/}" ]] && missing="$missing name"
+  [[ -z "${type//[[:space:]\"\']/}" ]] && missing="$missing type"
+  [[ -z "${desc//[[:space:]\"\']/}" ]] && missing="$missing description"
   if [[ -n "$missing" ]]; then
     echo "  MISSING METADATA: $fname"
     echo "         Missing or empty:${missing}"
@@ -159,8 +249,7 @@ for f in "$dir"/*.md "$dir"/rules/*.md "$dir"/projects/*/*.md; do
 
   # Long descriptions bloat every --brief result row, which is the routing text
   # loaded into context. Warn only. Count characters, not bytes: descriptions
-  # carry em-dashes and BSD awk `length` counts bytes.
-  desc_len=$(printf '%s' "$desc" | LC_ALL=en_US.UTF-8 wc -m | tr -d ' ')
+  # carry em-dashes (READ_ENTRIES does).
   if [[ "$desc_len" -gt "$MAX_DESC_CHARS" ]]; then
     echo "  LONG DESCRIPTION: $fname"
     echo "         ${desc_len} chars (max ${MAX_DESC_CHARS}) — sharpen to the load-bearing point."
@@ -170,8 +259,8 @@ for f in "$dir"/*.md "$dir"/rules/*.md "$dir"/projects/*/*.md; do
 
   # Only a literal true is honoured at session start, so "yes" or "True" would
   # silently never be injected. Quotes are stripped as kbentry.py strips them.
-  if echo "$frontmatter" | grep -q '^critical:'; then
-    critical=$(echo "$frontmatter" | grep '^critical:' | head -1 | sed "s/^critical:[[:space:]]*//;s/[[:space:]]*$//;s/^\"\(.*\)\"$/\1/;s/^'\(.*\)'$/\1/")
+  if [[ "$has_critical" == 1 ]]; then
+    critical=${critical//$RSEP/$NL}
     if [[ "$critical" != "true" && "$critical" != "false" ]]; then
       echo "  INVALID CRITICAL: $fname"
       echo "         critical: must be true or false (found '$critical')."
@@ -186,8 +275,7 @@ for f in "$dir"/*.md "$dir"/rules/*.md "$dir"/projects/*/*.md; do
   # Code's built-in auto-memory format; entries written or migrated from it slip
   # through with a real rule nobody can retrieve. never-commit-to-main sat like
   # that and never surfaced under the `--type feedback` lookup AGENTS.md marks MUST.
-  if [[ -z "$type" ]] && echo "$frontmatter" | grep -qE '^[[:space:]]+type:'; then
-    nested=$(echo "$frontmatter" | grep -E '^[[:space:]]+type:' | sed 's/.*type: *//' | head -1)
+  if [[ -z "$type" && "$has_nested" == 1 ]]; then
     echo "  NESTED SCHEMA: $fname"
     echo "         \"$title\""
     echo "         type is nested under metadata: (found '$nested') — invisible to --type/--tag lookups."
@@ -202,7 +290,7 @@ for f in "$dir"/*.md "$dir"/rules/*.md "$dir"/projects/*/*.md; do
   # bare. Flag it regardless of staleness rules below.
   case "$type" in
     feedback|user|reference|preference)
-      if [[ -z "$(echo "$tags" | tr -d '[:space:]')" ]]; then
+      if [[ -z "${tags//[[:space:]]/}" ]]; then
         echo "  UNTAGGED $type: $fname"
         echo "         \"$title\""
         echo "         No tags — invisible to --type + --tag trigger lookups"
@@ -234,14 +322,15 @@ for f in "$dir"/*.md "$dir"/rules/*.md "$dir"/projects/*/*.md; do
   fi
 
   if [[ "$type" == "plan" ]]; then
-    bytes=$(wc -c < "$f" | tr -d ' ')
+    # Redirected, so a newline in the name cannot split the output; BSD pads it.
+    bytes=$(wc -c < "$f")
+    bytes=${bytes//[[:space:]]/}
     if [[ "$bytes" -gt "$PLAN_MAX_BYTES" ]]; then
       echo "  OVERSIZED plan: $fname"
       echo "         ${bytes} bytes (limit ${PLAN_MAX_BYTES}): prune the ## Log section."
       echo ""
       oversized_count=$((oversized_count + 1))
     fi
-    state=$(resume_state "$f")
     phase="${state#block }"
     if [[ "$state" == "none" ]]; then
       echo "  NO RESUME BLOCK: $fname"
@@ -268,7 +357,7 @@ for f in "$dir"/*.md "$dir"/rules/*.md "$dir"/projects/*/*.md; do
     echo ""
     stale_count=$((stale_count + 1))
     if [[ "$DRY_RUN" == false ]]; then
-      if ! sed -i.bak "s/^status: active/status: stale/" "$f"; then
+      if ! LC_ALL=C sed -i.bak "s/^status: active/status: stale/" "$f"; then
         rm -f "$f.bak"
         echo "audit-kb: failed to mark $f stale" >&2
         exit 1
@@ -280,9 +369,7 @@ for f in "$dir"/*.md "$dir"/rules/*.md "$dir"/projects/*/*.md; do
 
   # Check stale entries past 90 extra days (candidates for pruning)
   if [[ "$status" == "stale" ]] && [[ -n "$expires" ]]; then
-    prune_date=$(date -v+90d -j -f "%Y-%m-%d" "$expires" +%Y-%m-%d 2>/dev/null || \
-      date -d "$expires + 90 days" +%Y-%m-%d 2>/dev/null || echo "")
-    if [[ -n "$prune_date" ]] && [[ "$prune_date" < "$TODAY" ]]; then
+    if is_past_prune "$expires"; then
       echo "  PRUNE CANDIDATE: $fname"
       echo "         \"$title\""
       echo "         Stale since: $expires"
@@ -290,7 +377,7 @@ for f in "$dir"/*.md "$dir"/rules/*.md "$dir"/projects/*/*.md; do
       review_count=$((review_count + 1))
     fi
   fi
-done
+done 3<<<"$RECORDS"
 done
 
 # A slug is the file name minus .md, and --full and [[links]] resolve by it alone,

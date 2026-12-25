@@ -200,6 +200,110 @@ tagged() {
   mv "$KB/$1.tmp" "$KB/$1"
 }
 
+# separator_entry DESC: a feedback entry whose name holds the field separator
+separator_entry() {
+  mkdir -p "$KB/private/rules"
+  crafted="$KB/private/rules/sep.md"
+  printf -- '---\nname: x\037project\ndescription: %s\ntype: feedback\nstatus: active\nexpires: 2000-01-01\ntags: [demo]\n---\n' "$1" > "$crafted"
+  cp "$crafted" "$WORK/sep.orig"
+}
+
+new_kb separator-mark
+separator_entry 1
+audit --apply
+check "audit: a separator byte cannot get the wrong file marked" \
+  '"$(cmp "$crafted" "$WORK/sep.orig" 2>&1)" == ""' \
+  '$RC -eq 0' \
+  '$OUT != *"STALE:"*'
+
+new_kb separator-exec
+marker="$WORK/ran"
+separator_entry "stale_count[\$(touch $marker)]"
+audit --apply
+check "audit: a separator byte cannot run a command" \
+  '! -e "$marker"' \
+  '$RC -eq 0'
+rm -f "$marker"
+
+new_kb non-utf8
+write_entry private/projects/demo/g.md project "expires: 2000-01-01"
+printf 'caf\351 \377\n' >> "$KB/private/projects/demo/g.md"
+RC=0
+OUT=$(LC_ALL=en_US.UTF-8 bash "$KB/audit-kb.sh" --apply 2>&1) || RC=$?
+check "audit: --apply on a non-UTF-8 entry leaves no stray file" \
+  '$RC -eq 0' \
+  '"$(LC_ALL=C grep "^status:" "$KB/private/projects/demo/g.md")" == "status: stale"' \
+  '"$(ls -A "$KB/private/projects/demo" | tr "\n" " ")" == "b.md g.md "'
+
+# e with an acute accent: 1 character, 2 bytes.
+accented() { printf "%$1s" '' | sed "s/ /$(printf '\303\251')/g"; }
+
+new_kb long-desc
+for n in 300 301; do
+  write_entry "private/rules/d$n.md" feedback
+  sed "s/^description: .*/description: $(accented "$n")/" "$KB/private/rules/d$n.md" > "$WORK/tmp"
+  mv "$WORK/tmp" "$KB/private/rules/d$n.md"
+done
+audit
+check "audit: long description counts characters" \
+  '$RC -eq 0' \
+  '$OUT == *"LONG DESCRIPTION: rules/d301.md [private]"*"301 chars (max 300)"*' \
+  '$OUT != *"d300.md"*' \
+  '$OUT == *"Long descriptions (> 300 chars, warning only): 1"*'
+
+new_kb nested
+mkdir -p "$KB/private/rules"
+printf -- '---\nname: n\ndescription: desc\nmetadata:\n  type: feedback\n---\n' > "$KB/private/rules/n.md"
+audit
+check "audit: nested schema is reported" \
+  '$RC -eq 1' \
+  '$OUT == *"NESTED SCHEMA: rules/n.md [private]"*"found '\''feedback'\''"*' \
+  '$OUT == *"invisible to --type):  1"*'
+
+new_kb untagged
+tagged private/rules/u.md feedback ''
+audit
+check "audit: untagged evergreen entry warns" \
+  '$RC -eq 0' \
+  '$OUT == *"UNTAGGED feedback: rules/u.md [private]"*' \
+  '$OUT == *"trigger lookups): 1"*'
+
+new_kb critical
+write_entry private/rules/yes.md feedback "critical: yes"
+write_entry private/rules/ok.md feedback 'critical: "true"'
+audit
+check "audit: invalid critical warns" \
+  '$RC -eq 0' \
+  '$OUT == *"INVALID CRITICAL: rules/yes.md [private]"*' \
+  '$OUT != *"rules/ok.md"*' \
+  '$OUT == *"(not true/false, warning only): 1"*'
+
+days_ago() { date -v-"$1"d +%Y-%m-%d 2>/dev/null || date -d "$1 days ago" +%Y-%m-%d; }
+
+new_kb prune
+for n in 89 90 91; do
+  tagged "private/projects/demo/p$n.md" project demo stale
+  sed "s/^tags: .*/&\\
+expires: $(days_ago "$n")/" "$KB/private/projects/demo/p$n.md" > "$WORK/tmp"
+  mv "$WORK/tmp" "$KB/private/projects/demo/p$n.md"
+done
+audit
+check "audit: prune only more than 90 days after expiry" \
+  '$RC -eq 0' \
+  '$OUT == *"PRUNE CANDIDATE: projects/demo/p91.md [private]"*' \
+  '$OUT != *"p89.md"*' \
+  '$OUT != *"p90.md"*' \
+  '$OUT == *"Prune candidates:     1"*'
+
+new_kb newline-name
+plan_body "private/projects/demo/two"$'\n'"lines.md" "## Resume point" "" "phase: done"
+plan_body private/projects/demo/z-big.md "## Resume point" "" "phase: done" "$pad"
+RC=0
+OUT=$(PLAN_MAX_BYTES=1000 bash "$KB/audit-kb.sh" 2>&1) || RC=$?
+check "audit: a newline in a file name keeps plan sizes aligned" \
+  '$OUT == *"OVERSIZED plan: projects/demo/z-big.md [private]"*' \
+  '$OUT == *"(> 1000 bytes, warning only): 1"*'
+
 new_kb dupes
 tagged entries/rules/one.md feedback 'x, y'
 tagged private/rules/two.md preference '"y", "x", z'
