@@ -68,8 +68,8 @@ The learnings system captures:
 | **Correction** | Config lives in `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/opencode/` (inside the mnemosyne repo, not at its root) |
 | **Actual location** | `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/opencode/` |
 | **Symlink target** | `~/.config/opencode/` |
-| **Key files** | `AGENTS.md`, `settings.json`, `opencode.json` |
-| **Install** | `install.sh` symlinks individual files from `adapters/opencode/` to `~/.config/opencode/` |
+| **Key files** | `AGENTS.md`, `settings.json`, `opencode.jsonc`, `plugin/index.js` |
+| **Install** | `install.sh` symlinks files and directories from `adapters/opencode/` to `~/.config/opencode/` |
 
 ```bash
 # Correct paths

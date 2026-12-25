@@ -74,7 +74,9 @@ class RunnerTest(unittest.TestCase):
             shutil.copy(REPO_ROOT / "kb" / name, self.source / "kb" / name)
         (self.source / "adapters" / "claude").mkdir(parents=True)
         (self.source / "adapters" / "opencode").mkdir(parents=True)
-        for name in ("install.sh", "adapters/claude/install.sh", "adapters/opencode/install.sh"):
+        (self.source / "adapters" / "codex").mkdir(parents=True)
+        for name in ("install.sh", "adapters/claude/install.sh", "adapters/opencode/install.sh",
+                     "adapters/codex/install.sh"):
             shutil.copy(REPO_ROOT / name, self.source / name)
         commit_all(self.source)
 

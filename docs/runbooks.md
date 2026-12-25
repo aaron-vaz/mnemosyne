@@ -25,18 +25,19 @@ What the installer links, for each harness that is present:
 
 - Claude Code (`~/.claude`): `CLAUDE.md`, `persona.md`, `settings.json`, `mcp.json`, `README.md`, `agents`, `hooks`, `rules`, `references`, `scripts`, `startup`, `tests`, `workflows`, `skills` and `kb`, plus `~/.mcp.json`. It also creates the empty `sessions`, `learnings`, `logs`, `ideas` and `costs` directories, and installs the hooks plugin `mnemosyne@mnemosyne` with the `claude` CLI (a warning when `claude` is not on `PATH`; `MNEMOSYNE_CLAUDE_BIN` names another binary). After the hooks plugin it installs the mods `mnemosyne-agents` and `mnemosyne-health` (a failure only warns) and deletes the cache of the removed subagent tracker, `${CLAUDE_CONFIG_DIR:-~/.claude}/state/subagents`. A clone that does not own the install installs neither and deletes nothing: it only reports.
 - The unattended reviewer job, for the owning clone: a launchd agent on macOS or a systemd user timer on Linux, both running `kb-learn run --if-due` through the stable symlink. It does nothing without the reviewer token file. See [Schedule the reviewer](#schedule-the-reviewer).
-- OpenCode (`~/.config/opencode`): `AGENTS.md`, `settings.json`, `opencode.json`, `skills`, `snippet` and `learnings`. `agents.d` and `extra-skills` are not linked. OpenCode reads the KB through `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh`; `kb/install.sh` also links it to `~/.opencode/kb` when that directory exists.
+- OpenCode (`~/.config/opencode`): `AGENTS.md`, `settings.json`, `opencode.jsonc`, `plugins/mnemosyne`, `skills`, `snippet` and `learnings`. A real `skills` directory gets one link per skill. `agents.d` and `extra-skills` are not linked. The plugin and `opencode.jsonc` need OpenCode 2 (tested with 2.6.7); update OpenCode before you rerun `install.sh`. OpenCode reads the KB through `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh`; `kb/install.sh` also links it to `~/.opencode/kb` when that directory exists.
+- Codex (`${CODEX_HOME:-$HOME/.codex}`): `AGENTS.md` in the Codex home, and one link per tracked skill in `~/.agents/skills`. See [adapters/codex/README.md](../adapters/codex/README.md).
 
 Pitfalls:
 
-- It is idempotent. It never overwrites or deletes a foreign file or link: a conflict is skipped with a warning. An existing OpenCode `AGENTS.md`, `settings.json` or `opencode.json` that is a plain file is moved aside as `<name>.pre-mnemosyne` first.
+- It is idempotent. It never overwrites or deletes a foreign file or link: a conflict is skipped with a warning. An existing OpenCode `AGENTS.md` or `settings.json` that is a plain file is moved aside as `<name>.pre-mnemosyne` first. An existing OpenCode `opencode.jsonc` or regular `opencode.json` is never moved (see [adapters/opencode/README.md](../adapters/opencode/README.md)). A plain Codex `AGENTS.md` is moved aside too, with a timestamp suffix when that name is taken.
 - There is no `~/.claude/AGENTS.md` link on purpose. Claude Code also loads `.claude/AGENTS.md` from every ancestor directory including `~`, and `CLAUDE.md` already imports the global file, so the link made it load twice. The installer warns when one exists and leaves it.
-- Claude Code is skipped when `~/.claude` does not exist, and OpenCode when neither `~/.config/opencode` nor the `opencode` command exists. Start the harness once, then rerun the installer.
+- Claude Code is skipped when `~/.claude` does not exist, and OpenCode when neither `~/.config/opencode` nor the `opencode` command exists, and Codex when neither the Codex home nor the `codex` command exists. Start the harness once, then rerun the installer.
 - Without `~/.config/mnemosyne/private-url` the private store is skipped with a warning.
 
 ## Where mnemosyne lives and how to move it
 
-The clone sits next to the dotfiles repo, `~/Code/shell/mnemosyne` by default, on every machine (Mac, Omarchy, work laptop): there are no per-machine exceptions. The dotfiles installer clones it; by hand, `git clone <origin> ~/Code/shell/mnemosyne`. `~/.agents` is not mnemosyne's home and may hold anything else (work files, a skills directory). Agents reach the clone through the stable symlink `~/.config/mnemosyne/home`, which `install.sh` keeps pointing at it. <!-- legacy ~/.agents -->
+The clone sits next to the dotfiles repo, `~/Code/shell/mnemosyne` by default, on every machine (Mac, Omarchy, work laptop): there are no per-machine exceptions. The dotfiles installer clones it; by hand, `git clone <origin> ~/Code/shell/mnemosyne`. `~/.agents` is not mnemosyne's home and may hold anything else (work files, a skills directory). The Codex adapter only adds skill links in `~/.agents/skills`. Agents reach the clone through the stable symlink `~/.config/mnemosyne/home`, which `install.sh` keeps pointing at it. <!-- legacy ~/.agents -->
 
 To put the clone somewhere else, or to switch to another clone:
 
@@ -55,7 +56,7 @@ To put the clone somewhere else, or to switch to another clone:
 Resolution rules:
 
 - Every script takes the repo from its own location. `MNEMOSYNE_HOME` overrides it when it names a directory that holds `kb/search-kb.sh`; an invalid value is ignored. The existing overrides (`KB_ROOT`, `KB_PRIVATE_DIR`, `KB_ENTRIES_DIR`, `KB_SEARCH`, `KB_LEARN_*`, `AGENT_EVALS_*`) keep their precedence; only their default moved.
-- The instruction files say `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/...`, so they work with the variable unset: the fallback is the stable symlink. Where a harness does not set `MNEMOSYNE_HOME` (OpenCode, a plain shell), the fallback is enough; no profile export is needed.
+- The instruction files say `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/...`, so they work with the variable unset: the fallback is the stable symlink. Where a harness does not set `MNEMOSYNE_HOME` (OpenCode, Codex, a plain shell), the fallback is enough; no profile export is needed.
 - `~/.config/mnemosyne/root` (a text file, for tools that read text) and `~/.config/mnemosyne/home` (a symlink, for the paths agents type) are read by tools outside the repo (the dotfiles update, for one). The installer writes them last, and only when they are absent or already name this clone. A regular file or directory at the `home` path is left alone with a warning.
 - A second clone: before it writes anything the installer finds the root that owns the install now: the alias file; else the root that the `~/.claude` links point into; else a clone left at the previous default location that holds `kb/search-kb.sh` (see [Move an existing ~/.agents install to the new location](#move-an-existing-agents-install-to-the-new-location)). When that root is not this clone, the run warns, names both roots and the switch command, and leaves the alias file, the stable symlink, the links and the hooks plugin alone (links that are missing are not created either). A machine with no previous root (a fresh one) is owned by the first clone that installs. Rerunning the owning clone's `install.sh` restores a missing alias file or symlink. <!-- legacy ~/.agents -->
 - A dead alias root: the alias file names a path that is no longer a clone, and no other root owns the install. A plain `install.sh` then changes nothing, prints `[ WARN ] the alias file <alias path> names <dead root>, which is not a clone any more: this clone, <ROOT>, changes nothing. To take over the install here: <ROOT>/install.sh --adopt`, and exits 0 (`--dry-run` the same), so a dotfiles update carries on. `<ROOT>/install.sh --adopt` takes the install over: it sweeps the dangling links and links. The private store of the dead root is not moved.
@@ -68,16 +69,16 @@ Resolution rules:
 
 For a machine that has a live clone at `~/.agents` (the old default) or at any other previous root. Run the new clone's installer with `--adopt`; `~/.agents` stays a possible migration source, never a target. <!-- legacy ~/.agents -->
 
-1. Close every running agent session (Claude Code, OpenCode). A session started from the old clone keeps that clone as its root until it ends.
+1. Close every running agent session (Claude Code, OpenCode, Codex). A session started from the old clone keeps that clone as its root until it ends.
 2. Clone the repo next to the dotfiles repo: `git clone <origin> ~/Code/shell/mnemosyne`.
 3. Preview: `~/Code/shell/mnemosyne/install.sh --adopt --dry-run`. It prints each link it would move and, when the old root has a private store, `would move the private store <old> to <new>`.
 4. Run `~/Code/shell/mnemosyne/install.sh --adopt`.
 5. Verify as in the previous section. The private store (`kb/private`, a git clone) is now in the new clone, with its uncommitted edits and untracked files intact. The old clone's `kb/private` is a symlink to it.
-6. Near the end, the run prints `left behind: the previous clone <path> ...` when that clone still exists, then the list of optional setup steps that are not done ([Set up a new machine](#set-up-a-new-machine), step 5). Delete that clone yourself once no agent session uses it and you have checked that it holds nothing you need. Deleting it removes only the symlink, never the store. The installer never deletes the clone.
+6. Near the end, the run prints `left behind: the previous clone <path> ...` when that clone still exists, then the list of optional setup steps that are not done ([Set up a new machine](#set-up-a-new-machine), step 5). Delete that clone yourself once no agent session uses it and you have checked that it holds nothing you need. Deleting it removes only the symlink, never the store. The installer never deletes the clone. On a machine with Codex, rerun `install.sh` from the new clone after you delete the old one: the Codex skill links are made then.
 
 What `--adopt` does with the private store:
 
-- **Order.** The plan comes first: it checks both locations and, when a move is planned, sets `MNEMOSYNE_PRIVATE_FROM` so `kb/install.sh` does not clone a second, fresh store from `private-url`. The three child installers run next. The move comes after they succeed, then the alias file and the stable symlink change hands.
+- **Order.** The plan comes first: it checks both locations and, when a move is planned, sets `MNEMOSYNE_PRIVATE_FROM` so `kb/install.sh` does not clone a second, fresh store from `private-url`. The child installers run next. The move comes after they succeed, then the alias file and the stable symlink change hands.
 - The old root has `kb/private` as a git clone and the new clone has none: it moves it (`mv` on one filesystem; otherwise a copy to a temporary `kb/private.adopt.*` sibling, a check that the copy matches, then a rename and removal of the old store). Then it puts a symlink at the old root's `kb/private`, so a session that still has the old root writes into the live store and never into a plain directory.
 - A killed copy removes its `kb/private.adopt.*` staging directory (it holds part of the private store). A kill that cannot run that cleanup (`SIGKILL`, a power cut) leaves one: git ignores it, and the next `--adopt` removes it.
 - Both have one: nothing moves and one `WARN` names both paths. Keep one and merge by hand.
@@ -128,7 +129,7 @@ What runs when:
 
 - The SessionStart hook `adapters/claude/hooks/kb-sync-poke.sh` fires on `startup` and `resume` and starts `kb/mnemosyne sync` detached. It prints nothing and never blocks.
 - A run happens at most every 30 minutes per machine. A run inside the interval, or while another run holds the lock, prints `sync: throttled` or `sync: busy` and writes nothing.
-- OpenCode has no session-start hook here. On OpenCode run `kb/mnemosyne sync` by hand or from a shell profile.
+- OpenCode and Codex have no session-start hook here. On them, run `kb/mnemosyne sync` by hand or from a shell profile.
 
 What a run does to each repo:
 
@@ -271,9 +272,10 @@ Pitfalls:
 
 1. Create `skills/<name>/SKILL.md`. Follow a neighbouring skill and track it.
 2. Installer-managed skills (`aws-*`, `amazon-bedrock`, `launch-with-aws`, `signing-in-to-aws`, `synced/`, `.trash/`) share `skills/` but are ignored by name in `.gitignore`. Add any new installer-written skill name there.
-3. On Linux, run `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/install.sh` so `adapters/claude/link-skills.sh` links it. On macOS the whole `skills` directory is one link, so nothing more is needed, unless `~/.claude/skills` is a real directory (an [overlay](#add-a-private-overlay) makes it one): then rerun `install.sh` there too.
-4. The OpenCode installer links `adapters/opencode/skills/`. Every tracked skill in `skills/` needs a relative link there, or `tests/test-install.sh` fails: `ln -s ../../../skills/<name> adapters/opencode/skills/<name>`. Do not copy it: copies drift. OpenCode-only skills are real directories there. Nothing links `adapters/opencode/extra-skills/`: its `jvm` shares a name with one in `adapters/opencode/skills/`, so link one by hand if you need it (see `adapters/opencode/README.md`).
-5. Verify: `bash tests/test-gitignore.sh`, `bash tests/test-install.sh`, and `ls ~/.claude/skills/<name>/SKILL.md`.
+3. On Linux, run `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/install.sh` so `adapters/claude/link-skills.sh` links it. On macOS the whole `skills` directory is one link, so Claude Code needs nothing more, unless `~/.claude/skills` is a real directory (an [overlay](#add-a-private-overlay) makes it one): then rerun `install.sh` there too.
+4. The OpenCode installer links `adapters/opencode/skills/`. Every tracked skill in `skills/` needs a relative link there, or `tests/test-install.sh` fails: `ln -s ../../../skills/<name> adapters/opencode/skills/<name>`. Do not copy it: copies drift. OpenCode-only skills are real directories there. On a machine where `~/.config/opencode/skills` is a real directory, rerun `install.sh` to link a new skill. Nothing links `adapters/opencode/extra-skills/`: its `jvm` shares a name with one in `adapters/opencode/skills/`, so link one by hand if you need it (see `adapters/opencode/README.md`).
+5. Codex: after the skill is tracked, rerun `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/install.sh` on every OS. It links `~/.agents/skills/<name>`.
+6. Verify: `bash tests/test-gitignore.sh`, `bash tests/test-install.sh`, `ls ~/.claude/skills/<name>/SKILL.md` and, with Codex set up, `ls ~/.agents/skills/<name>/SKILL.md`.
 
 ## Add a KB entry
 
@@ -343,8 +345,9 @@ Overrides, paths and removal: [kb/README.md](../kb/README.md) ("Semantic search"
 
 1. `global/AGENTS.md` and `global/persona.md` are the always-loaded text for Claude Code. Edit them there.
 2. `global/` stays harness-neutral. Claude-only text (the delegation rules) lives in `adapters/claude/CLAUDE.md`, which imports the global files with the relative `@../../global/AGENTS.md` and `@../../global/persona.md`. Keep the imports relative: they resolve against the symlink target.
-3. OpenCode does not import `global/`. `~/.config/opencode/AGENTS.md` links to `adapters/opencode/AGENTS.md`, a separate file. Edit it too when a rule applies to both harnesses.
-4. Verify: `bash tests/test-install.sh` (it checks that the `CLAUDE.md` imports resolve).
+3. OpenCode does not import `global/`. `~/.config/opencode/AGENTS.md` links to `adapters/opencode/AGENTS.md`, a separate file. Edit it too when a rule applies to OpenCode.
+4. Codex does not import `global/` either. `AGENTS.md` in the Codex home links to `adapters/codex/AGENTS.md`. Edit it too when a rule applies to Codex.
+5. Verify: `bash tests/test-install.sh` (it checks that the `CLAUDE.md` imports resolve).
 
 ## Add a workspace root to the repo index
 

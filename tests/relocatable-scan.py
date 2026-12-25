@@ -50,6 +50,17 @@ THROWAWAY_MARKER = "# eval throwaway home"
 THROWAWAY_HOME_PREFIX = "kb/evals/tests/"
 THROWAWAY_HOME = re.compile(r'\$HOME/\.agents|~/\.agents')
 
+# Codex's user skills dir lives below that dir by design. In these files only, the exact spelling is exempt, per match.
+CODEX_SKILLS_FILES = (
+    "adapters/codex/install.sh",
+    "adapters/codex/AGENTS.md",
+    "adapters/codex/README.md",
+    "adapters/opencode/README.md",
+    "README.md",
+    "docs/runbooks.md",
+)
+CODEX_SKILLS = re.compile(r'(?:\$HOME"?|~)/\%sagents/skills(?![-\w]|\.\w)' % DOT)
+
 
 def exempt_spans(path, raw):
     if not path.startswith(THROWAWAY_PREFIX):
@@ -70,6 +81,7 @@ def main():
     markers = {}
     legacy_sections = 0
     throwaway = 0
+    codex = 0
     root = os.path.realpath(".")
     for path in paths:
         if path.startswith(SKIP_PREFIXES) or path in SKIP_FILES:
@@ -102,6 +114,10 @@ def main():
             if LEGACY_MARKER in raw and path in LEGACY_MARKER_FILES:
                 markers[path] = markers.get(path, 0) + 1
                 continue
+            skills = list(CODEX_SKILLS.finditer(raw)) if path in CODEX_SKILLS_FILES else []
+            if skills and all(covered(m, skills) for m in matches):
+                codex += 1
+                continue
             spans = exempt_spans(path, raw)
             if spans and all(covered(m, spans) for m in matches):
                 throwaway += 1
@@ -109,8 +125,8 @@ def main():
             print("HIT %s:%d: %s" % (path, number, raw.strip()[:120]))
     print("MARKERS " + " ".join("%s=%d" % (name, markers[name]) for name in sorted(markers)))
     print(
-        "scanned %d files, allowed: %d marker lines, %d lines in legacy sections, %d eval throwaway-home lines"
-        % (scanned, sum(markers.values()), legacy_sections, throwaway)
+        "scanned %d files, allowed: %d marker lines, %d lines in legacy sections, %d eval throwaway-home lines, %d codex skills-dir lines"
+        % (scanned, sum(markers.values()), legacy_sections, throwaway, codex)
     )
 
 

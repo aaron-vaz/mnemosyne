@@ -12,7 +12,9 @@
 │   ├── AGENTS.conventions.md    # Patterns and anti-patterns
 │   └── AGENTS.config.md         # This file - config setup
 ├── settings.json                # OpenCode settings
-├── opencode.json                # Provider config + plugins
+├── opencode.json                # Your own config (not linked)
+├── opencode.jsonc               # npm plugin list, plan/review deny rules
+├── plugins/mnemosyne/           # Agents, default model, MCP
 ├── skills/                      # Custom skills directory
 │   ├── agents-md-validator/
 │   ├── find-skills/
@@ -31,8 +33,12 @@
 |--------|----------|----------------|
 | OpenCode instructions | `~/.config/opencode/AGENTS.md` | `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/opencode/AGENTS.md` |
 | OpenCode skills | `~/.config/opencode/skills` | `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/opencode/skills` |
+| OpenCode plugin | `~/.config/opencode/plugins/mnemosyne` | `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/opencode/plugin` |
+| npm plugin list, deny rules | `~/.config/opencode/opencode.jsonc` | `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/opencode/opencode.jsonc` |
 
-**mnemosyne repo:** `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}` (OpenCode config in `adapters/opencode`). `install.sh` links individual files and the `skills`, `snippet` and `learnings` directories; `~/.config/opencode` itself is a real directory.
+A real `~/.config/opencode/skills` directory gets one link per skill instead.
+
+**mnemosyne repo:** `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}` (OpenCode config in `adapters/opencode`). `install.sh` links individual files and the `plugins/mnemosyne`, `skills`, `snippet` and `learnings` directories; `~/.config/opencode` itself is a real directory.
 
 ## SETUP (ONE-TIME)
 
@@ -59,22 +65,33 @@ git push
 
 ## PLUGIN CONFIGURATION
 
-### opencode.json
+### opencode.jsonc
 
 ```json
 {
-  "provider": { "go": { "name": "go" } },
-  "plugin": [
-    "cc-safety-net",
-    "envsitter-guard",
-    "opencode-worktree",
-    "opencode-notify",
-    "tokenscope"
-  ]
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["cc-safety-net", "envsitter-guard", "opencode-notify"],
+  "agents": {
+    "plan": {
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "*", "effect": "deny" }
+      ]
+    },
+    "review": {
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "webfetch", "resource": "*", "effect": "deny" },
+        { "action": "todowrite", "resource": "*", "effect": "deny" }
+      ]
+    }
+  }
 }
 ```
 
-
+The mnemosyne plugin (`plugins/mnemosyne`) sets agents, the default model and MCP: see `adapters/opencode/README.md`.
 
 ## COMMANDS REFERENCE
 
@@ -101,14 +118,14 @@ git worktree remove <path>
 | Symlink broken | Re-run `install.sh` |
 | Config not loading | Check symlink with `ls -la ~/.config/opencode` |
 | Skills not found | Verify `~/.config/opencode/skills/` exists |
-| Wrong model used | Check `opencode.json` mode configuration |
+| Wrong model used | Check your `opencode.json`, then `plugin/index.js` |
 
 ## FILES TO EDIT
 
 | What to Change | File |
 |----------------|------|
 | Global instructions | `AGENTS.md` |
-| Agent/model config | `AGENTS.agents.md` |
-| Plugin settings | `opencode.json` |
+| Agent/model config | `plugin/index.js` |
+| npm plugin list, deny rules | `opencode.jsonc` |
 | OpenCode settings | `settings.json` |
 | Add custom skill | `skills/<name>/SKILL.md` |

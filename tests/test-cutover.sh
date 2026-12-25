@@ -5,7 +5,7 @@
 set -euo pipefail
 
 # Events log off: no child process may write to the real HOME's monitor state.
-unset KB_EVENT_ACTOR KB_SESSION_ID KB_LEARN_CHILD CLAUDECODE KB_EVENTS_TS KB_EVENTS_LOG
+unset KB_EVENT_ACTOR KB_SESSION_ID KB_LEARN_CHILD CLAUDECODE KB_EVENTS_TS KB_EVENTS_LOG CODEX_HOME
 export KB_EVENTS=off
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -55,8 +55,11 @@ tree_list () { # listing of a tree: names and link targets, without .git interna
 links_list () { # path -> target of every harness link
   local h="$1" d
   {
-    for d in "$h/.claude" "$h/.opencode" "$h/.config/opencode"; do
+    for d in "$h/.claude" "$h/.codex" "$h/.opencode" "$h/.config/opencode"; do
       if [[ -d "$d" ]]; then find "$d" -maxdepth 1 -type l; fi
+    done
+    for d in "$h/.config/opencode/plugins" "$h/.config/opencode/skills"; do
+      if [[ -d "$d" && ! -L "$d" ]]; then find "$d" -maxdepth 1 -type l; fi
     done
     if [[ -L "$h/.mcp.json" ]]; then echo "$h/.mcp.json"; fi
   } | sort | while IFS= read -r p; do echo "$p -> $(readlink "$p")"; done
@@ -110,7 +113,7 @@ build_world () { # home, dotfiles dir
 }
 
 # Shapes seen on the live machine: real opencode dirs holding nested links into the old root,
-# a user file next to them, installer content in the old skills dir, and a regular opencode.json.
+# a user file next to them, installer content in the old skills dir, and regular opencode.json and settings.json.
 live_shapes () { # home, dotfiles dir
   local h="$1" dot="$2" o="$1/.config/opencode"
   rm -f "$o/skills" "$o/snippet" "$o/opencode.json"
@@ -119,6 +122,14 @@ live_shapes () { # home, dotfiles dir
   ln -s "$dot/opencode/.opencode/snippet" "$o/snippet/snippet"
   echo '{"mine":true}' > "$o/snippet/config.jsonc"
   echo '{"omarchy":true}' > "$o/opencode.json"
+  rm -f "$o/settings.json"
+  echo '{"mine-settings":true}' > "$o/settings.json"
+  mkdir -p "$o/skills/my-skill"
+  echo '# mine' > "$o/skills/my-skill/SKILL.md"
+  ln -s "$h/.agents/skills/aws-foo" "$o/skills/my-link"
+  ln -s "$dot/opencode/.opencode/skills/rex" "$o/skills/rex"
+  mkdir -p "$h/.codex"
+  printf 'my codex notes\n\nno final newline' > "$h/.codex/AGENTS.md"
   mkdir -p "$dot/claude/.claude/skills/synced/x" "$dot/claude/.claude/skills/.trash/y"
   echo 'synced' > "$dot/claude/.claude/skills/synced/x/f"
   echo 'trash' > "$dot/claude/.claude/skills/.trash/y/f"
@@ -132,6 +143,8 @@ expect_link () { # link path, expected target
 H="$TMP/homeA"; DOT="$TMP/dotA"
 build_world "$H" "$DOT"
 live_shapes "$H" "$DOT"
+cp "$H/.codex/AGENTS.md" "$TMP/codex-agents.orig"
+cp "$H/.config/opencode/opencode.json" "$TMP/opencode-json.orig"
 PRIV_HEAD=$(git_t -C "$H/.agents/kb/private" rev-parse HEAD)
 OLD_AGENTS=$(tree_list "$H/.agents")
 OLD_LINKS=$(links_list "$H")
@@ -190,9 +203,16 @@ check 'real opencode snippet dir stays a dir' bash -c "[[ -d '$H/.config/opencod
 same 'user file in snippet/ untouched' '{"mine":true}' "$(cat "$H/.config/opencode/snippet/config.jsonc")"
 same 'nested link in skills/ untouched' "$DOT/opencode/.opencode/skills" "$(readlink "$H/.config/opencode/skills/skills")"
 check 'verify warned about the real dirs' grep -q 'WARN: .*/.config/opencode/snippet is a real file or directory' "$TMP/run.out"
-check 'verify warned about the nested link' grep -q 'left pointing into the old root' "$TMP/run.out"
-same 'opencode.json moved aside' '{"omarchy":true}' "$(cat "$H/.config/opencode/opencode.json.pre-mnemosyne")"
-check 'moved-aside recorded' grep -qF "$H/.config/opencode/opencode.json	$H/.config/opencode/opencode.json.pre-mnemosyne" "$META/moved-aside.tsv"
+check 'verify warned about the nested link' grep -q 'WARN: .*/opencode/skills/skills -> .* left pointing into the old root' "$TMP/run.out"
+check 'user opencode.json untouched' cmp "$TMP/opencode-json.orig" "$H/.config/opencode/opencode.json"
+check 'user opencode.json still a regular file' test ! -L "$H/.config/opencode/opencode.json"
+same 'no opencode.json backup' '' "$(find "$H/.config/opencode" -name 'opencode.json.pre-mnemosyne*')"
+same 'settings.json moved aside' '{"mine-settings":true}' "$(cat "$H/.config/opencode/settings.json.pre-mnemosyne")"
+check 'moved-aside recorded' grep -qF "$H/.config/opencode/settings.json	$H/.config/opencode/settings.json.pre-mnemosyne" "$META/moved-aside.tsv"
+same 'user skill in skills/ untouched' '# mine' "$(cat "$H/.config/opencode/skills/my-skill/SKILL.md")"
+same 'user link into ~/.agents/skills untouched' "$H/.agents/skills/aws-foo" "$(readlink "$H/.config/opencode/skills/my-link")"
+check 'codex AGENTS.md moved aside' cmp "$TMP/codex-agents.orig" "$H/.codex/AGENTS.md.pre-mnemosyne"
+check 'codex move recorded' grep -qF "$H/.codex/AGENTS.md	$H/.codex/AGENTS.md.pre-mnemosyne" "$META/moved-aside.tsv"
 
 
 C="$A/adapters/claude"
@@ -214,12 +234,18 @@ fi
 expect_link "$H/.claude/kb" "$A/kb"
 expect_link "$H/.mcp.json" "$C/mcp.json"
 expect_link "$H/.opencode/kb" "$A/kb"
-for f in AGENTS.md settings.json opencode.json; do expect_link "$H/.config/opencode/$f" "$A/adapters/opencode/$f"; done
+for f in AGENTS.md settings.json opencode.jsonc; do expect_link "$H/.config/opencode/$f" "$A/adapters/opencode/$f"; done
+expect_link "$H/.config/opencode/plugins/mnemosyne" "$A/adapters/opencode/plugin"
+for skill in "$A"/adapters/opencode/skills/*; do
+  [[ -e "$skill" ]] || continue
+  expect_link "$H/.config/opencode/skills/${skill##*/}" "$skill"
+done
+expect_link "$H/.codex/AGENTS.md" "$A/adapters/codex/AGENTS.md"
 check 'no ~/.claude/AGENTS.md' test ! -e "$H/.claude/AGENTS.md"
 check 'no ~/.claude/AGENTS.md link' test ! -L "$H/.claude/AGENTS.md"
 check 'no ~/.claude/.gitignore link' test ! -L "$H/.claude/.gitignore"
 same 'regular file in ~/.claude untouched' mine "$(cat "$H/.claude/command-log.txt")"
-same 'no link into the old dotfiles left' '0' "$(links_list "$H" | grep -c "$DOT" || true)"
+same 'only the nested user link still points into the old dotfiles' "$H/.config/opencode/skills/skills -> $DOT/opencode/.opencode/skills" "$(links_list "$H" | grep "$DOT" || true)"
 check 'old dotfiles untouched' test -f "$DOT/claude/.claude/settings.json"
 check 'search-kb works in the new tree' bash -c "'$A/kb/search-kb.sh' --no-private --type feedback --brief | grep -q ."
 
@@ -236,15 +262,147 @@ check 'new tree kept its search script' test -f "$FAILED/kb/search-kb.sh"
 same 'old private store HEAD back' "$PRIV_HEAD" "$(git_t -C "$H/.agents/kb/private" rev-parse HEAD)"
 check 'pre-move dir consumed' test ! -e "$PRE"
 same '~/.mcp.json original target back' "$H/.claude/mcp.json" "$(readlink "$H/.mcp.json")"
-check 'opencode.json is a regular file again' bash -c "[[ -f '$H/.config/opencode/opencode.json' && ! -L '$H/.config/opencode/opencode.json' ]]"
-same 'opencode.json content restored' '{"omarchy":true}' "$(cat "$H/.config/opencode/opencode.json")"
-check 'no .pre-mnemosyne left' test ! -e "$H/.config/opencode/opencode.json.pre-mnemosyne"
+check 'opencode.json is still a regular file' bash -c "[[ -f '$H/.config/opencode/opencode.json' && ! -L '$H/.config/opencode/opencode.json' ]]"
+check 'opencode.json unchanged after rollback' cmp "$TMP/opencode-json.orig" "$H/.config/opencode/opencode.json"
+same 'settings.json content restored' '{"mine-settings":true}' "$(cat "$H/.config/opencode/settings.json")"
+same 'no .pre-mnemosyne left' '' "$(find "$H/.config/opencode" -name '*.pre-mnemosyne*')"
+check 'plugin link gone' test ! -L "$H/.config/opencode/plugins/mnemosyne"
+check 'opencode.jsonc link gone' test ! -L "$H/.config/opencode/opencode.jsonc"
+check 'installer-created plugins dir gone' test ! -e "$H/.config/opencode/plugins"
+check 'per-skill link gone' test ! -L "$H/.config/opencode/skills/deslop"
+same 'user skill still there' '# mine' "$(cat "$H/.config/opencode/skills/my-skill/SKILL.md")"
+same 'user link into ~/.agents/skills still there' "$H/.agents/skills/aws-foo" "$(readlink "$H/.config/opencode/skills/my-link")"
+check 'codex AGENTS.md is a regular file again' bash -c "[[ -f '$H/.codex/AGENTS.md' && ! -L '$H/.codex/AGENTS.md' ]]"
+check 'codex AGENTS.md restored byte for byte' cmp "$TMP/codex-agents.orig" "$H/.codex/AGENTS.md"
+same 'no codex .pre-mnemosyne left' '' "$(find "$H/.codex" -name '*.pre-mnemosyne*')"
 same 'user file in snippet/ still untouched' '{"mine":true}' "$(cat "$H/.config/opencode/snippet/config.jsonc")"
 same 'nested link in snippet/ still untouched' "$DOT/opencode/.opencode/snippet" "$(readlink "$H/.config/opencode/snippet/snippet")"
 check 'old skills content intact' test -f "$DOT/claude/.claude/skills/synced/x/f"
 check 'old ~/.claude/AGENTS.md link is back' test "$(readlink "$H/.claude/AGENTS.md")" = "$DOT/claude/.claude/AGENTS.md"
 HOME="$H" "$META/rollback.sh" "$META" > "$TMP/rb2.out" 2>&1 || fail 'second rollback exited non-zero'
 check 'second rollback is a no-op' grep -q 'already rolled back' "$TMP/rb2.out"
+
+echo '== a foreign codex AGENTS.md link is kept'
+HF="$TMP/homeF"; build_world "$HF" "$TMP/dotF"
+mkdir -p "$HF/.codex"
+echo 'elsewhere' > "$TMP/codex-foreign.md"
+ln -s "$TMP/codex-foreign.md" "$HF/.codex/AGENTS.md"
+HOME="$HF" "$ROOT/cutover.sh" --source "$SRC" --skip-claude-check > "$TMP/f.out" 2>&1 || { fail 'cutover with a foreign codex link failed'; tail -20 "$TMP/f.out"; }
+check 'cutover passed' grep -q '^cutover OK' "$TMP/f.out"
+check 'verify warned about the foreign codex link' grep -q 'WARN: .*/.codex/AGENTS.md is a link to' "$TMP/f.out"
+same 'foreign codex link kept' "$TMP/codex-foreign.md" "$(readlink "$HF/.codex/AGENTS.md")"
+META_F=$(ls -d "$HF"/.agents-cutover-* | head -1)
+check 'foreign codex link recorded' grep -qF "$HF/.codex/AGENTS.md	$TMP/codex-foreign.md" "$META_F/links.tsv"
+HOME="$HF" "$META_F/rollback.sh" "$META_F" > "$TMP/f-rb.out" 2>&1 || fail 'rollback with a foreign codex link failed'
+same 'foreign codex link still there after rollback' "$TMP/codex-foreign.md" "$(readlink "$HF/.codex/AGENTS.md")"
+
+run_world () { # name, home: cutover, then rollback; sets META_W
+  HOME="$2" "$ROOT/cutover.sh" --source "$SRC" --skip-claude-check > "$TMP/$1.out" 2>&1 || { fail "cutover failed ($1)"; tail -20 "$TMP/$1.out"; }
+  check "cutover passed ($1)" grep -q '^cutover OK' "$TMP/$1.out"
+  META_W=$(ls -d "$2"/.agents-cutover-* | head -1)
+}
+roll_world () { # name, home
+  HOME="$2" "$META_W/rollback.sh" "$META_W" > "$TMP/$1-rb.out" 2>&1 || { fail "rollback failed ($1)"; tail -20 "$TMP/$1-rb.out"; }
+}
+
+echo '== the user'"'"'s own opencode.jsonc, plugin and skill are kept'
+HJ="$TMP/homeJ"; build_world "$HJ" "$TMP/dotJ"
+OJ="$HJ/.config/opencode"
+rm "$OJ/skills"
+mkdir -p "$OJ/plugins" "$OJ/skills/rex"
+echo '# my rex' > "$OJ/skills/rex/SKILL.md"
+echo 'export default {}' > "$OJ/plugins/other.js"
+echo '{"mine":1}' > "$OJ/opencode.jsonc"
+cp "$OJ/opencode.jsonc" "$TMP/jsonc.orig"
+run_world j "$HJ"
+check 'verify warned about the own opencode.jsonc' grep -q 'WARN: .*/opencode/opencode.jsonc is a real file' "$TMP/j.out"
+check 'verify warned about the own skill' grep -q 'WARN: .*/opencode/skills/rex is a real file' "$TMP/j.out"
+check 'opencode.jsonc unchanged after cutover' cmp "$TMP/jsonc.orig" "$OJ/opencode.jsonc"
+check 'plugin linked next to the own one' test -L "$OJ/plugins/mnemosyne"
+roll_world j "$HJ"
+check 'opencode.jsonc unchanged after rollback' cmp "$TMP/jsonc.orig" "$OJ/opencode.jsonc"
+check 'own opencode.jsonc not a link' test ! -L "$OJ/opencode.jsonc"
+check 'own plugin survives rollback' test -f "$OJ/plugins/other.js"
+check 'our plugin link gone' test ! -L "$OJ/plugins/mnemosyne"
+same 'own skill kept' '# my rex' "$(cat "$OJ/skills/rex/SKILL.md")"
+
+echo '== an existing empty plugins dir survives rollback'
+HK="$TMP/homeK"; build_world "$HK" "$TMP/dotK"
+mkdir -p "$HK/.config/opencode/plugins"
+run_world k "$HK"
+check 'plugin linked' test -L "$HK/.config/opencode/plugins/mnemosyne"
+roll_world k "$HK"
+check 'plugin link gone' test ! -L "$HK/.config/opencode/plugins/mnemosyne"
+check 'empty plugins dir kept' test -d "$HK/.config/opencode/plugins"
+
+echo '== foreign opencode links are kept'
+HL="$TMP/homeL"; build_world "$HL" "$TMP/dotL"
+OL="$HL/.config/opencode"
+mkdir -p "$TMP/elsewhere" "$OL/plugins"
+rm "$OL/skills"
+ln -s "$TMP/elsewhere" "$OL/skills"
+ln -s "$TMP/elsewhere" "$OL/plugins/mnemosyne"
+ln -s "$TMP/elsewhere/mine.jsonc" "$OL/opencode.jsonc"
+run_world l "$HL"
+for p in skills plugins/mnemosyne opencode.jsonc; do
+  check "verify warned about the foreign $p link" grep -q "WARN: .*/opencode/$p is a link to" "$TMP/l.out"
+done
+roll_world l "$HL"
+same 'foreign skills link kept' "$TMP/elsewhere" "$(readlink "$OL/skills")"
+same 'foreign plugin link kept' "$TMP/elsewhere" "$(readlink "$OL/plugins/mnemosyne")"
+same 'foreign jsonc link kept' "$TMP/elsewhere/mine.jsonc" "$(readlink "$OL/opencode.jsonc")"
+
+echo '== a plugins path that is not a directory is kept'
+HN="$TMP/homeN"; build_world "$HN" "$TMP/dotN"
+echo 'mine' > "$HN/.config/opencode/plugins"
+run_world n "$HN"
+check 'verify warned about the plugins file' grep -q 'WARN: .*/opencode/plugins is not a directory' "$TMP/n.out"
+roll_world n "$HN"
+same 'plugins file kept' 'mine' "$(cat "$HN/.config/opencode/plugins")"
+
+# root ignores the modes
+if [[ "$(id -u)" != 0 ]]; then
+  echo '== unwritable opencode plugins and skills dirs warn'
+  HU="$TMP/homeU"; build_world "$HU" "$TMP/dotU"
+  OU="$HU/.config/opencode"
+  rm "$OU/skills"
+  mkdir -p "$OU/plugins" "$OU/skills"
+  ln -s "$TMP/dotU/opencode/.opencode/skills/rex" "$OU/skills/rex"
+  ln -s "$TMP/dotU/opencode/.opencode/plugin" "$OU/plugins/mnemosyne"
+  chmod 555 "$OU/plugins" "$OU/skills"
+  OLD_U=$(links_list "$HU")
+  run_world u "$HU"
+  same 'old-root skill link untouched' "$TMP/dotU/opencode/.opencode/skills/rex" "$(readlink "$OU/skills/rex")"
+  same 'old-root plugin link untouched' "$TMP/dotU/opencode/.opencode/plugin" "$(readlink "$OU/plugins/mnemosyne")"
+  check 'verify warned about the old-root skill link' grep -q 'WARN: .*/opencode/skills/rex -> .* left pointing into the old root' "$TMP/u.out"
+  check 'verify warned about the old-root plugin link' grep -q 'WARN: .*/opencode/plugins/mnemosyne -> .* left pointing into the old root' "$TMP/u.out"
+  check 'verify warned about the unwritable plugins dir' grep -q 'WARN: .*/opencode/plugins is not writable; plugin not linked' "$TMP/u.out"
+  check 'verify warned about the unwritable skills dir' grep -q 'WARN: .*/opencode/skills is not writable; skills not linked' "$TMP/u.out"
+  roll_world u "$HU"
+  same 'links as before after rollback (unwritable dirs)' "$OLD_U" "$(links_list "$HU")"
+  check 'unwritable dirs survive rollback' test -d "$OU/plugins" -a -d "$OU/skills"
+  chmod 755 "$OU/plugins" "$OU/skills"
+fi
+
+echo '== a link to a wrong mnemosyne root fails the verify'
+HW="$TMP/homeW"; build_world "$HW" "$TMP/dotW"
+mkdir -p "$TMP/wrong/adapters/opencode"
+echo '{}' > "$TMP/wrong/adapters/opencode/opencode.jsonc"
+ln -s "$TMP/wrong/adapters/opencode/opencode.jsonc" "$HW/.config/opencode/opencode.jsonc"
+if HOME="$HW" "$ROOT/cutover.sh" --source "$SRC" --skip-claude-check > "$TMP/w.out" 2>&1; then fail 'cutover passed with a wrong-root link'; else pass 'cutover failed'; fi
+check 'verify failed on the wrong-root link' grep -q 'FAIL: .*/opencode/opencode.jsonc should resolve to' "$TMP/w.out"
+
+echo '== a codex AGENTS.md directory is kept'
+HCD="$TMP/homeCD"; build_world "$HCD" "$TMP/dotCD"
+mkdir -p "$HCD/.codex/AGENTS.md"
+echo 'mine' > "$HCD/.codex/AGENTS.md/keep"
+HOME="$HCD" "$ROOT/cutover.sh" --source "$SRC" --skip-claude-check > "$TMP/cd.out" 2>&1 || { fail 'cutover with a codex AGENTS.md directory failed'; tail -20 "$TMP/cd.out"; }
+check 'cutover passed' grep -q '^cutover OK' "$TMP/cd.out"
+check 'verify warned about the codex directory' grep -q 'WARN: .*/.codex/AGENTS.md is a directory' "$TMP/cd.out"
+same 'codex directory kept' 'mine' "$(cat "$HCD/.codex/AGENTS.md/keep")"
+META_CD=$(ls -d "$HCD"/.agents-cutover-* | head -1)
+HOME="$HCD" "$META_CD/rollback.sh" "$META_CD" > "$TMP/cd-rb.out" 2>&1 || { fail 'rollback with a codex AGENTS.md directory failed'; tail -20 "$TMP/cd-rb.out"; }
+same 'codex directory still there after rollback' 'mine' "$(cat "$HCD/.codex/AGENTS.md/keep")"
 
 echo '== rollback refuses when the backup is gone'
 H2="$TMP/homeG"; build_world "$H2" "$TMP/dotG"

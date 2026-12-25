@@ -4,7 +4,7 @@ For agents working IN this repo. The instructions every session loads are `globa
 
 ## Project
 
-Home of the AI agent setup: harness-neutral instructions (`global/`), a knowledge base (`kb/`), skills (`skills/`) and adapters for Claude Code and OpenCode (`adapters/`). The repo is cloned next to the dotfiles repo, `~/Code/shell/mnemosyne` by default, on every machine (never in `~/.agents`; [docs/runbooks.md#where-mnemosyne-lives-and-how-to-move-it](docs/runbooks.md#where-mnemosyne-lives-and-how-to-move-it)), and `install.sh` links the harness configs to it and keeps `~/.config/mnemosyne/home` pointing at it. Layout: [README.md](README.md). <!-- legacy ~/.agents -->
+Home of the AI agent setup: harness-neutral instructions (`global/`), a knowledge base (`kb/`), skills (`skills/`) and adapters for Claude Code, OpenCode and Codex (`adapters/`). The repo is cloned next to the dotfiles repo, `~/Code/shell/mnemosyne` by default, on every machine (never in `~/.agents`; [docs/runbooks.md#where-mnemosyne-lives-and-how-to-move-it](docs/runbooks.md#where-mnemosyne-lives-and-how-to-move-it)), and `install.sh` links the harness configs to it and keeps `~/.config/mnemosyne/home` pointing at it. Layout: [README.md](README.md). <!-- legacy ~/.agents -->
 
 ## Routing
 
@@ -31,6 +31,7 @@ Home of the AI agent setup: harness-neutral instructions (`global/`), a knowledg
 | Change Claude Code config, agents or rules | [adapters/claude/AGENTS.md](adapters/claude/AGENTS.md) |
 | Change a Claude Code mod (subagent rows, the health row and `/mnemosyne` pane) | [docs/runbooks.md#change-a-claude-code-mod](docs/runbooks.md#change-a-claude-code-mod) |
 | Change OpenCode config | [adapters/opencode/README.md](adapters/opencode/README.md) |
+| Change Codex config | [adapters/codex/README.md](adapters/codex/README.md) |
 | Guard a public repo against leaks | [docs/runbooks.md#add-a-public-repo-to-the-leak-guard](docs/runbooks.md#add-a-public-repo-to-the-leak-guard) |
 | Understand a leak check block | [docs/runbooks.md#read-a-leak-check-block](docs/runbooks.md#read-a-leak-check-block) |
 | Add a built-in or a private leak pattern | [docs/runbooks.md#add-a-leak-pattern](docs/runbooks.md#add-a-leak-pattern) |

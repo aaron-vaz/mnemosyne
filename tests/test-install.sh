@@ -9,12 +9,35 @@ export KB_EVENTS=off
 export MNEMOSYNE_SYNC=off
 
 export GIT_CONFIG_NOSYSTEM=1
+unset CODEX_HOME
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 PASS=0
 FAIL=0
 TMP=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$TMP"' EXIT
+
+# The real binary, resolved before PATH changes and past any version-manager shim.
+NODE=$(node -p process.execPath 2>/dev/null || true)
+
+# PATH with any real `codex` hidden: a directory that holds one is replaced by links to everything else in it.
+codex_free_path () { # scratch dir
+  local dir entry out="" n=0 IFS=:
+  for dir in $PATH; do
+    if [[ -e "$dir/codex" ]]; then
+      n=$((n + 1))
+      mkdir -p "$1/$n"
+      for entry in "$dir"/*; do
+        [[ "${entry##*/}" == codex ]] || ln -s "$entry" "$1/$n/"
+      done
+      dir="$1/$n"
+    fi
+    out="$out${out:+:}$dir"
+  done
+  printf '%s' "$out"
+}
+PATH=$(codex_free_path "$TMP/no-codex")
+export PATH
 
 pass () { PASS=$((PASS + 1)); echo "  PASS: $1"; }
 fail () { FAIL=$((FAIL + 1)); echo "  FAIL: $1"; }
@@ -26,7 +49,7 @@ check () { # description, command...
 if command -v shellcheck >/dev/null 2>&1; then
   check 'shellcheck' shellcheck "$ROOT/install.sh" "$ROOT/adapters/claude/install.sh" \
     "$ROOT/adapters/claude/link-skills.sh" \
-    "$ROOT/adapters/claude/link-items.sh" "$ROOT/adapters/claude/overlay-lib.sh" "$ROOT/kb/clone.sh" "$ROOT/adapters/opencode/install.sh" "$ROOT/kb/install.sh" \
+    "$ROOT/adapters/claude/link-items.sh" "$ROOT/adapters/claude/overlay-lib.sh" "$ROOT/kb/clone.sh" "$ROOT/adapters/opencode/install.sh" "$ROOT/adapters/codex/install.sh" "$ROOT/kb/install.sh" \
     "$ROOT/kb/leakcheck/leakcheck-install"
 else
   echo '  shellcheck not installed, skipped'
@@ -137,7 +160,9 @@ expect_link "$H1/.claude/kb" "$A/kb"
 expect_link "$H1/.mcp.json" "$C/mcp.json"
 expect_link "$H1/.opencode/kb" "$A/kb"
 O="$A/adapters/opencode"
-for f in AGENTS.md settings.json opencode.json; do expect_link "$H1/.config/opencode/$f" "$O/$f"; done
+for f in AGENTS.md settings.json opencode.jsonc; do expect_link "$H1/.config/opencode/$f" "$O/$f"; done
+expect_link "$H1/.config/opencode/plugins/mnemosyne" "$O/plugin"
+check 'opencode.json is not linked' test ! -e "$H1/.config/opencode/opencode.json" -a ! -L "$H1/.config/opencode/opencode.json"
 for d in skills snippet learnings; do expect_link "$H1/.config/opencode/$d" "$O/$d"; done
 for d in sessions learnings logs ideas costs; do check "~/.claude/$d exists" test -d "$H1/.claude/$d"; done
 check 'no ~/.claude/AGENTS.md' test ! -e "$H1/.claude/AGENTS.md"
@@ -910,6 +935,601 @@ mkdir -p "$HR/.claude/skills"
 run_install "$HR" "$TMP/realskills.out"
 CR=$(cd "$HR/Code/shell/mnemosyne" && pwd -P)
 expect_link "$HR/.claude/skills/$BASE_SKILL" "$CR/skills/$BASE_SKILL"
+
+echo '== codex: dry run, install, second run'
+DOT=.agents
+codex_home () { # home: a copy of the repo and an empty Codex home; sets CX to the clone
+  make_home "$1"
+  mkdir -p "$1/.codex"
+  CX=$(cd "$1/Code/shell/mnemosyne" && pwd -P)
+}
+codex_run () { # home, output file, extra args: the adapter alone
+  local home="$1" out="$2"; shift 2
+  HOME="$home" "$home/Code/shell/mnemosyne/adapters/codex/install.sh" "$@" > "$out" 2>&1
+}
+codex_ends_installed () { # label, output file
+  check "codex: $1: ends with the success line" bash -c 'tail -n 1 "$1" | grep -q "OK.*codex configuration installed"' _ "$2"
+}
+codex_not_installed () { # label, output file
+  check "codex: $1: no success line" bash -c '! grep -q "codex configuration installed" "$1"' _ "$2"
+  check "codex: $1: warns that it is not fully installed" grep -q 'WARN.*codex configuration not fully installed (see above)' "$2"
+}
+HX="$TMP/codex1"
+codex_home "$HX"
+before=$(snapshot "$HX")
+codex_run "$HX" "$TMP/cx-dry.out" --dry-run || fail 'codex dry run failed'
+if [[ "$before" == "$(snapshot "$HX")" ]]; then pass 'codex: dry run changes nothing'; else fail 'codex: dry run changed the filesystem'; fi
+check 'codex: dry run prints would link' grep -qF "would link $HX/.codex/AGENTS.md" "$TMP/cx-dry.out"
+HOME="$HX" "$CX/install.sh" > "$TMP/cx-run1.out" 2>&1 || fail 'install.sh failed with a Codex home'
+expect_link "$HX/.codex/AGENTS.md" "$CX/adapters/codex/AGENTS.md"
+for skill in "$CX"/skills/*/SKILL.md; do
+  skill="${skill%/SKILL.md}"
+  expect_link "$HX/$DOT/skills/$(basename "$skill")" "$skill"
+done
+before=$(snapshot "$HX/$DOT"; snapshot "$HX/.codex")
+codex_run "$HX" "$TMP/cx-run2.out" || fail 'codex second run failed'
+check 'codex: second run changes nothing' test "$before" = "$(snapshot "$HX/$DOT"; snapshot "$HX/.codex")"
+check 'codex: second run has no WARN' bash -c '! grep -q WARN "$1"' _ "$TMP/cx-run2.out"
+check 'codex: adapter AGENTS.md is far below the 32 KiB cap' test "$(wc -c < "$ROOT/adapters/codex/AGENTS.md")" -lt 4096
+
+echo '== codex: files and links that are already there'
+HY="$TMP/codex2"
+codex_home "$HY"
+mkdir -p "$HY/$DOT/skills/deslop"
+echo theirs > "$HY/$DOT/skills/deslop/SKILL.md"
+echo mine > "$HY/.codex/AGENTS.md"
+touch "$HY/.codex/AGENTS.override.md"
+ln -s /gone/other/thing "$HY/$DOT/skills/rex"
+ln -s "/gone/old/$DOT/other" "$HY/$DOT/skills/pickup"
+ln -s /gone/clone/skills/checkpoint "$HY/$DOT/skills/checkpoint"
+ln -s "$CX/skills/removed-skill" "$HY/$DOT/skills/removed-skill"
+codex_run "$HY" "$TMP/cx-keep.out" || fail 'codex install failed beside foreign entries'
+codex_ends_installed 'skipped foreign entries' "$TMP/cx-keep.out"
+check 'codex: a plain AGENTS.md is moved aside with its content' test "$(cat "$HY/.codex/AGENTS.md.pre-mnemosyne")" = mine
+expect_link "$HY/.codex/AGENTS.md" "$CX/adapters/codex/AGENTS.md"
+check 'codex: warns of AGENTS.override.md' grep -q 'WARN.*AGENTS.override.md exists' "$TMP/cx-keep.out"
+check 'codex: a foreign skill dir stays' test "$(cat "$HY/$DOT/skills/deslop/SKILL.md")" = theirs -a ! -L "$HY/$DOT/skills/deslop"
+check 'codex: a foreign skill dir warns' grep -qF "$HY/$DOT/skills/deslop exists and is not a symlink" "$TMP/cx-keep.out"
+check 'codex: a foreign dangling link stays' test "$(readlink "$HY/$DOT/skills/rex")" = /gone/other/thing
+check 'codex: a dangling link below another tool old dir stays' test "$(readlink "$HY/$DOT/skills/pickup")" = "/gone/old/$DOT/other"
+expect_link "$HY/$DOT/skills/checkpoint" "$CX/skills/checkpoint"
+check 'codex: the link of a removed skill is dropped' test ! -L "$HY/$DOT/skills/removed-skill"
+rm "$HY/.codex/AGENTS.md"
+ln -s /gone/other/AGENTS.md "$HY/.codex/AGENTS.md"
+codex_run "$HY" "$TMP/cx-foreign.out" || fail 'codex install failed with a foreign AGENTS.md link'
+codex_ends_installed 'a foreign AGENTS.md link' "$TMP/cx-foreign.out"
+check 'codex: a foreign AGENTS.md link stays' test "$(readlink "$HY/.codex/AGENTS.md")" = /gone/other/AGENTS.md
+check 'codex: a foreign AGENTS.md link warns' grep -qF "AGENTS.md is a symlink to /gone/other/AGENTS.md" "$TMP/cx-foreign.out"
+rm "$HY/.codex/AGENTS.md"
+echo again > "$HY/.codex/AGENTS.md"
+codex_run "$HY" "$TMP/cx-again.out" || fail 'codex install failed with a second plain AGENTS.md'
+check 'codex: an older backup is not overwritten' test "$(cat "$HY/.codex/AGENTS.md.pre-mnemosyne")" = mine
+check 'codex: the new backup has a timestamp' test "$(cat "$HY"/.codex/AGENTS.md.pre-mnemosyne.*)" = again
+
+echo '== codex: CODEX_HOME, no Codex, a codex command without a home'
+HZ="$TMP/codex3"
+make_home "$HZ"
+CZ=$(cd "$HZ/Code/shell/mnemosyne" && pwd -P)
+before=$(snapshot "$HZ")
+codex_run "$HZ" "$TMP/cx-none.out" || fail 'codex install failed with no Codex'
+check 'codex: no-op without a home or a command' test "$before" = "$(snapshot "$HZ")"
+check 'codex: says skipped' grep -q 'codex not set up, skipped' "$TMP/cx-none.out"
+mkdir -p "$TMP/codexbin"
+printf '#!/bin/sh\n' > "$TMP/codexbin/codex"
+chmod +x "$TMP/codexbin/codex"
+before=$(snapshot "$HZ")
+PATH="$TMP/codexbin:$PATH" codex_run "$HZ" "$TMP/cx-cmd-dry.out" --dry-run || fail 'codex dry run failed with a command'
+check 'codex: dry run with a command creates nothing' test "$before" = "$(snapshot "$HZ")"
+PATH="$TMP/codexbin:$PATH" codex_run "$HZ" "$TMP/cx-cmd.out" || fail 'codex install failed with a command'
+expect_link "$HZ/.codex/AGENTS.md" "$CZ/adapters/codex/AGENTS.md"
+HW="$TMP/codex4"
+make_home "$HW"
+CW=$(cd "$HW/Code/shell/mnemosyne" && pwd -P)
+mkdir -p "$TMP/codex-elsewhere"
+CODEX_HOME="$TMP/codex-elsewhere" codex_run "$HW" "$TMP/cx-env.out" || fail 'codex install failed with CODEX_HOME'
+expect_link "$TMP/codex-elsewhere/AGENTS.md" "$CW/adapters/codex/AGENTS.md"
+check 'codex: CODEX_HOME leaves the default home alone' test ! -e "$HW/.codex"
+
+echo '== codex: a git clone links only its tracked skills'
+HG="$TMP/codex-git"
+codex_home "$HG"
+mkdir -p "$CX/skills/deslop/nested"
+echo x > "$CX/skills/deslop/nested/SKILL.md"
+git -C "$CX" init -q
+git -C "$CX" add -A
+mkdir -p "$CX/skills/aws-x" "$CX/skills/ignored-x"
+echo x > "$CX/skills/aws-x/SKILL.md"
+echo x > "$CX/skills/ignored-x/SKILL.md"
+echo 'skills/ignored-x/' >> "$CX/.git/info/exclude"
+rm -rf "$CX/skills/rex"
+codex_run "$HG" "$TMP/cx-git.out" || fail 'codex install failed in a git clone'
+expect_link "$HG/$DOT/skills/deslop" "$CX/skills/deslop"
+for skill in aws-x ignored-x nested rex; do
+  check "codex: $skill is not linked" test ! -e "$HG/$DOT/skills/$skill" -a ! -L "$HG/$DOT/skills/$skill"
+done
+
+echo '== codex: a skills path that is not a directory, or leads into a clone'
+HB="$TMP/codex-bad"
+codex_home "$HB"
+mkdir -p "$HB/$DOT"
+echo x > "$HB/$DOT/skills"
+rc=0; HOME="$HB" "$CX/install.sh" > "$TMP/cx-bad.out" 2>&1 || rc=$?
+check 'codex: the root install still succeeds' test "$rc" -eq 0
+check 'codex: warns that the skills path is not a directory' grep -q 'WARN.*is not a directory: skills not linked' "$TMP/cx-bad.out"
+check 'codex: the file stays' test "$(cat "$HB/$DOT/skills")" = x
+expect_link "$HB/.codex/AGENTS.md" "$CX/adapters/codex/AGENTS.md"
+rm -rf "$HB/$DOT"
+ln -s /gone/nowhere "$HB/$DOT"
+rc=0; codex_run "$HB" "$TMP/cx-dangling.out" || rc=$?
+check 'codex: a dangling skills parent warns and succeeds' bash -c '[[ "$1" -eq 0 ]] && grep -q "is not a directory" "$2"' _ "$rc" "$TMP/cx-dangling.out"
+rm "$HB/$DOT"
+mkdir "$HB/$DOT"
+ln -s "$CX/skills" "$HB/$DOT/skills"
+before=$(snapshot "$CX/skills")
+codex_run "$HB" "$TMP/cx-into.out" || fail 'codex install failed with a skills dir inside a clone'
+check 'codex: a skills dir inside a clone is left alone' test "$before" = "$(snapshot "$CX/skills")"
+check 'codex: says it is inside a clone' grep -q 'is inside a mnemosyne clone: skills not linked' "$TMP/cx-into.out"
+
+echo '== codex: another clone owns the install, then --adopt'
+HA="$TMP/codex-adopt"
+codex_home "$HA"
+CA="$CX"
+mkdir -p "$HA/Code/b"
+git -C "$ROOT" ls-files -co --exclude-standard -z | (cd "$ROOT" && cpio -pdm0 "$HA/Code/b" 2>/dev/null)
+CB=$(cd "$HA/Code/b" && pwd -P)
+mkdir -p "$HA/.config/mnemosyne"
+echo "$CA" > "$HA/.config/mnemosyne/root"
+echo mine > "$HA/.codex/AGENTS.md"
+before=$(snapshot "$HA/.codex")
+HOME="$HA" "$CB/adapters/codex/install.sh" > "$TMP/cx-other.out" 2>&1 || fail 'codex install failed from a clone that is not the owner'
+check 'codex: not the owner, the plain AGENTS.md stays' test "$before" = "$(snapshot "$HA/.codex")"
+check 'codex: not the owner, no skills dir is created' test ! -e "$HA/$DOT"
+rm -r "$HA/.codex"
+PATH="$TMP/codexbin:$PATH" HOME="$HA" "$CB/adapters/codex/install.sh" > "$TMP/cx-other2.out" 2>&1 || fail 'codex install failed from a clone that is not the owner, with a command'
+check 'codex: not the owner, no Codex home is created' test ! -e "$HA/.codex" -a ! -e "$HA/$DOT"
+mkdir "$HA/.codex"
+HOME="$HA" "$CA/install.sh" > "$TMP/cx-first.out" 2>&1 || fail 'install.sh failed for the first clone'
+HOME="$HA" "$CB/install.sh" > "$TMP/cx-second.out" 2>&1 || fail 'install.sh failed for the second clone'
+expect_link "$HA/.codex/AGENTS.md" "$CA/adapters/codex/AGENTS.md"
+expect_link "$HA/$DOT/skills/deslop" "$CA/skills/deslop"
+HOME="$HA" "$CB/install.sh" --adopt > "$TMP/cx-adopt.out" 2>&1 || fail 'install.sh --adopt failed'
+expect_link "$HA/.codex/AGENTS.md" "$CB/adapters/codex/AGENTS.md"
+expect_link "$HA/$DOT/skills/deslop" "$CB/skills/deslop"
+
+echo '== codex: a directory that cannot be written does not stop the root install'
+codex_root_run () { # home, output file; rc is the exit code
+  rc=0; HOME="$1" "$1/Code/shell/mnemosyne/install.sh" > "$2" 2>&1 || rc=$?
+}
+codex_root_done () { # label, home, output file
+  check "codex: $1: the root install exits 0" test "$rc" -eq 0
+  check "codex: $1: the root install finishes" grep -q 'mnemosyne installed' "$3"
+  check "codex: $1: the alias file is written" test "$(cat "$2/.config/mnemosyne/root")" = "$CX"
+}
+if [[ "$(id -u)" -eq 0 ]]; then
+  echo '  skipped: running as root, permissions do not apply'
+else
+  HR="$TMP/codex-ro-home"
+  codex_home "$HR"
+  echo mine > "$HR/.codex/AGENTS.md"
+  chmod 555 "$HR/.codex"
+  codex_root_run "$HR" "$TMP/cx-ro-home.out"
+  chmod 755 "$HR/.codex"
+  codex_root_done 'read-only home' "$HR" "$TMP/cx-ro-home.out"
+  check 'codex: read-only home: the plain AGENTS.md stays' test "$(cat "$HR/.codex/AGENTS.md")" = mine -a ! -L "$HR/.codex/AGENTS.md"
+  check 'codex: read-only home: warns' grep -q 'WARN.*could not move .*AGENTS.md not linked' "$TMP/cx-ro-home.out"
+  codex_not_installed 'read-only home' "$TMP/cx-ro-home.out"
+  check 'codex: read-only home: claims no move or link' bash -c '! grep -q "moved existing\|\.codex/AGENTS\.md -> " "$1"' _ "$TMP/cx-ro-home.out"
+
+  HS1="$TMP/codex-ro-skills"
+  codex_home "$HS1"
+  mkdir -p "$HS1/$DOT/skills"
+  chmod 555 "$HS1/$DOT/skills"
+  codex_root_run "$HS1" "$TMP/cx-ro-skills.out"
+  chmod 755 "$HS1/$DOT/skills"
+  codex_root_done 'read-only skills' "$HS1" "$TMP/cx-ro-skills.out"
+  check 'codex: read-only skills: one warning' test "$(grep -c 'WARN.*is not writable: skills not linked' "$TMP/cx-ro-skills.out")" = 1
+  check 'codex: read-only skills: no per-skill line' bash -c '! grep -qF "$1/" "$2"' _ "$HS1/$DOT/skills" "$TMP/cx-ro-skills.out"
+  expect_link "$HS1/.codex/AGENTS.md" "$CX/adapters/codex/AGENTS.md"
+  codex_not_installed 'read-only skills' "$TMP/cx-ro-skills.out"
+
+  ln -s "$CX/skills/deslop" "$HS1/$DOT/skills/deslop"
+  chmod 555 "$HS1/$DOT/skills"
+  codex_root_run "$HS1" "$TMP/cx-ro-skills2.out"
+  chmod 755 "$HS1/$DOT/skills"
+  check 'codex: read-only skills: a correct link is ok' grep -qF "$HS1/$DOT/skills/deslop: ok, already linked" "$TMP/cx-ro-skills2.out"
+
+  HF="$TMP/codex-ro-foreign"
+  codex_home "$HF"
+  codex_run "$HF" "$TMP/cx-ro-foreign0.out" || fail 'codex install failed before the read-only foreign case'
+  rm "$HF/$DOT/skills/deslop" "$HF/$DOT/skills/rex"
+  mkdir "$HF/$DOT/skills/deslop"
+  ln -s /gone/other/thing "$HF/$DOT/skills/rex"
+  chmod 555 "$HF/$DOT/skills"
+  codex_run "$HF" "$TMP/cx-ro-foreign.out" || fail 'codex install failed with foreign entries in a read-only skills dir'
+  chmod 755 "$HF/$DOT/skills"
+  check 'codex: read-only foreign: a dir gets the skip warning' grep -qF "WARN"$'\033'"[0m ] $HF/$DOT/skills/deslop exists and is not a symlink; skipped" "$TMP/cx-ro-foreign.out"
+  check 'codex: read-only foreign: a link gets the skip warning' grep -qF "$HF/$DOT/skills/rex is a symlink to /gone/other/thing, not $CX/skills/rex; skipped" "$TMP/cx-ro-foreign.out"
+  check 'codex: read-only foreign: no failure warning' bash -c '! grep -q "is not writable" "$1"' _ "$TMP/cx-ro-foreign.out"
+  codex_ends_installed 'read-only foreign' "$TMP/cx-ro-foreign.out"
+  check 'codex: read-only foreign: the entries stay' test -d "$HF/$DOT/skills/deslop" -a ! -L "$HF/$DOT/skills/deslop" -a "$(readlink "$HF/$DOT/skills/rex")" = /gone/other/thing
+
+  HQ="$TMP/codex-ro-dangling"
+  codex_home "$HQ"
+  codex_run "$HQ" "$TMP/cx-ro-dangling0.out" || fail 'codex install failed before the read-only dangling case'
+  ln -s "$CX/skills/removed-skill" "$HQ/$DOT/skills/removed-skill"
+  chmod 555 "$HQ/$DOT/skills"
+  codex_run "$HQ" "$TMP/cx-ro-dangling.out" || fail 'codex install failed with a dangling link in a read-only skills dir'
+  chmod 755 "$HQ/$DOT/skills"
+  check 'codex: read-only dangling: warns' grep -qF "could not remove dangling link $HQ/$DOT/skills/removed-skill: $HQ/$DOT/skills is not writable" "$TMP/cx-ro-dangling.out"
+  check 'codex: read-only dangling: no skill is pending' bash -c '! grep -q "skills not linked" "$1"' _ "$TMP/cx-ro-dangling.out"
+  codex_not_installed 'read-only dangling' "$TMP/cx-ro-dangling.out"
+  check 'codex: read-only dangling: the warning is the last line' bash -c 'tail -n 1 "$1" | grep -q "WARN.*codex configuration not fully installed"' _ "$TMP/cx-ro-dangling.out"
+  check 'codex: read-only dangling: the link stays' test "$(readlink "$HQ/$DOT/skills/removed-skill")" = "$CX/skills/removed-skill"
+fi
+
+echo '== codex: a failed AGENTS.md link puts the plain file back'
+HL="$TMP/codex-ln-fails"
+codex_home "$HL"
+echo mine > "$HL/.codex/AGENTS.md"
+mkdir -p "$TMP/lnbin"
+printf '#!/bin/sh\nfor last; do :; done\n[ "$last" = "%s" ] && exit 1\nexec "%s" "$@"\n' "$HL/.codex/AGENTS.md" "$(command -v ln)" > "$TMP/lnbin/ln"
+chmod +x "$TMP/lnbin/ln"
+PATH="$TMP/lnbin:$PATH" codex_root_run "$HL" "$TMP/cx-ln.out"
+codex_root_done 'failed link' "$HL" "$TMP/cx-ln.out"
+check 'codex: failed link: the plain AGENTS.md is back' test "$(cat "$HL/.codex/AGENTS.md")" = mine -a ! -L "$HL/.codex/AGENTS.md"
+check 'codex: failed link: no backup is left' test -z "$(find "$HL/.codex" -name '*.pre-mnemosyne*')"
+check 'codex: failed link: warns' grep -q 'WARN.*could not link .*/.codex/AGENTS.md' "$TMP/cx-ln.out"
+codex_not_installed 'failed link' "$TMP/cx-ln.out"
+
+echo '== codex: a failed operation is reported in the last line'
+fail_shim () { # dir, tool, path: a tool in dir that fails when its last argument is that path
+  mkdir -p "$1"
+  printf '#!/bin/sh\nfor last; do :; done\n[ "$last" = "%s" ] && exit 1\nexec "%s" "$@"\n' "$3" "$(command -v "$2")" > "$1/$2"
+  chmod +x "$1/$2"
+}
+codex_failed_run () { # label, home, shim dir, warning text
+  local out="$3.out" rc=0
+  PATH="$3:$PATH" codex_run "$2" "$out" || rc=$?
+  check "codex: $1: exits 0" test "$rc" -eq 0
+  check "codex: $1: warns" grep -qF "$4" "$out"
+  codex_not_installed "$1" "$out"
+  check "codex: $1: the warning is the last line" bash -c 'tail -n 1 "$1" | grep -q "WARN.*codex configuration not fully installed"' _ "$out"
+}
+HK="$TMP/codex-relink"
+codex_home "$HK"
+mkdir -p "$HK/.config/mnemosyne"
+echo "$CX" > "$HK/.config/mnemosyne/root"
+fake_clone "$TMP/other-clone"
+ln -s "$TMP/other-clone/adapters/codex/AGENTS.md" "$HK/.codex/AGENTS.md"
+fail_shim "$TMP/shim-relink" ln "$HK/.codex/AGENTS.md"
+codex_failed_run 'failed relink' "$HK" "$TMP/shim-relink" "could not relink $HK/.codex/AGENTS.md"
+check 'codex: failed relink: the old link stays' test "$(readlink "$HK/.codex/AGENTS.md")" = "$TMP/other-clone/adapters/codex/AGENTS.md"
+
+HP="$TMP/codex-replace"
+codex_home "$HP"
+ln -s /gone/clone/adapters/codex/AGENTS.md "$HP/.codex/AGENTS.md"
+fail_shim "$TMP/shim-replace" ln "$HP/.codex/AGENTS.md"
+codex_failed_run 'failed replace' "$HP" "$TMP/shim-replace" "could not replace dangling link $HP/.codex/AGENTS.md"
+check 'codex: failed replace: the old link stays' test "$(readlink "$HP/.codex/AGENTS.md")" = /gone/clone/adapters/codex/AGENTS.md
+
+HM="$TMP/codex-rm"
+codex_home "$HM"
+mkdir -p "$HM/$DOT/skills"
+ln -s "$CX/skills/removed-skill" "$HM/$DOT/skills/removed-skill"
+fail_shim "$TMP/shim-rm" rm "$HM/$DOT/skills/removed-skill"
+codex_failed_run 'failed rm' "$HM" "$TMP/shim-rm" "could not remove dangling link $HM/$DOT/skills/removed-skill"
+check 'codex: failed rm: the old link stays' test "$(readlink "$HM/$DOT/skills/removed-skill")" = "$CX/skills/removed-skill"
+
+HC="$TMP/codex-mkdir-home"
+make_home "$HC"
+fail_shim "$TMP/shim-mkdir-home" mkdir "$HC/.codex"
+cp "$TMP/codexbin/codex" "$TMP/shim-mkdir-home/codex"
+codex_failed_run 'failed mkdir of the Codex home' "$HC" "$TMP/shim-mkdir-home" "could not create $HC/.codex: AGENTS.md not linked"
+check 'codex: failed mkdir of the Codex home: none is created' test ! -e "$HC/.codex"
+
+HD="$TMP/codex-mkdir-skills"
+codex_home "$HD"
+fail_shim "$TMP/shim-mkdir-skills" mkdir "$HD/$DOT/skills"
+codex_failed_run 'failed mkdir of the skills dir' "$HD" "$TMP/shim-mkdir-skills" "could not create $HD/$DOT/skills: skills not linked"
+check 'codex: failed mkdir of the skills dir: none is created' test ! -e "$HD/$DOT/skills"
+
+echo '== codex: a private repo with kb/search-kb.sh is not a mnemosyne clone'
+HV1="$TMP/codex-private-repo"
+codex_home "$HV1"
+mkdir -p "$HV1/dots/kb" "$HV1/dots/adapters/codex" "$HV1/$DOT/kb"
+touch "$HV1/dots/kb/search-kb.sh" "$HV1/dots/adapters/codex/AGENTS.md" "$HV1/$DOT/kb/search-kb.sh"
+ln -s "$HV1/dots/adapters/codex/AGENTS.md" "$HV1/.codex/AGENTS.md"
+# Given
+# setup above: a foreign repo owns the AGENTS.md link, and the skills parent has its own kb/search-kb.sh
+# When
+codex_run "$HV1" "$TMP/cx-private.out" || fail 'codex install failed beside a private repo'
+# Then
+check 'codex: private repo: its AGENTS.md link stays' test "$(readlink "$HV1/.codex/AGENTS.md")" = "$HV1/dots/adapters/codex/AGENTS.md"
+expect_link "$HV1/$DOT/skills/deslop" "$CX/skills/deslop"
+
+echo '== codex and opencode: a missing overlay stops the root install before either'
+HV2="$TMP/codex-no-overlay"
+codex_home "$HV2"
+mkdir -p "$HV2/.config/opencode" "$HV2/.config/mnemosyne/overlays"
+ln -s /gone/overlay "$HV2/.config/mnemosyne/overlays/extra"
+# Given
+# setup above: both harness homes exist and one overlay link is dangling
+before=$(snapshot "$HV2")
+# When
+codex_root_run "$HV2" "$TMP/cx-no-overlay.out"
+# Then
+check 'missing overlay: the root install exits 3' test "$rc" -eq 3
+check 'missing overlay: codex and opencode homes are unchanged' test "$before" = "$(snapshot "$HV2")"
+
+echo '== opencode: the user keeps opencode.json, ours holds only plugins and deny rules'
+jsonc_check () { # jq filter
+  grep -v '^[[:space:]]*//' "$ROOT/adapters/opencode/opencode.jsonc" | jq -e "$1"
+}
+check 'opencode.jsonc has only $schema, agents and plugins' jsonc_check 'keys == ["$schema", "agents", "plugins"]'
+check 'opencode.jsonc agents: only plan and review, only permissions' jsonc_check '.agents | keys == ["plan", "review"] and all(.[]; keys == ["permissions"])'
+check 'opencode.jsonc agents: the deny rules' jsonc_check '.agents | map_values(.permissions) == ({plan: ["edit", "shell"], review: ["edit", "shell", "subagent", "webfetch", "todowrite"]} | map_values(map({action: ., resource: "*", effect: "deny"})))'
+
+HOC="$TMP/oc-clone"
+make_home "$HOC"
+OC=$(cd "$HOC/Code/shell/mnemosyne" && pwd -P)
+oc_home () { # home: an opencode config dir, installed from $OC
+  mkdir -p "$1/.config/opencode"
+}
+oc_run () { # home, output file, install.sh args...
+  local home="$1" out="$2"; shift 2
+  HOME="$home" MNEMOSYNE_OWNER_ROOT="${OC_OWNER-}" "$OC/adapters/opencode/install.sh" "$@" > "$out" 2>&1 || fail "opencode install failed in $home"
+}
+oc_link_ours () { ln -s "$OC/adapters/opencode/opencode.json" "$1/.config/opencode/opencode.json"; }
+plain_file () { # path, content
+  [[ -f "$1" && ! -L "$1" && "$(cat "$1")" == "$2" ]]
+}
+
+H="$TMP/oc-user"; oc_home "$H"; C="$H/.config/opencode"
+echo '{"update":"disable"}' > "$C/opencode.json"
+cp "$C/opencode.json" "$TMP/oc-user.json"
+oc_run "$H" "$TMP/oc-user.out"
+check 'opencode: a regular opencode.json is byte-identical' cmp -s "$C/opencode.json" "$TMP/oc-user.json"
+check 'opencode: it is still a regular file' test ! -L "$C/opencode.json"
+check 'opencode: no backup of it is made' test -z "$(find "$C" -name 'opencode.json.pre-*')"
+expect_link "$C/plugins/mnemosyne" "$OC/adapters/opencode/plugin"
+expect_link "$C/opencode.jsonc" "$OC/adapters/opencode/opencode.jsonc"
+
+H="$TMP/oc-restore"; oc_home "$H"; C="$H/.config/opencode"
+oc_link_ours "$H"
+echo mine > "$C/opencode.json.pre-mnemosyne"
+before=$(snapshot "$H")
+oc_run "$H" "$TMP/oc-restore-dry.out" --dry-run
+check 'opencode: dry run of a release changes nothing' test "$before" = "$(snapshot "$H")"
+check 'opencode: dry run says would restore' grep -qF "would restore $C/opencode.json.pre-mnemosyne to $C/opencode.json" "$TMP/oc-restore-dry.out"
+oc_run "$H" "$TMP/oc-restore.out"
+check 'opencode: .pre-mnemosyne is restored' plain_file "$C/opencode.json" mine
+check 'opencode: the restored backup is gone' test ! -e "$C/opencode.json.pre-mnemosyne"
+check 'opencode: the repo file is not written through the link' cmp -s "$ROOT/adapters/opencode/opencode.json" "$OC/adapters/opencode/opencode.json"
+before=$(snapshot "$H")
+oc_run "$H" "$TMP/oc-restore2.out"
+check 'opencode: second run after a release changes nothing' test "$before" = "$(snapshot "$H")"
+
+H="$TMP/oc-oldname"; oc_home "$H"; C="$H/.config/opencode"
+oc_link_ours "$H"
+echo oldest > "$C/opencode.json.pre-agent-home"
+oc_run "$H" "$TMP/oc-oldname.out"
+check 'opencode: .pre-agent-home alone is restored' plain_file "$C/opencode.json" oldest
+
+H="$TMP/oc-many"; oc_home "$H"; C="$H/.config/opencode"
+oc_link_ours "$H"
+echo oldest > "$C/opencode.json.pre-agent-home"
+echo plain > "$C/opencode.json.pre-mnemosyne"
+echo first > "$C/opencode.json.pre-mnemosyne.20260101000000"
+echo newest > "$C/opencode.json.pre-mnemosyne.20260202000000"
+oc_run "$H" "$TMP/oc-many.out"
+check 'opencode: the newest backup is restored' plain_file "$C/opencode.json" newest
+check 'opencode: the other backups stay' test "$(cat "$C/opencode.json.pre-agent-home" "$C/opencode.json.pre-mnemosyne" "$C/opencode.json.pre-mnemosyne.20260101000000" | tr '\n' ' ')" = 'oldest plain first '
+check 'opencode: the other backups are named' grep -q "other backups left in place:.*pre-agent-home.*pre-mnemosyne .*20260101000000" "$TMP/oc-many.out"
+
+H="$TMP/oc-nobackup"; oc_home "$H"; C="$H/.config/opencode"
+oc_link_ours "$H"
+before=$(snapshot "$H")
+oc_run "$H" "$TMP/oc-nobackup-dry.out" --dry-run
+check 'opencode: dry run of a removal changes nothing' test "$before" = "$(snapshot "$H")"
+check 'opencode: dry run says would remove' grep -qF "would remove link $C/opencode.json" "$TMP/oc-nobackup-dry.out"
+oc_run "$H" "$TMP/oc-nobackup.out"
+check 'opencode: our link without a backup is removed' test ! -e "$C/opencode.json" -a ! -L "$C/opencode.json"
+
+H="$TMP/oc-foreign"; oc_home "$H"; C="$H/.config/opencode"
+echo theirs > "$TMP/oc-theirs.json"
+ln -s "$TMP/oc-theirs.json" "$C/opencode.json"
+echo mine > "$C/opencode.json.pre-mnemosyne"
+echo theirs > "$C/opencode.jsonc"
+mkdir -p "$C/plugins/other"
+echo x > "$C/plugins/other/index.js"
+oc_run "$H" "$TMP/oc-foreign.out"
+check 'opencode: a foreign opencode.json link stays' test "$(readlink "$C/opencode.json")" = "$TMP/oc-theirs.json"
+check 'opencode: its backup stays' plain_file "$C/opencode.json.pre-mnemosyne" mine
+check 'opencode: a foreign opencode.jsonc stays' plain_file "$C/opencode.jsonc" theirs
+check 'opencode: no backup of the jsonc' test -z "$(find "$C" -name 'opencode.jsonc.*')"
+for name in cc-safety-net envsitter-guard opencode-notify; do
+  check "opencode: hint for $name" grep -qF "opencode plugin add $name" "$TMP/oc-foreign.out"
+done
+check 'opencode: hint to copy the agents block' grep -qF "copy the \"agents\" block from $OC/adapters/opencode/opencode.jsonc" "$TMP/oc-foreign.out"
+check 'opencode: a foreign plugin is untouched' plain_file "$C/plugins/other/index.js" x
+expect_link "$C/plugins/mnemosyne" "$OC/adapters/opencode/plugin"
+
+H="$TMP/oc-plugfile"; oc_home "$H"; C="$H/.config/opencode"
+echo x > "$C/plugins"
+oc_run "$H" "$TMP/oc-plugfile.out"
+check 'opencode: a plugins file stays' plain_file "$C/plugins" x
+check 'opencode: a plugins file warns' grep -q 'WARN.*plugins is not a directory' "$TMP/oc-plugfile.out"
+expect_link "$C/opencode.jsonc" "$OC/adapters/opencode/opencode.jsonc"
+check 'opencode: no hint for our own jsonc' bash -c '! grep -q "plugin add" "$1"' _ "$TMP/oc-plugfile.out"
+
+H="$TMP/oc-stale"; oc_home "$H"; C="$H/.config/opencode"
+ln -s /gone/old-clone/adapters/opencode/opencode.json "$C/opencode.json"
+echo mine > "$C/opencode.json.pre-mnemosyne"
+oc_run "$H" "$TMP/oc-stale.out"
+check 'opencode: a dangling old-clone link is released' plain_file "$C/opencode.json" mine
+
+H="$TMP/oc-oldlayout"; oc_home "$H"; C="$H/.config/opencode"
+ln -s /gone/dotfiles/opencode/.opencode/opencode.json "$C/opencode.json"
+echo mine > "$C/opencode.json.pre-mnemosyne"
+oc_run "$H" "$TMP/oc-oldlayout.out"
+check 'opencode: a dangling old dotfiles link is released' plain_file "$C/opencode.json" mine
+
+# The user's own dangling link into the old default dir is not ours to delete.
+theirs="$TMP/${DOT}/my/opencode.json"
+H="$TMP/oc-dotlink"; oc_home "$H"; C="$H/.config/opencode"
+ln -s "$theirs" "$C/opencode.json"
+oc_run "$H" "$TMP/oc-dotlink.out"
+check 'opencode: a foreign dangling link stays' test "$(readlink "$C/opencode.json")" = "$theirs"
+echo mine > "$C/opencode.json.pre-mnemosyne"
+oc_run "$H" "$TMP/oc-dotlink2.out"
+check 'opencode: a foreign dangling link stays beside a backup' test "$(readlink "$C/opencode.json")" = "$theirs"
+check 'opencode: and the backup is not consumed' plain_file "$C/opencode.json.pre-mnemosyne" mine
+
+LIVE="$TMP/oc-live-clone"
+mkdir -p "$LIVE/kb" "$LIVE/adapters/opencode"
+fake_clone "$LIVE"
+echo theirs > "$LIVE/adapters/opencode/opencode.json"
+H="$TMP/oc-takeover"; oc_home "$H"; C="$H/.config/opencode"
+ln -s "$LIVE/adapters/opencode/opencode.json" "$C/opencode.json"
+echo mine > "$C/opencode.json.pre-mnemosyne"
+before=$(snapshot "$H")
+OC_OWNER="$LIVE" oc_run "$H" "$TMP/oc-takeover-other.out"
+check 'opencode: a live clone that owns keeps its link' test "$before" = "$(snapshot "$H")"
+OC_OWNER="$OC" oc_run "$H" "$TMP/oc-takeover.out"
+check 'opencode: a taken-over live clone link is released' plain_file "$C/opencode.json" mine
+check 'opencode: and it is a regular file' test ! -L "$C/opencode.json"
+check 'opencode: the other clone is not written through' plain_file "$LIVE/adapters/opencode/opencode.json" theirs
+
+H="$TMP/oc-norepofile"; oc_home "$H"; C="$H/.config/opencode"
+oc_link_ours "$H"
+mv "$OC/adapters/opencode/opencode.json" "$TMP/oc-repo.json"
+oc_run "$H" "$TMP/oc-norepofile.out"
+mv "$TMP/oc-repo.json" "$OC/adapters/opencode/opencode.json"
+check 'opencode: the link is released with the repo file gone' test ! -L "$C/opencode.json"
+
+H="$TMP/oc-other"; oc_home "$H"; C="$H/.config/opencode"
+oc_link_ours "$H"
+echo mine > "$C/opencode.json.pre-mnemosyne"
+before=$(snapshot "$H")
+OC_OWNER="$TMP/other-clone2" oc_run "$H" "$TMP/oc-other.out"
+check 'opencode: another root owns: nothing changes' test "$before" = "$(snapshot "$H")"
+
+H="$TMP/oc-skills"; oc_home "$H"; C="$H/.config/opencode"
+mkdir -p "$C/skills/deslop"
+echo theirs > "$C/skills/deslop/SKILL.md"
+ln -s "$OC/adapters/opencode/skills/removed-skill" "$C/skills/removed-skill"
+ln -s /gone/other/thing "$C/skills/foreign-link"
+oc_run "$H" "$TMP/oc-skills.out"
+check 'opencode: a real skills dir stays one' test -d "$C/skills" -a ! -L "$C/skills"
+for skill in "$OC"/adapters/opencode/skills/*; do
+  [[ "${skill##*/}" == deslop ]] || expect_link "$C/skills/${skill##*/}" "$skill"
+done
+check 'opencode: a foreign skill of the same name stays' plain_file "$C/skills/deslop/SKILL.md" theirs
+check 'opencode: a dangling link to a removed skill is dropped' test ! -L "$C/skills/removed-skill"
+check 'opencode: a foreign dangling skill link stays' test -L "$C/skills/foreign-link"
+before=$(snapshot "$H")
+oc_run "$H" "$TMP/oc-skills2.out"
+check 'opencode: second run with a real skills dir changes nothing' test "$before" = "$(snapshot "$H")"
+if [[ "$(id -u)" != 0 ]]; then
+  H="$TMP/oc-rodir"; oc_home "$H"; C="$H/.config/opencode"
+  mkdir -p "$C/skills"
+  chmod 555 "$C/skills"
+  oc_run "$H" "$TMP/oc-rodir.out"
+  chmod 755 "$C/skills"
+  check 'opencode: an unwritable skills dir warns' grep -q 'WARN.*is not writable: skills not linked' "$TMP/oc-rodir.out"
+  check 'opencode: and the install goes on' grep -q 'opencode configuration installed' "$TMP/oc-rodir.out"
+
+  H="$TMP/oc-roplug"; oc_home "$H"; C="$H/.config/opencode"
+  mkdir -p "$C/plugins"
+  chmod 555 "$C/plugins"
+  oc_run "$H" "$TMP/oc-roplug-dry.out" --dry-run
+  oc_run "$H" "$TMP/oc-roplug.out"
+  chmod 755 "$C/plugins"
+  for out in oc-roplug-dry oc-roplug; do
+    check "opencode: $out warns" grep -q 'WARN.*plugins is not writable: mnemosyne plugin not linked' "$TMP/$out.out"
+  done
+  check 'opencode: unwritable plugins: no plugin link' test ! -L "$C/plugins/mnemosyne"
+  for f in AGENTS.md settings.json opencode.jsonc; do expect_link "$C/$f" "$OC/adapters/opencode/$f"; done
+  for d in skills snippet learnings; do expect_link "$C/$d" "$OC/adapters/opencode/$d"; done
+
+  rmdir "$C/plugins"
+  chmod 555 "$C"
+  oc_run "$H" "$TMP/oc-noplug-dry.out" --dry-run
+  oc_run "$H" "$TMP/oc-noplug.out"
+  chmod 755 "$C"
+  for out in oc-noplug-dry oc-noplug; do
+    check "opencode: $out warns" grep -q 'WARN.*opencode is not writable: mnemosyne plugin not linked' "$TMP/$out.out"
+    check "opencode: $out goes on" grep -q 'opencode configuration installed' "$TMP/$out.out"
+  done
+fi
+
+echo '== opencode plugin content'
+if [[ -z "$NODE" ]]; then
+  echo '  node not installed, skipped'
+else
+  P="$TMP/oc-plugin"
+  mkdir -p "$P/node_modules/@opencode/plugin"
+  cp "$ROOT/adapters/opencode/plugin/index.js" "$P/index.js"
+  echo '{"type":"module"}' > "$P/package.json"
+  echo '{"type":"module","exports":"./index.js"}' > "$P/node_modules/@opencode/plugin/package.json"
+  echo 'export const Plugin = { define: (plugin) => plugin };' > "$P/node_modules/@opencode/plugin/index.js"
+  cat > "$P/check.js" <<'EOF'
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import plugin from "./index.js";
+
+const [name, configPath] = process.argv.slice(2);
+const sentinel = { action: "sentinel", resource: "*", effect: "allow" };
+const userMcp = { type: "local", command: ["mine"] };
+
+async function run(servers) {
+  const agents = {};
+  let model;
+  await plugin.setup({
+    agent: { transform: async (fn) => fn({ update: (id, apply) => apply((agents[id] ??= { permissions: [sentinel] })) }) },
+    model: { transform: async (fn) => fn({ default: { set: (providerID, id) => (model = providerID + "/" + id) } }) },
+    mcp: { transform: async (fn) => fn({ get: (key) => servers.get(key), set: (key, value) => servers.set(key, value) }) },
+  });
+  return { agents, model, servers };
+}
+
+const { agents, model, servers } = await run(new Map());
+if (name === "shape") {
+  assert.equal(plugin.id, "mnemosyne");
+  assert.deepEqual(Object.keys(agents).sort(), ["build", "plan", "review"]);
+  for (const agent of Object.values(agents)) assert.deepEqual(agent.permissions[0], sentinel);
+} else if (name === "config-denies") {
+  const source = readFileSync(configPath, "utf8").replace(/^\s*\/\/.*$/gm, "");
+  for (const [id, { permissions }] of Object.entries(JSON.parse(source).agents)) {
+    assert.deepEqual(permissions, agents[id].permissions.filter((rule) => rule.effect === "deny"), id);
+  }
+} else if (name === "user-mcp") {
+  const kept = await run(new Map([["aws-mcp", userMcp]]));
+  assert.equal(kept.servers.get("aws-mcp"), userMcp);
+} else {
+  // Parity with the V1 opencode.json; drop this block when that file goes.
+  const config = JSON.parse(readFileSync(configPath, "utf8"));
+  const action = (key) => ({ bash: "shell", task: "subagent" })[key] ?? key;
+  if (name === "model") assert.equal(model, config.model);
+  else if (name === "mcp") assert.deepEqual(servers.get("aws-mcp").command, config.mcp["aws-mcp"].command);
+  else {
+    const want = config.agent[name];
+    const got = agents[name];
+    assert.equal(got.description, want.description);
+    assert.equal(got.mode, want.mode);
+    assert.equal(got.model.providerID + "/" + got.model.id, want.model);
+    assert.deepEqual(
+      got.permissions.slice(1),
+      Object.entries(want.permission).map(([key, effect]) => ({ action: action(key), resource: "*", effect })),
+    );
+  }
+}
+EOF
+  for name in shape build plan review model mcp user-mcp; do
+    check "opencode plugin: $name" "$NODE" "$P/check.js" "$name" "$ROOT/adapters/opencode/opencode.json"
+  done
+  check 'opencode plugin: opencode.jsonc repeats its deny rules' "$NODE" "$P/check.js" config-denies "$ROOT/adapters/opencode/opencode.jsonc"
+fi
 
 echo "Passed: $PASS, Failed: $FAIL"
 [[ "$FAIL" -eq 0 ]]

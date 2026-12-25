@@ -2,7 +2,8 @@
 # mnemosyne must run from any clone path and never assume ~/.agents (legacy ~/.agents). Two parts: a repo-wide scan for a
 # hard-coded .agents location, and real installs of copies of this repo into fake homes (the sibling layout
 # next to the dotfiles repo, one beside a foreign ~/.agents, and ~/.agents clones as migration sources for --adopt).  # legacy ~/.agents
-# Never touches the real HOME.
+# Never touches the real HOME. The Codex adapter may create skill links below the default dir of Codex's user skills;
+# the installs here run without a `codex` command on PATH, so only a home with a Codex home gets any.
 #
 # The scan (tests/relocatable-scan.py) skips only kb/entries, kb/evals/cases, the legacy cutover files and the
 # legacy runbook sections. A line may name the previous default location when it carries the marker
@@ -17,6 +18,7 @@ unset KB_EVENT_ACTOR KB_SESSION_ID KB_LEARN_CHILD CLAUDECODE KB_EVENTS_TS KB_EVE
 export KB_EVENTS=off
 
 export GIT_CONFIG_NOSYSTEM=1
+unset CODEX_HOME
 unset MNEMOSYNE_HOME KB_ROOT KB_PRIVATE_DIR KB_ENTRIES_DIR KB_SEARCH
 # A leaked KB_LEARN_TEST=1 lifts the gate that keeps a fake HOME away from launchctl and systemctl. The suite sets it
 # on purpose, as a canary: in_home and every other installer call must strip it, and the fakes below must stay silent.
@@ -29,6 +31,25 @@ FAIL=0
 # would make its allow decision prove nothing. Ignored by .gitignore.
 BASE=$(cd "$(mktemp -d "$ROOT/.reloc-test.XXXXXX")" && pwd -P)
 trap 'rm -rf "$BASE"' EXIT
+
+# PATH with any real `codex` hidden: a directory that holds one is replaced by links to everything else in it.
+codex_free_path () { # scratch dir
+  local dir entry out="" n=0 IFS=:
+  for dir in $PATH; do
+    if [[ -e "$dir/codex" ]]; then
+      n=$((n + 1))
+      mkdir -p "$1/$n"
+      for entry in "$dir"/*; do
+        [[ "${entry##*/}" == codex ]] || ln -s "$entry" "$1/$n/"
+      done
+      dir="$1/$n"
+    fi
+    out="$out${out:+:}$dir"
+  done
+  printf '%s' "$out"
+}
+PATH=$(codex_free_path "$BASE/no-codex")
+export PATH
 
 pass () { PASS=$((PASS + 1)); echo "  PASS: $1"; }
 fail () { FAIL=$((FAIL + 1)); echo "  FAIL: $1"; }
@@ -103,6 +124,15 @@ expect_hit 'kb/evals/dd.sh' "ls ~/$DOT/kb  # eval throwaway home"
 expect_hit 'kb/evals/ee.py' "x = Path.home() / \"$DOT\"  # eval throwaway home"
 expect_hit 'kb/evals/tests/ff.sh' "ls ~/$DOT/kb  # eval throwaway home"
 expect_clean 'kb/evals/tests/gg.py' "run = self.home / \"$DOT\" / \"kb\"; sh = 'ls ~/$DOT/kb'  # eval throwaway home"
+mkdir -p "$SCAN_DIR/adapters/codex"
+expect_clean 'adapters/codex/install.sh' "d=\"\$HOME/$DOT/skills\""
+expect_clean 'adapters/codex/install.sh' "d=\"\$HOME\"/$DOT/skills/x"
+expect_clean 'README.md' "Skills go to ~/$DOT/skills."
+expect_hit 'adapters/codex/other.sh' "d=\"\$HOME/$DOT/skills\""
+expect_hit 'AGENTS.md' "Skills go to ~/$DOT/skills."
+expect_hit 'adapters/codex/install.sh' "ls ~/$DOT/kb"
+expect_hit 'adapters/codex/install.sh' "cp ~/$DOT/skills/a ~/$DOT/kb/"
+expect_hit 'adapters/codex/install.sh' "d=\"\$HOME/$DOT/skills-x\""
 SCAN_CRASH_RC=0
 (cd "$SCAN_DIR" && printf 'dir with space\0' | python3 -I "$ROOT/tests/relocatable-scan.py") > /dev/null 2>&1 || SCAN_CRASH_RC=$?
 check 'a scanner that crashes exits non-zero (the suite would fail)' test "$SCAN_CRASH_RC" -ne 0
@@ -236,6 +266,43 @@ env -u KB_LEARN_TEST HOME="$H3" MNEMOSYNE_HOME="$DECOY" MNEMOSYNE_CLAUDE_BIN="$B
 REAL3=$(cd "$CLONE3" && pwd -P)
 check 'decoy: links point into the clone it ran from' test "$(readlink "$H3/.claude/kb")" = "$REAL3/kb"
 check 'decoy: the alias names the clone it ran from' test "$(cat "$H3/.config/mnemosyne/root")" = "$REAL3"
+
+echo '== a Codex home beside a foreign skills dir: only our skill links are added'
+H7="$BASE/codex-foreign"
+CLONE7="$H7/Code/shell/mnemosyne"
+mkdir -p "$H7/.claude" "$H7/.codex" "$H7/$DOT/skills/theirs"
+printf 'unrelated\n' > "$H7/$DOT/FOREIGN.md"
+printf 'their skill\n' > "$H7/$DOT/skills/theirs/SKILL.md"
+copy_repo "$CLONE7"
+REAL7=$(cd "$CLONE7" && pwd -P)
+entries7 () { (cd "$H7" && find "$DOT" | sort); }
+sums7 () { (cd "$H7" && find "$DOT" -type f -exec cksum {} + | sort); }
+ENTRIES_BEFORE=$(entries7)
+SUMS_BEFORE=$(sums7)
+in_home "$H7" "$CLONE7/install.sh" > "$BASE/install-7.out" 2>&1 || fail 'install.sh failed with a Codex home'
+ADDED=$(comm -13 <(printf '%s\n' "$ENTRIES_BEFORE") <(entries7))
+check 'codex: foreign content is byte-identical' test "$SUMS_BEFORE" = "$(sums7)"
+check 'codex: nothing is removed' test -z "$(comm -23 <(printf '%s\n' "$ENTRIES_BEFORE") <(entries7))"
+check 'codex: skill links are added' test -n "$ADDED"
+BAD_ADDED=""
+while IFS= read -r entry; do
+  [[ "$entry" == "$DOT/skills/"* && -L "$H7/$entry" && "$(readlink "$H7/$entry")" == "$REAL7/skills/${entry##*/}" ]] || BAD_ADDED="$BAD_ADDED $entry"
+done <<< "$ADDED"
+check 'codex: every addition is a link to a skill of the clone' test -z "$BAD_ADDED"
+
+echo '== a Codex home on a machine whose clone is still at the default dir: its skills dir gets nothing'
+H8="$BASE/codex-old-clone"
+mkdir -p "$H8/.claude" "$H8/.codex"
+copy_repo "$H8/$DOT"
+copy_repo "$H8/Code/new"
+skills8 () { (cd "$H8/$DOT" && find skills | sort); }
+SKILLS_BEFORE=$(skills8)
+in_home "$H8" "$H8/$DOT/install.sh" > "$BASE/install-8.out" 2>&1 || fail 'install.sh failed for the old clone with a Codex home'
+check 'old clone: its skills dir is unchanged' test "$SKILLS_BEFORE" = "$(skills8)"
+check 'old clone: the install says why' grep -q 'is a mnemosyne clone: skills not linked' "$BASE/install-8.out"
+in_home "$H8" "$H8/Code/new/install.sh" --adopt > "$BASE/install-8b.out" 2>&1 || fail 'install.sh --adopt failed for the old clone with a Codex home'
+check 'old clone, adopted: its skills dir is unchanged' test "$SKILLS_BEFORE" = "$(skills8)"
+check 'old clone, adopted: AGENTS.md links into the new clone' test "$(readlink "$H8/.codex/AGENTS.md")" = "$(cd "$H8/Code/new" && pwd -P)/adapters/codex/AGENTS.md"
 
 echo '== the default layout (a clone next to the dotfiles repo)'
 H2="$BASE/mac"
