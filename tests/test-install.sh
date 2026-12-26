@@ -10,6 +10,8 @@ export MNEMOSYNE_SYNC=off
 
 export GIT_CONFIG_NOSYSTEM=1
 unset CODEX_HOME
+# install.sh starts a semantic index refresh when the venv exists: no developer override may point it at a real one.
+unset KB_SEMANTIC_PYTHON KB_SEMANTIC_HOME KB_SEMANTIC_CACHE KB_HEALTH_ROOT KB_HEALTH_PYTHON KB_PRIVATE_DIR XDG_STATE_HOME
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 PASS=0
@@ -627,6 +629,89 @@ new_home "$HN"
 env -u XDG_STATE_HOME HOME="$HN" "$HN/Code/shell/mnemosyne/install.sh" > "$TMP/nosyncmarker.out" 2>&1 || fail 'install.sh failed without a sync marker'
 # Then
 check 'no sync marker: no health snapshot is written' test ! -e "$HN/.local/state/mnemosyne/monitor/health.json"
+
+echo '== install starts a semantic index refresh in the background'
+HR="$TMP/semrefresh"
+new_home "$HR"
+CR="$HR/Code/shell/mnemosyne"
+make_home "$HR/other"
+STUB_DIR="$TMP/semstub"
+mkdir -p "$STUB_DIR" "$HR/semantic/venv/bin"
+# A stand-in for the venv python: logs a refresh call, then holds it until the release file exists (60s at most).
+cat > "$HR/semantic/venv/bin/python" <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" == *"kb_semantic.py refresh "* ]] || exit 0
+printf '%s\n' "$*" >> "${STUB_DIR:?}/calls"
+for _ in {1..600}; do [[ -e "$STUB_DIR/release" ]] && break; sleep 0.1; done
+: > "$STUB_DIR/done"
+[[ ! -e "$STUB_DIR/fail" ]]
+EOF
+chmod +x "$HR/semantic/venv/bin/python"
+export STUB_DIR
+wait_for () { # file
+  local _
+  for _ in {1..300}; do [[ -e "$1" ]] && return 0; sleep 0.1; done
+  return 1
+}
+refresh_over () { # home: the stub finished and the child released its lock, so nothing still writes into TMP
+  wait_for "$STUB_DIR/done" &&
+    python3 -I -c 'import fcntl, sys; fcntl.flock(open(sys.argv[1]), fcntl.LOCK_EX)' "$1/.local/state/mnemosyne/sync/semantic.lock"
+}
+semantic_run () { # clone, output file, install.sh args...
+  local clone="$1" out="$2"; shift 2
+  rm -f "$STUB_DIR/calls" "$STUB_DIR/release" "$STUB_DIR/done" "$STUB_DIR/fail"
+  HOME="$HR" KB_SEMANTIC_HOME="$HR/semantic" "$clone/install.sh" "$@" > "$out" 2>&1
+}
+no_refresh () { # output file
+  sleep 1
+  [[ ! -e "$STUB_DIR/calls" ]] && ! grep -q 'semantic index' "$1"
+}
+
+# Given
+# setup above: a home with a venv whose refresh blocks until it is released
+# When
+# captured through a pipe: a child that kept it open would hold the capture
+captured=$(rm -f "$STUB_DIR"/*; HOME="$HR" KB_SEMANTIC_HOME="$HR/semantic" "$CR/install.sh" 2>&1) || fail 'install.sh failed with a semantic venv'
+# Then
+check 'semantic refresh: install.sh returns while the refresh still runs' test ! -e "$STUB_DIR/done"
+check 'semantic refresh: the refresh is started' wait_for "$STUB_DIR/calls"
+check 'semantic refresh: it indexes this clone' grep -qF -- "--kb-root $CR/kb " "$STUB_DIR/calls"
+check 'semantic refresh: the output says it runs in the background' grep -q 'semantic index: refresh started in the background' <<< "$captured"
+: > "$STUB_DIR/release"
+check 'semantic refresh: the background child ends' refresh_over "$HR"
+
+# Given
+# setup above: the same owning home and venv
+# When
+semantic_run "$CR" "$TMP/sem-dry.out" --dry-run || fail 'dry run failed with a semantic venv'
+# Then
+check 'semantic refresh: a dry run starts none' no_refresh "$TMP/sem-dry.out"
+
+# Given
+# setup above: a second clone, which does not own the install
+# When
+semantic_run "$HR/other/Code/shell/mnemosyne" "$TMP/sem-other.out" || fail 'second clone install.sh failed with a semantic venv'
+# Then
+check 'semantic refresh: a clone that does not own the install starts none' no_refresh "$TMP/sem-other.out"
+
+# Given
+rm -f "$STUB_DIR"/*
+: > "$STUB_DIR/fail"
+: > "$STUB_DIR/release"
+# When
+rc=0; HOME="$HR" KB_SEMANTIC_HOME="$HR/semantic" "$CR/install.sh" > "$TMP/sem-fail.out" 2>&1 || rc=$?
+# Then
+check 'semantic refresh: a failing refresh leaves install.sh successful' test "$rc" -eq 0
+check 'semantic refresh: the failing child ends' refresh_over "$HR"
+
+# Given
+rm -f "$STUB_DIR"/*
+# When
+rc=0; HOME="$HR" KB_SEMANTIC_HOME="$HR/semantic" KB_HEALTH_PYTHON="$HR/no-such-python" "$CR/install.sh" > "$TMP/sem-nopy.out" 2>&1 || rc=$?
+# Then
+check 'semantic refresh: without its python, install.sh still succeeds' test "$rc" -eq 0
+check 'semantic refresh: without its python, it warns and names the command' grep -q "WARN.*semantic index not refreshed.*$CR/kb/search-kb.sh --refresh-semantic" "$TMP/sem-nopy.out"
+unset STUB_DIR
 
 # Overlays: ~/.config/mnemosyne/overlays/<name> mirrors this repo's layout and only adds to it.
 make_overlay () { # home, name: an overlay repo outside the clone, linked into overlays/

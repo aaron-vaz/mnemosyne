@@ -709,7 +709,7 @@ class PaneV2Tests(unittest.TestCase):
         # Then
         self.assertIn('class="card edge warn"', text)
         self.assertIn('<span class="chip">rows: 4</span>', text)
-        self.assertIn("Fix: <code>kb/setup-semantic.sh</code>", text)
+        self.assertIn("Fix: <code>kb/search-kb.sh --refresh-semantic</code>", text)
         self.assertIn("<h3>Needs attention</h3>", text)
         self.assertIn("<h3>Healthy</h3>", text)
 

@@ -41,7 +41,7 @@ export const REASON_FIX: Readonly<Record<string, string>> = {
   'index-absent': 'kb/search-kb.sh --rebuild-index',
   'index-unreadable': 'kb/search-kb.sh --rebuild-index',
   'semantic-not-installed': 'kb/setup-semantic.sh',
-  'semantic-not-built': 'kb/setup-semantic.sh',
+  'semantic-not-built': 'kb/search-kb.sh --refresh-semantic',
   'semantic-status-failed': 'kb/setup-semantic.sh',
   'private-absent': 'kb/mnemosyne status',
   'reviewer-status-unreadable': 'kb/kb-learn status',
