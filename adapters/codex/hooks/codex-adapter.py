@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
-"""Run a Claude-shaped hook under Codex: codex-adapter.sh [--if-bash ERE] [--fail-closed] -- <hook command...>
+"""Run a Claude-shaped hook under Codex:
+codex-adapter.sh [--python PATH] [--if-bash ERE] [--fail-closed] [--require PROGRAM]... -- <hook command...>
+(--python is read by the launcher.)
 
 Codex stdin JSON -> Claude-shaped stdin for the wrapped hook; wrapped stdout/stderr/exit code
 back out. Adapter-internal errors fail open (exit 0), except that --fail-closed (blocking guards)
 exits 2 when the wrapped hook cannot start. A block (exit 2) from any wrapped run is never masked.
 A --fail-closed guard also gets every shell argv word, and still runs when the filter or the
-payload conversion fails. Python 3.9+.
+payload conversion fails. A hook whose --require program is missing is not run: a guard blocks,
+anything else is skipped. With no ~/.claude, the Claude directory paths hooks write to are moved
+below the Codex state directory. Python 3.9+.
 """
 import copy
 import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -29,6 +34,7 @@ def note(msg):
 def parse_args(argv):
     if_bash = None
     fail_closed = False
+    requires = []
     i = 0
     while i < len(argv) and argv[i] != "--":
         if argv[i] == "--if-bash" and i + 1 < len(argv):
@@ -37,12 +43,41 @@ def parse_args(argv):
         elif argv[i] == "--fail-closed":
             fail_closed = True
             i += 1
+        elif argv[i] == "--require" and i + 1 < len(argv):
+            requires.append(argv[i + 1])
+            i += 2
         else:
             raise ValueError("unknown option %r" % argv[i])
     cmd = argv[i + 1:]
     if not cmd:
         raise ValueError("missing wrapped command after --")
-    return if_bash, fail_closed, cmd
+    return if_bash, fail_closed, requires, cmd
+
+def missing_program(requires, fail_closed):
+    """-> None when every program is there, else the exit code that replaces the hook run."""
+    missing = [program for program in requires if not shutil.which(program)]
+    if not missing:
+        return None
+    names = ", ".join(missing)
+    if fail_closed:
+        note("%s is missing; blocking the call, because this guard hook cannot check it without %s" % (names, names))
+        return 2
+    note("%s is missing; hook skipped" % names)
+    return 0
+
+def redirect_claude_paths(env):
+    """Without ~/.claude, hooks that log or snapshot there would fail or create it."""
+    home = env.get("HOME")
+    if not home or os.path.isdir(os.path.join(home, ".claude")):
+        return
+    state = env.get("MNEMOSYNE_CODEX_STATE") or os.path.join(home, ".config", "mnemosyne", "state", "codex")
+    env.setdefault("COMMAND_LOG", os.path.join(state, "command-log.txt"))
+    env.setdefault("CLAUDE_CONFIG_DIR", os.path.join(state, "claude-compat"))
+    try:
+        # The log writer does not make its directory.
+        os.makedirs(state, mode=0o700, exist_ok=True)
+    except OSError as exc:
+        note("cannot make %s: %s" % (state, exc))
 
 
 def patch_text(tool_input):
@@ -127,6 +162,7 @@ def variants(payload, every_word=False):
 def run_wrapped(cmd, stdin_text, payload, fail_closed=False):
     """-> (exit code, stdout, stderr) of the wrapped hook."""
     env = os.environ.copy()
+    redirect_claude_paths(env)
     cwd = None
     if isinstance(payload, dict):
         pcwd = payload.get("cwd")
@@ -201,7 +237,7 @@ def matches(if_bash, variant, fail_closed):
         return False
     command = bash_command(variant.get("tool_input"))
     if not command:
-        return False
+        return fail_closed  # a guard decides for itself about a shell call with no readable command
     probe = subprocess.run(["grep", "-qE", "--", if_bash], input=command.encode("utf-8", "replace"))
     # grep exits 1 for "no match"; anything above is a broken filter, so a guard still runs.
     return probe.returncode == 0 or (fail_closed and probe.returncode != 1)
@@ -209,15 +245,24 @@ def matches(if_bash, variant, fail_closed):
 
 def main():
     try:
-        if_bash, fail_closed, cmd = parse_args(sys.argv[1:])
+        if_bash, fail_closed, requires, cmd = parse_args(sys.argv[1:])
     except ValueError as exc:
+        options = sys.argv[1:]
+        options = options[:options.index("--")] if "--" in options else options
+        if "--fail-closed" in options:
+            note("%s; blocking guard hook" % exc)
+            return 2
         note("%s; hook skipped" % exc)
         return 0
     raw = sys.stdin.read()
     payload = parse_json_obj(raw)
     if payload is None:
-        if if_bash:
+        # The filter cannot read this payload: only a guard runs.
+        if if_bash and not fail_closed:
             return 0
+        blocked = missing_program(requires, fail_closed)
+        if blocked is not None:
+            return blocked
         rc, out, err = run_wrapped(cmd, raw, None, fail_closed)
         sys.stdout.write(out)
         sys.stderr.write(err)
@@ -234,6 +279,10 @@ def main():
             return 0
         note("conversion failed (%s); guard runs on the raw payload" % exc)
         vs = [payload]
+
+    blocked = missing_program(requires, fail_closed)
+    if blocked is not None:
+        return blocked
 
     rcs, outs, errs = [], [], []
     for v in vs:

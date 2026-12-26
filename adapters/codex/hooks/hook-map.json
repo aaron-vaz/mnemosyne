@@ -1,5 +1,5 @@
 {
-  "_doc": "Classification of the public plugin's hooks, read by build_hooks.py; an overlay's adapters/codex/hook-map.json adds to it. A registration matches an entry when event, claude_matcher (absent = any), claude_if (absent = none) and match (part of its command, starting at a word or path boundary) agree; overlay entries are tried first. status: portable (script as is), adapter (script that relies on the adapter's payload or output conversion), extracted, native (command rewritten by sub, not wrapped), dropped (needs reason). target: relative to adapters/claude, or scripts/<file> relative to this directory. synthetic entries have no registration. protected entries always run the public script and no overlay can remove them. timeout is seconds. fail_closed makes the adapter exit 2 when the script cannot start; give such a guard an if_bash ERE no narrower than the script's own gate, so that a missing script blocks only matching commands.",
+  "_doc": "Classification of the public plugin's hooks, read by build_hooks.py; an overlay's adapters/codex/hook-map.json adds to it. A registration matches an entry when event, claude_matcher (absent = any), claude_if (absent = none) and match (part of its command, starting at a word or path boundary) agree; overlay entries are tried first. status: portable (script as is), adapter (script that relies on the adapter's payload or output conversion), extracted, native (command rewritten by sub, not wrapped), dropped (needs reason). target: relative to adapters/claude, or scripts/<file> relative to this directory. synthetic entries have no registration. protected entries always run the public script and no overlay can remove them. timeout is seconds. fail_closed makes the adapter exit 2 when the script cannot start; give such a guard an if_bash ERE no narrower than the script's own gate, so that a missing script blocks only matching commands. requires lists programs without which the script silently does nothing: the adapter then blocks a fail_closed match and skips any other hook.",
   "default_timeout": 30,
   "matcher_rules": {
     "drop": [
@@ -26,6 +26,7 @@
       "claude_matcher": "Bash",
       "status": "portable",
       "target": "hooks/guard-sensitive-paths.sh",
+      "requires": ["jq"],
       "protected": true,
       "codex_matcher": "Bash",
       "fail_closed": true,
@@ -53,7 +54,8 @@
       "match": "postcompact-reinject.sh",
       "claude_matcher": "compact",
       "status": "portable",
-      "target": "hooks/postcompact-reinject.sh"
+      "target": "hooks/postcompact-reinject.sh",
+      "requires": ["jq"]
     },
     {
       "id": "ss.session-start-context",
@@ -71,8 +73,10 @@
       "claude_matcher": "Bash",
       "status": "portable",
       "target": "hooks/run-claude-config-tests.sh",
+      "requires": ["jq"],
       "fail_closed": true,
       "timeout": 300,
+      "reason": "stays on the Claude directory: its tests (~/.claude/tests) need an installed Claude home, and without one it runs nothing",
       "if_bash": "(^|[^[:alnum:]_-])commit"
     },
     {
@@ -81,7 +85,8 @@
       "match": "pre-commit-review.sh",
       "claude_matcher": "Bash",
       "status": "portable",
-      "target": "hooks/pre-commit-review.sh"
+      "target": "hooks/pre-commit-review.sh",
+      "requires": ["jq"]
     },
     {
       "id": "pre.comment-budget",
@@ -89,7 +94,8 @@
       "match": "comment-budget.sh",
       "claude_matcher": "Bash",
       "status": "portable",
-      "target": "hooks/comment-budget.sh"
+      "target": "hooks/comment-budget.sh",
+      "requires": ["jq"]
     },
     {
       "id": "pre.block-planning-commits",
@@ -97,7 +103,8 @@
       "match": "block-planning-commits.sh",
       "claude_matcher": "Bash",
       "status": "portable",
-      "target": "hooks/block-planning-commits.sh"
+      "target": "hooks/block-planning-commits.sh",
+      "requires": ["jq"]
     },
     {
       "id": "pre.kb-action-reminder",
@@ -123,14 +130,16 @@
       "match": "log-bash-command.sh",
       "claude_matcher": "Bash",
       "status": "portable",
-      "target": "hooks/log-bash-command.sh"
+      "target": "hooks/log-bash-command.sh",
+      "requires": ["jq"]
     },
     {
       "id": "precompact.snapshot",
       "event": "PreCompact",
       "match": "precompact-snapshot.sh",
       "status": "portable",
-      "target": "hooks/precompact-snapshot.sh"
+      "target": "hooks/precompact-snapshot.sh",
+      "requires": ["jq"]
     },
     {
       "id": "post.skill-md-review-reminder",
@@ -138,14 +147,16 @@
       "match": "skill-md-review-reminder.sh",
       "claude_matcher": "Edit|Write",
       "status": "adapter",
-      "target": "hooks/skill-md-review-reminder.sh"
+      "target": "hooks/skill-md-review-reminder.sh",
+      "requires": ["jq"]
     },
     {
       "id": "stop.kb-session-reminder",
       "event": "Stop",
       "match": "kb-session-reminder.sh",
       "status": "adapter",
-      "target": "hooks/kb-session-reminder.sh"
+      "target": "hooks/kb-session-reminder.sh",
+      "requires": ["jq"]
     },
     {
       "id": "notification.notify-idle",

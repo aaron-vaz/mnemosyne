@@ -127,6 +127,8 @@ def footer(name):
         "You may spawn the Codex agents `implementer`, `quick-editor`, `test-runner`, `scout` and `change-reviewer` "
         "using `spawn_agent` with `agent_type` set to that role; spawn nothing else. "
         "Omit `model` and `reasoning_effort`: each typed role uses its own fixed definition. "
+        'Pass `fork_turns="none"` in every `spawn_agent` call, so that `change-reviewer` and the workers start without '
+        "your conversation, and put everything the agent needs into its message. "
         "Return the report in the format specified above.")
 
 

@@ -84,6 +84,20 @@ class BuildTest(unittest.TestCase):
                         if "--fail-closed" in h["command"])
         self.assertEqual(["guard-sensitive-paths.sh", "run-claude-config-tests.sh"], closed)
 
+    def test_commands_name_the_build_python_and_required_programs(self):
+        # Given
+        # setup in before each
+        # When
+        _, rows = self.built()
+        # Then
+        words = [shlex.split(command) for _, _, command in rows]
+        self.assertEqual({("--python", sys.executable)}, {tuple(w[1:3]) for w in words})
+        needs_jq = {os.path.basename(w[w.index("--") + 1]) for w in words if "--require" in w}
+        self.assertEqual({"guard-sensitive-paths.sh", "run-claude-config-tests.sh", "pre-commit-review.sh",
+                          "comment-budget.sh", "block-planning-commits.sh", "log-bash-command.sh",
+                          "precompact-snapshot.sh", "postcompact-reinject.sh", "skill-md-review-reminder.sh",
+                          "kb-session-reminder.sh"}, needs_jq)
+
     def test_build_is_deterministic(self):
         # Given
         build(self.home)
@@ -267,7 +281,8 @@ class BuildTest(unittest.TestCase):
         synthetic = {"id": "ss.x", "event": "SessionStart", "synthetic": True, "status": "portable"}
         native = {"id": "pre.x", "event": "PreToolUse", "match": "x", "status": "native", "sub": "x"}
         cases = [{"matcher_rules": []}, {"matcher_rules": {"drop": ["("]}}, {"hooks": ["x"]},
-                 {"hooks": [synthetic]}, {"hooks": [native]},
+                 {"hooks": [synthetic]}, {"hooks": [native]}, {"hooks": [dict(native, sub=["a", "b"], requires=["jq"])]},
+                 {"hooks": [dict(synthetic, target="x", requires="jq")]},
                  {"dispatchers": [{"event": "PreToolUse", "match": "x", "expands": "y"}]}]
         for case in cases:
             with self.subTest(case=case):

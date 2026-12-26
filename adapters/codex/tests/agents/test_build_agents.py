@@ -90,6 +90,7 @@ class RepoAgents(Base):
             self.assertIn("Never kill processes by pattern", text)
             self.assertEqual("Edit" not in meta["tools"], "Read-only agent" in text, name)
             self.assertEqual(name == "impl-orchestrator", "You may spawn the Codex agents" in text, name)
+            self.assertEqual(name == "impl-orchestrator", 'fork_turns="none"' in text, name)
             if name != "impl-orchestrator":
                 self.assertIn(body.strip("\n"), text)
 

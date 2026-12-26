@@ -61,6 +61,11 @@ def validate(entry, path):
             raise codexlib.CodexError("%s: %s must be a string" % (where, key))
     if "sub" in entry and not (strings(entry["sub"]) and len(entry["sub"]) == 2):
         raise codexlib.CodexError("%s: sub must be [old, new]" % where)
+    requires = entry.get("requires", [])
+    if not (strings(requires) and all(requires)):
+        raise codexlib.CodexError("%s: requires must be a list of program names" % where)
+    if requires and entry.get("sub"):
+        raise codexlib.CodexError("%s: requires needs the adapter, which a sub command does not run" % where)
     if entry.get("if_bash"):
         probe = subprocess.run(["grep", "-qE", "--", entry["if_bash"]], input=b"", stderr=subprocess.DEVNULL)
         if probe.returncode > 1:
@@ -352,11 +357,13 @@ class Build:
         path = self.resolver.script(entry, hook, origin, public)
         if path is None:
             return None
-        parts = [shlex.quote(self.adapter)]
+        parts = [shlex.quote(self.adapter), "--python", shlex.quote(sys.executable)]
         if entry.get("if_bash"):
             parts += ["--if-bash", shlex.quote(entry["if_bash"])]
         if entry.get("fail_closed"):
             parts.append("--fail-closed")
+        for program in entry.get("requires", []):
+            parts += ["--require", shlex.quote(program)]
         parts += ["--", shlex.quote(path)]
         return " ".join(parts) + entry.get("suffix", "")
 
