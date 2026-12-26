@@ -159,6 +159,7 @@ mkdir -p "$T/nojq"
 for tool in "$BASE"/*; do [[ "${tool##*/}" == jq ]] || ln -s "$(readlink "$tool")" "$T/nojq/${tool##*/}"; done
 DPATH="$TMP/stub:$T/nojq" doc; unset DPATH
 check "missing jq is a FAIL" has '^FAIL +jq not on PATH'
+check "missing jq says what the hooks do" has 'commands which match the credential guard are blocked and other hooks are skipped'
 check "missing jq fails health" test "$RC" = 1
 
 new_case

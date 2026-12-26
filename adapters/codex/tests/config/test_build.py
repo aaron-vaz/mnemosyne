@@ -15,6 +15,10 @@ from pathlib import Path
 out = Path(sys.argv[sys.argv.index("--out") + 1])
 name = Path(__file__).stem
 (out / name).write_text(os.environ["MNEMOSYNE_CODEX_OUT"])
+produced = {"build_hooks": "hooks.json", "build_rules": "rules/default.rules"}.get(name)
+if produced:
+    (out / produced).parent.mkdir(exist_ok=True)
+    (out / produced).write_text("{}")
 extra = Path(__file__).with_suffix(".extra")
 if extra.exists():
     exec(extra.read_text())
@@ -138,6 +142,136 @@ class Build(Fixture):
         # Then
         self.assertEqual(before, (self.out / "AGENTS.md").read_text())
         self.assertEqual([], self.leftovers())
+
+    def partial(self, name):
+        """What a failed rm leaves of an old out/."""
+        self.put(Path(f"{self.out}.old.{name}") / "stuck/file", "x")
+
+    def test_the_complete_leftover_wins(self):
+        for good, bad in (("1", "2"), ("2", "1")):
+            with self.subTest(good=good):
+                # Given no out/, a partial leftover and a complete one
+                shutil.rmtree(self.out.parent, ignore_errors=True)
+                (self.adapter / "skills/build_skills.extra").unlink(missing_ok=True)
+                self.ok()
+                before = (self.out / "AGENTS.md").read_text()
+                self.out.rename(f"{self.out}.old.{good}")
+                self.partial(bad)
+                self.break_generator("sys.exit('build-skills: no')")
+
+                # When
+                self.build()
+
+                # Then
+                self.assertEqual(before, (self.out / "AGENTS.md").read_text())
+                self.assertEqual([], self.leftovers())
+
+    def test_the_newest_complete_leftover_wins(self):
+        for newer, older in (("1", "2"), ("2", "1")):
+            with self.subTest(newer=newer):
+                # Given two complete leftovers
+                shutil.rmtree(self.out.parent, ignore_errors=True)
+                (self.adapter / "skills/build_skills.extra").unlink(missing_ok=True)
+                for name, stamp in ((older, 1000), (newer, 2000)):
+                    self.ok()
+                    self.put(self.out / "AGENTS.md", name)
+                    os.utime(self.out / ".cdx-generated", (stamp, stamp))
+                    self.out.rename(self.out.parent / f"kept{name}")
+                    for path in self.out.parent.glob("out.old.*"):
+                        shutil.rmtree(path)
+                for name in (older, newer):
+                    (self.out.parent / f"kept{name}").rename(f"{self.out}.old.{name}")
+                self.break_generator("sys.exit('build-skills: no')")
+
+                # When
+                self.build()
+
+                # Then
+                self.assertEqual(newer, (self.out / "AGENTS.md").read_text())
+
+    def test_a_partly_removed_old_out_has_no_marker(self):
+        # Given an rm that fails on an old out/
+        self.ok()
+        shim = self.put(self.tmp / "shim/rm", '#!/bin/sh\ncase "$*" in "-rf "*.old.*) exit 1 ;; esac\n'
+                        f'exec {shutil.which("rm")} "$@"\n')
+        os.chmod(shim, 0o755)
+        self.env["PATH"] = f"{shim.parent}:{self.env['PATH']}"
+
+        # When
+        self.ok()
+
+        # Then
+        [name] = self.leftovers()
+        self.assertFalse((self.out.parent / name / ".cdx-generated").exists())
+
+    def test_a_leftover_with_the_name_of_the_next_one_is_not_reused(self):
+        # Given a kept leftover named after the PID of the next build, which exec keeps
+        self.ok()
+        self.addCleanup(lambda: [os.chmod(p, 0o700) for p in self.out.parent.glob("out*/**/stuck")])
+        before = (self.out / "AGENTS.md").read_text()
+        # and a swap that fails, so that the cleanup moves the old out/ back
+        self.fail_the_swap()
+        script = ('mkdir -p "$1.old.$$/stuck"; touch "$1.old.$$/stuck/f"; chmod 500 "$1.old.$$/stuck"; '
+                  'exec bash "$2"')
+
+        # When
+        result = subprocess.run(["bash", "-c", script, "_", str(self.out), str(self.adapter / "build.sh")],
+                                env=self.env, capture_output=True, text=True, timeout=120)
+
+        # Then
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual(before, (self.out / "AGENTS.md").read_text())
+
+    def test_a_partial_leftover_is_not_restored(self):
+        # Given
+        self.partial("1")
+
+        # When
+        first = self.build()
+        second = self.build()
+
+        # Then
+        self.assertEqual((0, 0), (first.returncode, second.returncode), first.stderr + second.stderr)
+        self.assertTrue((self.out / "config.toml").is_file())
+        self.assertEqual([], self.leftovers())
+
+    def test_a_partial_leftover_stays_without_a_good_out(self):
+        # Given
+        self.partial("1")
+        self.break_generator("sys.exit('build-skills: no')")
+
+        # When
+        self.build()
+
+        # Then
+        self.assertFalse(self.out.exists())
+        self.assertEqual(["out.old.1"], self.leftovers())
+
+    def test_a_kill_after_a_failed_removal_restores_the_good_out(self):
+        # Given an old out/ that cannot be removed fully
+        self.ok()
+        self.put(self.out / "stuck/file", "x")
+        os.chmod(self.out / "stuck", 0o500)
+        self.addCleanup(lambda: [os.chmod(p, 0o700) for p in self.out.parent.glob("out*/stuck")])
+        self.ok()
+        before = (self.out / "AGENTS.md").read_text()
+        # and a later build that is killed between the two renames
+        shim = self.put(self.tmp / "shim/mv", '#!/bin/sh\ncase "$1" in *.new.*) kill -9 $PPID; exit 1 ;; esac\n'
+                        f'exec {shutil.which("mv")} "$@"\n')
+        os.chmod(shim, 0o755)
+        path = self.env["PATH"]
+        self.env["PATH"] = f"{shim.parent}:{path}"
+        self.assertNotEqual(0, self.build().returncode)
+        self.assertFalse(self.out.exists())
+        self.env["PATH"] = path
+
+        # When
+        first = self.build()
+        second = self.build()
+
+        # Then
+        self.assertEqual((0, 0), (first.returncode, second.returncode), first.stderr + second.stderr)
+        self.assertEqual(before, (self.out / "AGENTS.md").read_text())
 
     def test_missing_generator(self):
         # Given

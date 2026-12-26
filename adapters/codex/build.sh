@@ -118,29 +118,49 @@ acquire_lock () {
   echo "$$" >"$lock/pid"
 }
 
-# A killed swap can leave no out/ at all, so the old one comes back before the leftovers go.
-clear_leftovers () {
-  local path
-  for path in "$OUT".old.*; do
-    [[ -e "$path" || -L "$path" ]] || continue
-    if [[ -e "$OUT" || -L "$OUT" ]]; then
-      rm -rf "$path" || echo "build.sh: WARNING cannot remove $path" >&2
-    else
-      mv "$path" "$OUT"
-    fi
+complete () {
+  local file
+  for file in "$MARKER" AGENTS.md config.toml hooks.json rules/default.rules; do
+    [[ -f "$1/$file" ]] || return 1
   done
+}
+
+# The marker goes first, so that a partly removed directory never counts as complete.
+discard () {
+  [[ -L "$1" ]] || rm -f "$1/$MARKER" 2>/dev/null || true
+  rm -rf "$1" || echo "build.sh: WARNING cannot remove $1; the next run retries" >&2
+}
+
+# A killed swap can leave no out/ at all, so the newest complete old one comes back.
+# The leftovers stay until out/ is complete, because one of them can be the only good copy.
+clear_leftovers () {
+  local path best=""
+  if [[ ! -e "$OUT" && ! -L "$OUT" ]]; then
+    for path in "$OUT".old.*; do
+      complete "$path" || continue
+      [[ -n "$best" && ! "$path/$MARKER" -nt "$best/$MARKER" ]] || best="$path"
+    done
+    [[ -z "$best" ]] || mv "$best" "$OUT"
+  fi
+  if complete "$OUT"; then
+    for path in "$OUT".old.*; do
+      [[ ! -e "$path" && ! -L "$path" ]] || discard "$path"
+    done
+  fi
   rm -rf "$OUT".new.* || echo "build.sh: WARNING cannot remove a stale $OUT.new.*" >&2
 }
 
 swap_in () {
   if [[ -e "$OUT" || -L "$OUT" ]]; then
     old="$OUT.old.$$"
+    # A kept leftover can have this name, and mv would move out/ into it.
+    while [[ -e "$old" || -L "$old" ]]; do old="$old.x"; done
     mv "$OUT" "$old"
   fi
   # On failure the EXIT trap puts the old one back.
   mv "$stage" "$OUT" || die "cannot move the new build to $OUT; the previous one is kept"
   stage=""
-  [[ -z "$old" ]] || rm -rf "$old" || echo "build.sh: WARNING cannot remove $old; the next run retries" >&2
+  [[ -z "$old" ]] || discard "$old"
   old=""
 }
 

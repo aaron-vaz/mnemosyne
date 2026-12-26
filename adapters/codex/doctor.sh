@@ -371,7 +371,7 @@ check_sandbox() {
 HAVE_CODEX=0
 check_codex
 command -v jq >/dev/null 2>&1 ||
-  fail "jq not on PATH: the credential guard allows everything without it (install jq)"
+  fail "jq not on PATH: commands which match the credential guard are blocked and other hooks are skipped (install jq)"
 
 if [[ -e "$CH/AGENTS.override.md" || -L "$CH/AGENTS.override.md" ]]; then
   warn "$CH/AGENTS.override.md exists: Codex reads it instead of AGENTS.md"

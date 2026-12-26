@@ -35,6 +35,11 @@ def placeholders(root, home, codex_home):
         "KB_PRIVATE": os.path.realpath(os.path.join(root, "kb/private")),
     }
 
+def refuse_glob(name, path):
+    """Codex reads *, ? and [ as a pattern: it rejects such a read or write row, and a deny would miss the path."""
+    if GLOB.search(path):
+        raise CodexError(f"{name}: {path}: a filesystem row cannot hold a path with *, ? or [")
+
 
 def expand(value, variables, source):
     if isinstance(value, str):
@@ -75,6 +80,8 @@ def canonical(path, home):
     parts = stem.split("/")
     cut = next((i for i, part in enumerate(parts) if GLOB.search(part)), len(parts))
     resolved = os.path.realpath(os.path.normpath("/".join(parts[:cut]) or "/"))
+    # A clean path can be a symlink to such a directory.
+    refuse_glob(path, resolved)
     return os.path.join(resolved, *parts[cut:]) + subtree
 
 
@@ -269,6 +276,13 @@ def add_code_rows(filesystem, overlay_dirs, denied, home):
     """Read rows for overlay code: overlays supply hooks and may sit below a workspace root.
     A cwd equal to a path ties with its row, so every direct child needs one of its own."""
     def put(path, replace):
+        real = os.path.realpath(path)
+        if GLOB.search(real):
+            # Any directory can hold code. Its overlay's own row stays, but a cwd at the directory would tie with it.
+            if os.path.isdir(real):
+                refuse_glob("overlay directory", path)
+            print(f"build-config: WARNING {path}: no read row for a name with *, ? or [", file=sys.stderr)
+            return
         row = canonical(path, home)
         if any(below(forms(row, home), d) for d in denied):
             return
@@ -281,12 +295,20 @@ def add_code_rows(filesystem, overlay_dirs, denied, home):
         put(directory, replace=True)
         put(os.path.join(directory, "adapters"), replace=True)
         for child in sorted(os.scandir(directory), key=lambda entry: entry.name):
+            # A link out of the overlay would make a project read-only for every session, so only the
+            # directories whose code hooks and skills run keep a row on the target.
+            outside = child.is_symlink() and not os.path.realpath(child.path).startswith(directory + os.sep)
+            if outside and child.name not in ("adapters", "skills"):
+                continue
             if child.is_dir() or not child.name.startswith("."):
                 put(child.path, replace=False)
 
 
 def render(root, home, out, codex_home):
     variables = placeholders(root, home, codex_home)
+    # Before any expansion: a glob in HOME would turn the base denies into patterns that miss.
+    for name, path in variables.items():
+        refuse_glob(name, path)
     models = codexlib.models(root, home)
     for key in ("main", "sonnet"):
         if key not in models:
@@ -298,6 +320,8 @@ def render(root, home, out, codex_home):
 
     links = codexlib.overlays(home)
     overlay_dirs = [os.path.realpath(o) for o in links]
+    for link, directory in zip(links, overlay_dirs):
+        refuse_glob(f"overlay {link.name}", directory)
     sources = []
     for link, directory in zip(links, overlay_dirs):
         # Errors name the path below the overlays directory, which says which overlay it is.

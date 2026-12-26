@@ -349,13 +349,99 @@ class CodeRows(Fixture):
     def test_a_child_row_does_not_reopen_a_deny(self):
         # Given
         (self.home / ".ssh/keys").mkdir(parents=True)
-        (self.overlay("o") / "link").symlink_to(self.home / ".ssh/keys")
+        (self.overlay("o") / "skills").symlink_to(self.home / ".ssh/keys")
 
         # When
         filesystem = self.filesystem()
 
         # Then
         self.assertNotIn(str(self.home / ".ssh/keys"), filesystem)
+
+
+class OverlayLinks(Fixture):
+    def test_a_link_out_of_the_overlay_gets_no_row_unless_it_holds_code(self):
+        # Given
+        overlay = self.overlay("o", {"kept/file": "x"})
+        for name in ("proj", "skills", "adapters"):
+            (self.tmp / name).mkdir()
+            (overlay / name).symlink_to(self.tmp / name)
+        (overlay / "inside").symlink_to(overlay / "kept")
+
+        # When
+        filesystem = self.filesystem()
+
+        # Then
+        self.assertNotIn(str(self.tmp / "proj"), filesystem)
+        for path in (self.tmp / "skills", self.tmp / "adapters", overlay / "kept"):
+            self.assertEqual("read", filesystem.get(str(path)))
+
+
+class GlobNames(Fixture):
+    def refused(self, text):
+        result = self.run_script("render_config.py")
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("build-config: ", result.stderr)
+        self.assertIn(text, result.stderr)
+
+    def test_a_plain_file_is_skipped_with_a_warning(self):
+        # Given
+        overlay = self.overlay("o", {"notes[1].md": "x"})
+
+        # When
+        result = self.run_script("render_config.py")
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("WARNING", result.stderr)
+        self.assertIn("notes[1].md", result.stderr)
+        filesystem = self.filesystem()
+        self.assertEqual("read", filesystem[str(overlay)])
+        self.assertNotIn(str(overlay / "notes[1].md"), filesystem)
+
+    def test_a_directory_fails_the_build(self):
+        for name in ("lib[1]", "st*r", "q?m"):
+            with self.subTest(name=name):
+                # Given
+                overlay = self.overlay(name[0], {f"{name}/run.sh": "x"})
+
+                # When / Then
+                self.refused(name)
+                shutil.rmtree(overlay)
+
+    def test_a_state_dir(self):
+        # Given
+        self.env["MNEMOSYNE_CODEX_STATE"] = str(self.tmp / "st[1]")
+
+        # When / Then
+        self.refused("STATE")
+
+    def test_a_link_to_such_a_directory(self):
+        # Given a clean key whose target is not, on a deny row too
+        (self.tmp / "d[1]").mkdir()
+        (self.home / "clean").symlink_to(self.tmp / "d[1]")
+        self.config_overlay(filesystem={"~/clean": "deny"})
+
+        # When / Then
+        self.refused("d[1]")
+
+    def test_an_overlay_subtree_stays_valid(self):
+        # Given
+        self.config_overlay(filesystem={"/opt/tool/**": "read"})
+
+        # When / Then
+        self.assertEqual("read", self.filesystem()["/opt/tool/**"])
+
+
+class GlobHome(Fixture):
+    home_name = "br[x]"
+
+    def test_a_home_with_a_glob_character_is_refused(self):
+        # When
+        result = self.run_script("render_config.py")
+
+        # Then
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("build-config: HOME: ", result.stderr)
 
 
 class OverlayGrants(Fixture):
