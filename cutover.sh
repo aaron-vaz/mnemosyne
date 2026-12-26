@@ -11,7 +11,8 @@
 #
 # Nothing is deleted: the old ~/.agents is moved to ~/.agents.pre-move-<ts>, per-machine
 # state is copied (not moved) into the clone, and the links that are retargeted are
-# recorded in ~/.agents-cutover-<ts>/ so rollback.sh can recreate them.
+# recorded in ~/.agents-cutover-<ts>/ so rollback.sh can recreate them. Codex's config.toml,
+# which the install rewrites, is copied there too.
 # On a verify failure the script prints the rollback command and exits non-zero; it
 # never rolls back by itself.
 
@@ -29,7 +30,7 @@ while [[ $# -gt 0 ]]; do
     --source) SOURCE="${2:?--source needs a value}"; shift 2 ;;
     --old-root) OLD_ROOT="${2:?--old-root needs a value}"; shift 2 ;;
     --skip-claude-check) SKIP_CLAUDE_CHECK=1; shift ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -41,6 +42,10 @@ NEW="$HOME/.agents.new-$TS"
 PRE="$HOME/.agents.pre-move-$TS"
 PRIV="$AGENTS/kb/private"
 CODEX_DIR="${CODEX_HOME:-$HOME/.codex}"
+CODEX_DIR="${CODEX_DIR%/}"
+# As adapters/codex/install.sh builds it.
+CODEX_STATE="${MNEMOSYNE_CODEX_STATE:-$HOME/.config/mnemosyne/state/codex}"
+CODEX_STATE="${CODEX_STATE%/}"
 
 STARTED=0
 step () { printf '\n== %s\n' "$1"; }
@@ -103,6 +108,9 @@ list_links () { # path<TAB>target for every harness link
       done
     fi
     [[ -d "$CODEX_DIR/" ]] && find "$CODEX_DIR/" -maxdepth 1 -type l
+    for d in "$CODEX_DIR/rules" "$CODEX_DIR/agents"; do
+      if [[ -d "$d" && ! -L "$d" ]]; then find "$d" -maxdepth 1 -type l; fi
+    done
     [[ -L "$HOME/.mcp.json" ]] && echo "$HOME/.mcp.json"
     true
   } | sed 's|//|/|g' | sort -u | while IFS= read -r p; do
@@ -159,8 +167,38 @@ contract_links () {
     done
   fi
   if [[ -d "$CODEX_DIR" && -f "$root/adapters/codex/AGENTS.md" ]]; then
-    printf '%s\t%s\n' "$CODEX_DIR/AGENTS.md" "$root/adapters/codex/AGENTS.md"
+    if codex_rendered "$root"; then
+      printf '%s\t%s\n' "$CODEX_DIR/AGENTS.md" "$CODEX_STATE/out/AGENTS.md"
+      printf '%s\t%s\n' "$CODEX_DIR/hooks.json" "$CODEX_STATE/out/hooks.json"
+      printf '%s\t%s\n' "$CODEX_DIR/rules/mnemosyne.rules" "$CODEX_STATE/out/rules/default.rules"
+    else
+      printf '%s\t%s\n' "$CODEX_DIR/AGENTS.md" "$root/adapters/codex/AGENTS.md"
+    fi
   fi
+}
+
+# True when the install could render the full Codex config.
+codex_rendered () { # clone
+  [[ -f "$CODEX_STATE/out/AGENTS.md" && -f "$1/adapters/codex/find-python.sh" ]] || return 1
+  # shellcheck source=/dev/null
+  (. "$1/adapters/codex/find-python.sh" && codex_python) >/dev/null 2>&1
+}
+
+# The first link of an older generated Codex layout: beside one, the adapter changes nothing.
+# Same test as old_generated in adapters/codex/install.sh.
+codex_old_link () {
+  local link target dir
+  for link in "$CODEX_DIR"/* "$CODEX_DIR"/rules/* "$CODEX_DIR"/agents/* "$HOME/.agents/skills"/*; do
+    [[ -L "$link" ]] || continue
+    target=$(readlink "$link")
+    [[ "$target" == /*/out/* ]] || continue
+    dir="${target%/out/*}"
+    [[ "$dir" != "$CODEX_STATE" && ! "$dir" -ef "$CODEX_STATE" ]] || continue
+    if [[ -f "$dir/out/.cdx-generated" || ( ! -e "$dir/out" && "$dir" == */codex ) ]]; then
+      echo "$link"
+      return 0
+    fi
+  done
 }
 
 list_stray () { # real files and dirs that are neither links, generated, nor carried
@@ -226,6 +264,15 @@ else
   printf '%s\n' "$SOURCE" > "$META/source"
   printf '%s\n' "$PRE" > "$META/pre-move-path"
   if [[ ! -e "$OC/plugins" && ! -L "$OC/plugins" ]]; then touch "$META/no-opencode-plugins"; fi
+  printf '%s\n' "$CODEX_DIR" > "$META/codex-home"
+  printf '%s\n' "$CODEX_STATE" > "$META/codex-state"
+  if [[ ! -e "$CODEX_STATE" && ! -L "$CODEX_STATE" ]]; then touch "$META/no-codex-state"; fi
+  # A symlinked config.toml gets neither file: the install never writes through one.
+  if [[ -f "$CODEX_DIR/config.toml" && ! -L "$CODEX_DIR/config.toml" ]]; then
+    (umask 077 && cp "$CODEX_DIR/config.toml" "$META/codex-config.toml")
+  elif [[ ! -e "$CODEX_DIR/config.toml" && ! -L "$CODEX_DIR/config.toml" ]]; then
+    touch "$META/no-codex-config"
+  fi
   list_links > "$META/links.tsv"
   if [[ -e "$PRIV/.git" ]]; then git -C "$PRIV" rev-parse HEAD > "$META/private-head"; else echo none > "$META/private-head"; fi
   run_queries "$AGENTS" "$META/baseline"
@@ -340,17 +387,25 @@ if [[ "$DRY_RUN" == 1 ]]; then
   step 'dry run done, nothing changed'
   exit 0
 fi
+# The paths where the install may move a file aside. The Codex ones are listed whatever is rendered,
+# so that the lists before and after the install cover the same paths.
+aside_paths () {
+  {
+    contract_links "$AGENTS" | cut -f1
+    printf '%s\n' "$CODEX_DIR/AGENTS.md" "$CODEX_DIR/hooks.json"
+  } | sort -u
+}
 aside_list () { # dst<TAB>backup for every <dst>.pre-mnemosyne* that exists
   local dst b
-  while IFS=$'\t' read -r dst _; do
+  while IFS= read -r dst; do
     for b in "$dst".pre-mnemosyne*; do
       if [[ -e "$b" || -L "$b" ]]; then printf '%s\t%s\n' "$dst" "$b"; fi
     done
-  done < <(contract_links "$AGENTS")
+  done < <(aside_paths)
 }
-while IFS=$'\t' read -r dst _; do
+while IFS= read -r dst; do
   if [[ -f "$dst" && ! -L "$dst" ]]; then echo "$dst"; fi
-done < <(contract_links "$AGENTS") > "$META/regular-files.txt"
+done < <(aside_paths) > "$META/regular-files.txt"
 aside_list | sort > "$META/aside-before.tsv"
 install_rc=0
 "$AGENTS/install.sh" || install_rc=$?
@@ -407,7 +462,44 @@ foreign_link () { # path, expected source
   [[ "$target" != "$2" && "$target" != */"${2#"$AGENTS_REAL"/}" ]] && ! in_old_root "$target"
 }
 
+inside_clone () { # dir
+  local dir
+  dir=$(cd "$1" 2>/dev/null && pwd -P) || return 1
+  while [[ "$dir" != "$HOME" && "$dir" != / ]]; do
+    # shellcheck source=/dev/null
+    ! (. "$AGENTS/kb/clone.sh" && is_mnemosyne_root "$dir") || return 0
+    dir=$(dirname "$dir")
+  done
+  return 1
+}
+# Why the Codex install leaves $1 as it is; nothing when it should have linked it.
+codex_left () { # path
+  [[ "$1" == "$CODEX_DIR"/* ]] || return 0
+  if [[ -n "$OLD_CODEX" ]]; then
+    echo 'is not linked while old generated links are in place'
+  elif [[ -L "$1" ]]; then
+    local target
+    target=$(readlink "$1")
+    if [[ "$target" != */adapters/codex/AGENTS.md && "$target" != "$CODEX_STATE/out/"* ]]; then
+      echo "is a link to $target; install never replaces it, left as is"
+    fi
+  elif [[ -d "$1" ]]; then
+    echo 'is a directory; install never overwrites it, left as is'
+  elif [[ "$1" == "$CODEX_DIR/rules/"* ]]; then
+    if [[ -e "$1" ]]; then
+      echo 'is a real file; install never overwrites it, left as is'
+    elif [[ -e "$CODEX_DIR/rules" && ! -d "$CODEX_DIR/rules" ]] || inside_clone "$CODEX_DIR/rules"; then
+      echo "is not linked: $CODEX_DIR/rules is not a directory of its own, left as is"
+    fi
+  fi
+}
+OLD_CODEX=$(codex_old_link)
+if [[ -n "$OLD_CODEX" ]]; then
+  say "WARN: the Codex install left old generated links alone ($OLD_CODEX); to switch: $AGENTS/adapters/codex/install.sh --replace-generated"
+fi
+
 while IFS=$'\t' read -r dst src; do
+  left=$(codex_left "$dst")
   if [[ -L "$dst" && "$(readlink "$dst")" == "$src" && -e "$dst" ]]; then
     ok "$dst"
   elif [[ "$dst" == "$OC/plugins/mnemosyne" && ( -e "$OC/plugins" || -L "$OC/plugins" ) && ! -d "$OC/plugins" ]]; then
@@ -418,10 +510,8 @@ while IFS=$'\t' read -r dst src; do
     say "WARN: $dst is a link to $(readlink "$dst"); install never replaces it, left as is"
   elif oc_user_item "$dst" && [[ -f "$dst" && ! -L "$dst" ]]; then
     say "WARN: $dst is a real file or directory; install never overwrites it, left as is"
-  elif [[ "$dst" == "$CODEX_DIR/AGENTS.md" && -L "$dst" && "$(readlink "$dst")" != */adapters/codex/AGENTS.md ]]; then
-    say "WARN: $dst is a link to $(readlink "$dst"); install never replaces it, left as is"
-  elif [[ "$dst" == "$CODEX_DIR/AGENTS.md" && -d "$dst" && ! -L "$dst" ]]; then
-    say "WARN: $dst is a directory; install never overwrites it, left as is"
+  elif [[ -n "$left" ]]; then
+    say "WARN: $dst $left"
   elif [[ -d "$dst" && ! -L "$dst" && "$dst" == "$HOME/.config/opencode"/* ]]; then
     say "WARN: $dst is a real file or directory; install never overwrites it, left as is"
     if [[ -d "$dst" ]]; then

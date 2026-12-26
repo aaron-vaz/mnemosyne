@@ -5,7 +5,7 @@
 set -euo pipefail
 
 # Events log off: no child process may write to the real HOME's monitor state.
-unset KB_EVENT_ACTOR KB_SESSION_ID KB_LEARN_CHILD CLAUDECODE KB_EVENTS_TS KB_EVENTS_LOG CODEX_HOME
+unset KB_EVENT_ACTOR KB_SESSION_ID KB_LEARN_CHILD CLAUDECODE KB_EVENTS_TS KB_EVENTS_LOG CODEX_HOME CDX_PYTHON "${!MNEMOSYNE_@}"
 export KB_EVENTS=off
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -28,6 +28,17 @@ same () { # description, expected, actual
   if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1"; diff <(echo "$2") <(echo "$3") | head -10 | sed 's/^/      /' || true; fi
 }
 git_t () { HOME="$TMP/githome" git -c user.name=t -c user.email=t@example.invalid "$@"; }
+file_mode () { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+
+# shellcheck source=/dev/null
+source "$ROOT/adapters/codex/find-python.sh"
+PY=$(codex_python) || { echo 'FAIL: no Python with tomllib'; exit 1; }
+# Every candidate of find-python.sh refuses the tomllib probe and runs everything else.
+mkdir -p "$TMP/nopy"
+for name in python3 python3.11 python3.12 python3.13 python3.14; do
+  printf '#!/bin/sh\ncase "$*" in *"import tomllib"*) exit 1 ;; esac\nexec "%s" "$@"\n' "$PY" >"$TMP/nopy/$name"
+  chmod +x "$TMP/nopy/$name"
+done
 
 echo '== bash -n'
 for s in cutover.sh rollback.sh tests/test-cutover.sh; do
@@ -144,6 +155,12 @@ H="$TMP/homeA"; DOT="$TMP/dotA"
 build_world "$H" "$DOT"
 live_shapes "$H" "$DOT"
 cp "$H/.codex/AGENTS.md" "$TMP/codex-agents.orig"
+echo '{"hooks":{}}' > "$H/.codex/hooks.json"
+echo '{"older":true}' > "$H/.codex/hooks.json.pre-mnemosyne"
+printf '# my own comment\nmy_key = "mine"' > "$H/.codex/config.toml"
+cp "$H/.codex/hooks.json" "$TMP/codex-hooks.orig"
+cp "$H/.codex/config.toml" "$TMP/codex-config.orig"
+ST="$H/.config/mnemosyne/state/codex"
 cp "$H/.config/opencode/opencode.json" "$TMP/opencode-json.orig"
 PRIV_HEAD=$(git_t -C "$H/.agents/kb/private" rev-parse HEAD)
 OLD_AGENTS=$(tree_list "$H/.agents")
@@ -213,6 +230,13 @@ same 'user skill in skills/ untouched' '# mine' "$(cat "$H/.config/opencode/skil
 same 'user link into ~/.agents/skills untouched' "$H/.agents/skills/aws-foo" "$(readlink "$H/.config/opencode/skills/my-link")"
 check 'codex AGENTS.md moved aside' cmp "$TMP/codex-agents.orig" "$H/.codex/AGENTS.md.pre-mnemosyne"
 check 'codex move recorded' grep -qF "$H/.codex/AGENTS.md	$H/.codex/AGENTS.md.pre-mnemosyne" "$META/moved-aside.tsv"
+check 'codex hooks.json move recorded' grep -qF "$H/.codex/hooks.json	$H/.codex/hooks.json.pre-mnemosyne." "$META/moved-aside.tsv"
+check 'older hooks backup not recorded as moved by this install' bash -c "! grep -q 'hooks.json.pre-mnemosyne\$' '$META/moved-aside.tsv'"
+check 'state marked as new' test -e "$META/no-codex-state"
+check 'config copy is byte for byte' cmp "$TMP/codex-config.orig" "$META/codex-config.toml"
+same 'config copy is private' 600 "$(file_mode "$META/codex-config.toml")"
+check 'config.toml rewritten' bash -c "! cmp -s '$TMP/codex-config.orig' '$H/.codex/config.toml'"
+check 'config.toml keeps the user key' grep -Eq '^"?my_key"? = "mine"' "$H/.codex/config.toml"
 
 
 C="$A/adapters/claude"
@@ -240,7 +264,9 @@ for skill in "$A"/adapters/opencode/skills/*; do
   [[ -e "$skill" ]] || continue
   expect_link "$H/.config/opencode/skills/${skill##*/}" "$skill"
 done
-expect_link "$H/.codex/AGENTS.md" "$A/adapters/codex/AGENTS.md"
+expect_link "$H/.codex/AGENTS.md" "$ST/out/AGENTS.md"
+expect_link "$H/.codex/hooks.json" "$ST/out/hooks.json"
+expect_link "$H/.codex/rules/mnemosyne.rules" "$ST/out/rules/default.rules"
 check 'no ~/.claude/AGENTS.md' test ! -e "$H/.claude/AGENTS.md"
 check 'no ~/.claude/AGENTS.md link' test ! -L "$H/.claude/AGENTS.md"
 check 'no ~/.claude/.gitignore link' test ! -L "$H/.claude/.gitignore"
@@ -274,13 +300,124 @@ same 'user skill still there' '# mine' "$(cat "$H/.config/opencode/skills/my-ski
 same 'user link into ~/.agents/skills still there' "$H/.agents/skills/aws-foo" "$(readlink "$H/.config/opencode/skills/my-link")"
 check 'codex AGENTS.md is a regular file again' bash -c "[[ -f '$H/.codex/AGENTS.md' && ! -L '$H/.codex/AGENTS.md' ]]"
 check 'codex AGENTS.md restored byte for byte' cmp "$TMP/codex-agents.orig" "$H/.codex/AGENTS.md"
-same 'no codex .pre-mnemosyne left' '' "$(find "$H/.codex" -name '*.pre-mnemosyne*')"
+same 'only the older codex backup left' "$H/.codex/hooks.json.pre-mnemosyne" "$(find "$H/.codex" -name '*.pre-mnemosyne*')"
+check 'codex hooks.json restored byte for byte' cmp "$TMP/codex-hooks.orig" "$H/.codex/hooks.json"
+check 'codex hooks.json is a regular file again' test ! -L "$H/.codex/hooks.json"
+check 'codex rules link gone' test ! -L "$H/.codex/rules/mnemosyne.rules"
+same 'no codex link into the state' '' "$(find "$H/.codex" -type l -lname "$ST/*")"
+check 'codex config.toml restored byte for byte' cmp "$TMP/codex-config.orig" "$H/.codex/config.toml"
+check 'codex state created by the cutover removed' test ! -e "$ST"
 same 'user file in snippet/ still untouched' '{"mine":true}' "$(cat "$H/.config/opencode/snippet/config.jsonc")"
 same 'nested link in snippet/ still untouched' "$DOT/opencode/.opencode/snippet" "$(readlink "$H/.config/opencode/snippet/snippet")"
 check 'old skills content intact' test -f "$DOT/claude/.claude/skills/synced/x/f"
 check 'old ~/.claude/AGENTS.md link is back' test "$(readlink "$H/.claude/AGENTS.md")" = "$DOT/claude/.claude/AGENTS.md"
 HOME="$H" "$META/rollback.sh" "$META" > "$TMP/rb2.out" 2>&1 || fail 'second rollback exited non-zero'
 check 'second rollback is a no-op' grep -q 'already rolled back' "$TMP/rb2.out"
+
+run_world () { # name, home: cutover, then rollback; sets META_W
+  HOME="$2" "$ROOT/cutover.sh" --source "$SRC" --skip-claude-check > "$TMP/$1.out" 2>&1 || { fail "cutover failed ($1)"; tail -20 "$TMP/$1.out"; }
+  check "cutover passed ($1)" grep -q '^cutover OK' "$TMP/$1.out"
+  META_W=$(ls -d "$2"/.agents-cutover-* | head -1)
+}
+roll_world () { # name, home
+  HOME="$2" "$META_W/rollback.sh" "$META_W" > "$TMP/$1-rb.out" 2>&1 || { fail "rollback failed ($1)"; tail -20 "$TMP/$1-rb.out"; }
+}
+
+codex_world () { # name; sets HX STX
+  HX="$TMP/home$1"; STX="$HX/.config/mnemosyne/state/codex"
+  build_world "$HX" "$TMP/dot$1"
+  mkdir -p "$HX/.codex"
+}
+
+echo '== a config edit after the cutover survives rollback'
+codex_world CE
+echo 'my_key = "mine"' > "$HX/.codex/config.toml"
+cp "$HX/.codex/config.toml" "$TMP/ce.orig"
+run_world ce "$HX"
+sed -E 's/^("?my_key"?) = .*/\1 = "edited"/' "$HX/.codex/config.toml" > "$TMP/ce.edited"
+check 'the edit changed the config' grep -q '"edited"' "$TMP/ce.edited"
+cp "$TMP/ce.edited" "$HX/.codex/config.toml"
+roll_world ce "$HX"
+check 'edited config kept' cmp "$TMP/ce.edited" "$HX/.codex/config.toml"
+check 'rollback named the saved copy' grep -qF "$META_W/codex-config.toml" "$TMP/ce-rb.out"
+check 'saved copy is the old config' cmp "$TMP/ce.orig" "$META_W/codex-config.toml"
+same 'only the backups stay in the state' "$STX/backups" "$(find "$STX" -mindepth 1 -maxdepth 1)"
+check 'hooks link gone' test ! -L "$HX/.codex/hooks.json"
+check 'AGENTS.md link gone' test ! -L "$HX/.codex/AGENTS.md"
+
+echo '== no codex config before the cutover'
+codex_world CN
+run_world cn "$HX"
+check 'config.toml written' test -f "$HX/.codex/config.toml"
+check 'missing config marked' test -e "$META_W/no-codex-config"
+roll_world cn "$HX"
+check 'written config removed' test ! -e "$HX/.codex/config.toml"
+check 'state removed' test ! -e "$STX"
+same 'no codex link left' '' "$(find "$HX/.codex" -type l)"
+
+echo '== a codex state from before the cutover is kept'
+codex_world CS
+echo 'my_key = "now"' > "$HX/.codex/config.toml"
+cp "$HX/.codex/config.toml" "$TMP/cs.orig"
+mkdir -p "$STX/backups"
+echo 'my_key = "long ago"' > "$STX/backups/config-1.toml"
+echo "$STX/backups/config-1.toml" > "$STX/first-backup"
+run_world cs "$HX"
+check 'state not marked as new' test ! -e "$META_W/no-codex-state"
+roll_world cs "$HX"
+check 'config from just before the cutover restored' cmp "$TMP/cs.orig" "$HX/.codex/config.toml"
+same 'first backup record kept' "$STX/backups/config-1.toml" "$(cat "$STX/first-backup")"
+check 'rollback said the render is stale' grep -q 'run the earlier Codex installer again' "$TMP/cs-rb.out"
+
+echo '== no usable Python, then a meta dir without the codex records'
+codex_world NP
+echo 'my_key = "mine"' > "$HX/.codex/config.toml"
+cp "$HX/.codex/config.toml" "$TMP/np.orig"
+echo 'mine' > "$HX/.codex/AGENTS.md"
+PATH="$TMP/nopy:$PATH" run_world np "$HX"
+expect_link "$HX/.codex/AGENTS.md" "$HX/.agents/adapters/codex/AGENTS.md"
+check 'no hooks without Python' test ! -e "$HX/.codex/hooks.json"
+check 'no rules without Python' test ! -e "$HX/.codex/rules"
+check 'config untouched without Python' cmp "$TMP/np.orig" "$HX/.codex/config.toml"
+rm -f "$META_W"/codex-home "$META_W"/codex-state "$META_W"/codex-config.toml "$META_W"/no-codex-state "$META_W"/no-codex-config
+roll_world np "$HX"
+check 'old meta dir rolled back' grep -q '^rolled back' "$TMP/np-rb.out"
+same 'AGENTS.md back' 'mine' "$(cat "$HX/.codex/AGENTS.md")"
+check 'config untouched after rollback' cmp "$TMP/np.orig" "$HX/.codex/config.toml"
+
+echo '== rollback without Python restores an untouched config'
+codex_world RN
+echo 'my_key = "mine"' > "$HX/.codex/config.toml"
+cp "$HX/.codex/config.toml" "$TMP/rn.orig"
+run_world rn "$HX"
+PATH="$TMP/nopy:$PATH" roll_world rn "$HX"
+check 'config restored byte for byte' cmp "$TMP/rn.orig" "$HX/.codex/config.toml"
+check 'state removed' test ! -e "$STX"
+check 'the replaced config is kept' grep -q . "$META_W/codex-config.replaced.toml"
+
+echo '== a meta dir without the codex records warns about a full install'
+codex_world OM
+echo 'my_key = "mine"' > "$HX/.codex/config.toml"
+run_world om "$HX"
+cp "$HX/.codex/config.toml" "$TMP/om.live"
+rm -f "$META_W"/codex-home "$META_W"/codex-state "$META_W"/codex-config.toml "$META_W"/no-codex-state "$META_W"/no-codex-config
+roll_world om "$HX"
+check 'old meta dir with a full install rolled back' grep -q '^rolled back' "$TMP/om-rb.out"
+check 'left codex link reported' grep -q 'WARNING: .*/.codex/hooks.json left in place' "$TMP/om-rb.out"
+check 'left codex link still there' test -L "$HX/.codex/hooks.json"
+check 'config untouched by the old meta rollback' cmp "$TMP/om.live" "$HX/.codex/config.toml"
+
+echo '== old generated links are left alone'
+codex_world OG
+mkdir -p "$TMP/oldgen/codex/out"
+touch "$TMP/oldgen/codex/out/.cdx-generated"
+echo '{}' > "$TMP/oldgen/codex/out/hooks.json"
+ln -s "$TMP/oldgen/codex/out/hooks.json" "$HX/.codex/hooks.json"
+run_world og "$HX"
+check 'verify warned about the old links' grep -q 'WARN: the Codex install left old generated links alone' "$TMP/og.out"
+check 'no config.toml written' test ! -e "$HX/.codex/config.toml"
+roll_world og "$HX"
+same 'old generated link unchanged' "$TMP/oldgen/codex/out/hooks.json" "$(readlink "$HX/.codex/hooks.json")"
 
 echo '== a foreign codex AGENTS.md link is kept'
 HF="$TMP/homeF"; build_world "$HF" "$TMP/dotF"
@@ -295,15 +432,6 @@ META_F=$(ls -d "$HF"/.agents-cutover-* | head -1)
 check 'foreign codex link recorded' grep -qF "$HF/.codex/AGENTS.md	$TMP/codex-foreign.md" "$META_F/links.tsv"
 HOME="$HF" "$META_F/rollback.sh" "$META_F" > "$TMP/f-rb.out" 2>&1 || fail 'rollback with a foreign codex link failed'
 same 'foreign codex link still there after rollback' "$TMP/codex-foreign.md" "$(readlink "$HF/.codex/AGENTS.md")"
-
-run_world () { # name, home: cutover, then rollback; sets META_W
-  HOME="$2" "$ROOT/cutover.sh" --source "$SRC" --skip-claude-check > "$TMP/$1.out" 2>&1 || { fail "cutover failed ($1)"; tail -20 "$TMP/$1.out"; }
-  check "cutover passed ($1)" grep -q '^cutover OK' "$TMP/$1.out"
-  META_W=$(ls -d "$2"/.agents-cutover-* | head -1)
-}
-roll_world () { # name, home
-  HOME="$2" "$META_W/rollback.sh" "$META_W" > "$TMP/$1-rb.out" 2>&1 || { fail "rollback failed ($1)"; tail -20 "$TMP/$1-rb.out"; }
-}
 
 echo '== the user'"'"'s own opencode.jsonc, plugin and skill are kept'
 HJ="$TMP/homeJ"; build_world "$HJ" "$TMP/dotJ"
@@ -422,9 +550,12 @@ check '~/.agents is missing after the first mv' test ! -e "$HE/.agents"
 META_E=$(ls -d "$HE"/.agents-cutover-* | head -1)
 check 'swapping marker written' test -e "$META_E/swapping"
 check 'no swapped marker' test ! -e "$META_E/swapped"
+mkdir -p "$HE/.config/mnemosyne/state/codex"
+echo 'not the cutover' > "$HE/.config/mnemosyne/state/codex/keep"
 HOME="$HE" "$META_E/rollback.sh" "$META_E" > "$TMP/e-rb.out" 2>&1 || { fail 'rollback after the failed second mv failed'; tail -20 "$TMP/e-rb.out"; }
 same 'rollback restored ~/.agents' "$OLD_E" "$(tree_list "$HE/.agents")"
 same 'rollback restored the old links' "$LINKS_E" "$(links_list "$HE")"
+check 'a state made without an install is kept' test -f "$HE/.config/mnemosyne/state/codex/keep"
 
 echo '== dirty kb/private aborts with nothing changed'
 HB="$TMP/homeB"; build_world "$HB" "$TMP/dotB"
