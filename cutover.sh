@@ -354,9 +354,40 @@ via_recorded_link () {
   hop=$(awk -F'\t' -v p="$1" '$1 == p { print $2; exit }' "$LINKS_FILE")
   [[ -n "$hop" ]] && in_old_root "$hop"
 }
+
+# The links in CH/rules and CH/agents that the install puts its own link over; the others are the user's.
+codex_replaced_names () {
+  local clone="$NEW" dir f
+  if [[ "$DRY_RUN" == 1 ]]; then clone="$SCRIPT_DIR"; fi
+  # Without Python, or beside old generated links, the install links neither.
+  [[ -z "$(codex_old_link)" && -f "$clone/adapters/codex/find-python.sh" ]] || return 0
+  # shellcheck source=/dev/null
+  (. "$clone/adapters/codex/find-python.sh" && codex_python) >/dev/null 2>&1 || return 0
+  echo "$CODEX_DIR/rules/mnemosyne.rules"
+  for dir in "$clone" "$HOME/.config/mnemosyne/overlays"/*; do
+    for f in "$dir/adapters/claude/agents"/*.md; do
+      [[ -e "$f" ]] || continue
+      f="${f##*/}"
+      if ! grep -qsE "^[[:space:]]*agents/${f%.md}\.md[[:space:]]*(#.*)?$" "$HOME/.config/mnemosyne/overlays"/*/adapters/{claude,codex}/exclude; then
+        echo "$CODEX_DIR/agents/${f%.md}.toml"
+      fi
+    done
+  done
+}
+REPLACED_NAMES=$(codex_replaced_names)
+users_codex_link () {
+  case "$1" in
+    "$CODEX_DIR/rules/"*|"$CODEX_DIR/agents/"*) ! grep -qxF -- "$1" <<< "$REPLACED_NAMES" ;;
+    *) return 1 ;;
+  esac
+}
 while IFS=$'\t' read -r path target; do
   [[ -n "$path" ]] || continue
   in_old_root "$target" || via_recorded_link "$target" || continue
+  if users_codex_link "$path"; then
+    say "keep $path -> $target: the install does not replace it, so it still points into the old root"
+    continue
+  fi
   if [[ -L "$path" ]]; then
     say "remove $path -> $target"
     if [[ "$DRY_RUN" != 1 ]]; then
@@ -409,9 +440,21 @@ done < <(aside_paths) > "$META/regular-files.txt"
 aside_list | sort > "$META/aside-before.tsv"
 install_rc=0
 "$AGENTS/install.sh" || install_rc=$?
+# rollback counts config.toml as unchanged only while it equals this copy.
+record_codex_config () {
+  local live="$CODEX_DIR/config.toml"
+  if [[ -f "$CODEX_STATE/config.written.toml" && -f "$live" && ! -L "$live" ]] && ! cmp -s "$META/codex-config.toml" "$live"; then
+    (umask 077 && cp "$live" "$META/codex-config.installed.toml")
+  else
+    touch "$META/codex-config-not-written"
+  fi
+}
+record_codex_config
 # The opencode and Codex installers move a regular file aside; record it so rollback can put it back
 aside_list | sort > "$META/aside-after.tsv"
-grep -vxFf "$META/aside-before.tsv" "$META/aside-after.tsv" > "$META/moved-aside.tsv" || true
+grep -vxFf "$META/aside-before.tsv" "$META/aside-after.tsv" > "$META/moved-aside.tmp" || true
+# Renamed into place: rollback derives the rows itself when this file is missing, not when it is cut short.
+mv "$META/moved-aside.tmp" "$META/moved-aside.tsv"
 if [[ -s "$META/moved-aside.tsv" ]]; then say "files moved aside by the install: $(wc -l < "$META/moved-aside.tsv" | tr -d ' ') (recorded in moved-aside.tsv)"; fi
 [[ "$install_rc" -eq 0 ]] || exit "$install_rc"
 

@@ -307,6 +307,7 @@ check 'codex rules link gone' test ! -L "$H/.codex/rules/mnemosyne.rules"
 same 'no codex link into the state' '' "$(find "$H/.codex" -type l -lname "$ST/*")"
 check 'codex config.toml restored byte for byte' cmp "$TMP/codex-config.orig" "$H/.codex/config.toml"
 check 'codex state created by the cutover removed' test ! -e "$ST"
+check 'codex state backups moved into the meta dir' grep -qrF '# my own comment' "$META/codex-state-backups"
 same 'user file in snippet/ still untouched' '{"mine":true}' "$(cat "$H/.config/opencode/snippet/config.jsonc")"
 same 'nested link in snippet/ still untouched' "$DOT/opencode/.opencode/snippet" "$(readlink "$H/.config/opencode/snippet/snippet")"
 check 'old skills content intact' test -f "$DOT/claude/.claude/skills/synced/x/f"
@@ -323,6 +324,23 @@ roll_world () { # name, home
   HOME="$2" "$META_W/rollback.sh" "$META_W" > "$TMP/$1-rb.out" 2>&1 || { fail "rollback failed ($1)"; tail -20 "$TMP/$1-rb.out"; }
 }
 
+# Exit status and output of the guard hook that the live hooks.json registers, on a call it must block.
+run_guard () { # home
+  local cmd rc=0 out
+  cmd=$("$PY" -I -c 'import json, sys
+for groups in json.load(open(sys.argv[1]))["hooks"].values():
+    for group in groups:
+        for hook in group["hooks"]:
+            if "guard-sensitive-paths.sh" in hook["command"]:
+                print(hook["command"])
+                raise SystemExit' "$1/.codex/hooks.json") || cmd=false
+  out=$(printf '{"tool_name":"Bash","tool_input":{"command":"cat ~/.netrc"}}' | HOME="$1" bash -c "$cmd" 2>&1) || rc=$?
+  printf 'rc=%s\n%s\n' "$rc" "$out"
+}
+finish_steps () { # rollback output
+  awk '/^To finish by hand/ { on = 1; next } on && /^$/ { exit } on' "$1"
+}
+
 codex_world () { # name; sets HX STX
   HX="$TMP/home$1"; STX="$HX/.config/mnemosyne/state/codex"
   build_world "$HX" "$TMP/dot$1"
@@ -337,13 +355,142 @@ run_world ce "$HX"
 sed -E 's/^("?my_key"?) = .*/\1 = "edited"/' "$HX/.codex/config.toml" > "$TMP/ce.edited"
 check 'the edit changed the config' grep -q '"edited"' "$TMP/ce.edited"
 cp "$TMP/ce.edited" "$HX/.codex/config.toml"
+GUARD_BEFORE=$(run_guard "$HX")
+check 'the guard blocks before rollback' grep -q '"deny"' <<<"$GUARD_BEFORE"
 roll_world ce "$HX"
 check 'edited config kept' cmp "$TMP/ce.edited" "$HX/.codex/config.toml"
 check 'rollback named the saved copy' grep -qF "$META_W/codex-config.toml" "$TMP/ce-rb.out"
 check 'saved copy is the old config' cmp "$TMP/ce.orig" "$META_W/codex-config.toml"
-same 'only the backups stay in the state' "$STX/backups" "$(find "$STX" -mindepth 1 -maxdepth 1)"
-check 'hooks link gone' test ! -L "$HX/.codex/hooks.json"
+check 'hooks link kept' test -e "$HX/.codex/hooks.json"
+check 'rules link kept' test -e "$HX/.codex/rules/mnemosyne.rules"
+check 'state kept' test -f "$STX/out/hooks.json"
 check 'AGENTS.md link gone' test ! -L "$HX/.codex/AGENTS.md"
+same 'the guard decides the same after rollback' "$GUARD_BEFORE" "$(run_guard "$HX")"
+check 'finishing steps printed' grep -q '^To finish by hand' "$TMP/ce-rb.out"
+finish_steps "$TMP/ce-rb.out" >"$TMP/ce-finish.sh"
+check 'the finishing steps run' env HOME="$HX" bash -e "$TMP/ce-finish.sh"
+check 'finished: old config back' cmp "$TMP/ce.orig" "$HX/.codex/config.toml"
+check 'finished: state gone' test ! -e "$STX"
+check 'finished: bridge gone' test ! -L "$HX/.agents/adapters"
+same 'finished: no codex link left' '' "$(find "$HX/.codex" -type l)"
+
+echo '== a config Codex only added projects to'
+codex_world PR
+echo 'my_key = "mine"' >"$HX/.codex/config.toml"
+run_world pr "$HX"
+printf '\n[projects."/x/y"]\ntrust_level = "trusted"\n' >>"$HX/.codex/config.toml"
+GUARD_BEFORE=$(run_guard "$HX")
+roll_world pr "$HX"
+if grep -q default_permissions "$HX/.codex/config.toml"; then
+  same 'our config kept its guard' "$GUARD_BEFORE" "$(run_guard "$HX")"
+else
+  check 'our config gone, so the guards went too' test ! -e "$HX/.codex/hooks.json"
+  check 'the user key is back' grep -q 'my_key' "$HX/.codex/config.toml"
+fi
+
+echo '== a later install that merged the user'"'"'s server keeps the config'
+codex_world UP
+printf '# before\nmy_key = "mine"\n' >"$HX/.codex/config.toml"
+run_world up "$HX"
+printf '\n# keep this comment\n[mcp_servers.mine]\ncommand = "mine"\n' >>"$HX/.codex/config.toml"
+sed -E 's/^("?approvals_reviewer"?) = .*/\1 = "user"/' "$HX/.codex/config.toml" >"$TMP/up.edited"
+check 'a generated key was edited' grep -Eq '^"?approvals_reviewer"? = "user"' "$TMP/up.edited"
+cp "$TMP/up.edited" "$HX/.codex/config.toml"
+HOME="$HX" "$HX/.agents/adapters/codex/install.sh" >"$TMP/up-in.out" 2>&1 || { fail 'reinstall failed'; tail -20 "$TMP/up-in.out"; }
+cp "$HX/.codex/config.toml" "$TMP/up.live"
+check 'the reinstall rewrote the config' grep -q 'Config merged' "$TMP/up-in.out"
+check 'its record now holds the server of the user' grep -q 'mine' "$STX/config.written.toml"
+roll_world up "$HX"
+check 'the server added after the cutover is still live' grep -Eq '^\["?mcp_servers"?\."?mine"?\]' "$HX/.codex/config.toml"
+check 'merged config left as is' cmp "$TMP/up.live" "$HX/.codex/config.toml"
+check 'guards kept with it' test -e "$HX/.codex/rules/mnemosyne.rules"
+finish_steps "$TMP/up-rb.out" >"$TMP/up-finish.sh"
+check 'the finishing steps run (up)' env HOME="$HX" bash -e "$TMP/up-finish.sh"
+check 'the state is gone after them' test ! -e "$STX"
+check 'the comment survives them' grep -rqF '# keep this comment' "$META_W"
+
+echo '== an earlier install: its links and state are not in the finishing steps'
+codex_world EI
+mkdir -p "$HX/.codex/rules"
+HOME="$HX" "$ROOT/adapters/codex/build.sh" --out "$STX/out" >"$TMP/ei-build.out" 2>&1 || { fail 'the earlier render failed'; tail -20 "$TMP/ei-build.out"; }
+ln -s "$STX/out/hooks.json" "$HX/.codex/hooks.json"
+ln -s "$STX/out/rules/default.rules" "$HX/.codex/rules/mnemosyne.rules"
+echo 'my_key = "mine"' >"$HX/.codex/config.toml"
+run_world ei "$HX"
+{ echo 'edited = true'; cat "$HX/.codex/config.toml"; } >"$TMP/ei.edited"
+cp "$TMP/ei.edited" "$HX/.codex/config.toml"
+roll_world ei "$HX"
+finish_steps "$TMP/ei-rb.out" >"$TMP/ei-finish.sh"
+check 'the earlier installer is a step' grep -q 'run the earlier Codex installer again' "$TMP/ei-finish.sh"
+check 'the finishing steps run (ei)' env HOME="$HX" bash -e "$TMP/ei-finish.sh"
+check 'earlier hooks link stays' test -L "$HX/.codex/hooks.json"
+check 'earlier rules link stays' test -L "$HX/.codex/rules/mnemosyne.rules"
+check 'earlier state stays' test -d "$STX/out"
+
+echo '== another clone owns the install: codex is left alone'
+codex_world OW
+echo 'mine' >"$HX/.codex/AGENTS.md"
+echo 'my_key = "mine"' >"$HX/.codex/config.toml"
+run_world ow "$HX"
+mkdir -p "$TMP/otherclone"
+echo "$TMP/otherclone" >"$HX/.config/mnemosyne/root"
+codex_before=$(tree_list "$HX/.codex"; tree_list "$STX"; cat "$HX/.codex/config.toml")
+roll_world ow "$HX"
+same 'codex files and state unchanged' "$codex_before" "$(tree_list "$HX/.codex"; tree_list "$STX"; cat "$HX/.codex/config.toml")"
+check 'rollback said why' grep -q 'WARNING: mnemosyne is now installed from .*otherclone' "$TMP/ow-rb.out"
+check 'the rest rolled back' grep -q '^rolled back' "$TMP/ow-rb.out"
+
+echo '== an interrupted install still gives the files back'
+codex_world IN
+echo 'my agents' >"$HX/.codex/AGENTS.md"
+echo '{"hooks":{}}' >"$HX/.codex/hooks.json"
+SRCI="$TMP/src-interrupted"
+git_t clone -q "$SRC" "$SRCI"
+mv "$SRCI/install.sh" "$SRCI/install-real.sh"
+# Ends the cutover that runs it, by PID, after the whole install.
+printf '#!/usr/bin/env bash\n"$(dirname "$0")/install-real.sh"\nkill -9 "$PPID"\n' >"$SRCI/install.sh"
+chmod +x "$SRCI/install.sh"
+git_t -C "$SRCI" add -A
+git_t -C "$SRCI" commit -q -m interrupted
+HOME="$HX" "$ROOT/cutover.sh" --source "$SRCI" --skip-claude-check >"$TMP/in.out" 2>&1 && fail 'interrupted cutover reported success'
+META_W=$(ls -d "$HX"/.agents-cutover-* | head -1)
+check 'no moved-aside list' test ! -e "$META_W/moved-aside.tsv"
+roll_world in "$HX"
+same 'own hooks.json back' '{"hooks":{}}' "$(cat "$HX/.codex/hooks.json")"
+check 'own hooks.json is a file' test ! -L "$HX/.codex/hooks.json"
+same 'own AGENTS.md back' 'my agents' "$(cat "$HX/.codex/AGENTS.md")"
+check 'written config removed' test ! -e "$HX/.codex/config.toml"
+
+echo '== the user'"'"'s own codex rules and agents links stay'
+codex_world UL
+ULD="$TMP/dotUL/claude/.claude"
+mkdir -p "$HX/.codex/rules" "$HX/.codex/agents"
+echo 'mine' >"$ULD/my.rules"
+ln -s "$ULD/my.rules" "$HX/.codex/rules/my.rules"
+ln -s "$ULD/my.rules" "$HX/.codex/agents/x.toml"
+ln -s "$ULD/my.rules" "$HX/.codex/agents/implementer.toml"
+HOME="$HX" "$ROOT/cutover.sh" --source "$SRC" --skip-claude-check >"$TMP/ul.out" 2>&1 || { fail 'cutover failed (ul)'; tail -20 "$TMP/ul.out"; }
+META_W=$(ls -d "$HX"/.agents-cutover-* | head -1)
+same 'own rules link stays' "$ULD/my.rules" "$(readlink "$HX/.codex/rules/my.rules")"
+same 'own agents link stays' "$ULD/my.rules" "$(readlink "$HX/.codex/agents/x.toml")"
+check 'own rules link recorded' grep -qF "$HX/.codex/rules/my.rules" "$META_W/links.tsv"
+check 'kept links reported' grep -q 'keep .*/rules/my.rules -> ' "$TMP/ul.out"
+same 'a link the install replaces is replaced' "$STX/out/agents/implementer.toml" "$(readlink "$HX/.codex/agents/implementer.toml")"
+roll_world ul "$HX"
+same 'replaced link is back' "$ULD/my.rules" "$(readlink "$HX/.codex/agents/implementer.toml")"
+
+if [[ "$(id -u)" != 0 ]]; then
+  echo '== a state that cannot be removed does not stop the rollback'
+  codex_world UD
+  run_world ud "$HX"
+  mkdir -p "$STX/session/stuck"
+  echo x >"$STX/session/stuck/f"
+  chmod 500 "$STX/session/stuck"
+  roll_world ud "$HX"
+  check 'rollback finished' test -e "$META_W/rolled-back"
+  check 'the leftover state is reported' grep -q 'WARNING: could not remove all of' "$TMP/ud-rb.out"
+  chmod 700 "$STX/session/stuck"
+fi
 
 echo '== no codex config before the cutover'
 codex_world CN
@@ -406,6 +553,7 @@ check 'old meta dir with a full install rolled back' grep -q '^rolled back' "$TM
 check 'left codex link reported' grep -q 'WARNING: .*/.codex/hooks.json left in place' "$TMP/om-rb.out"
 check 'left codex link still there' test -L "$HX/.codex/hooks.json"
 check 'config untouched by the old meta rollback' cmp "$TMP/om.live" "$HX/.codex/config.toml"
+check 'left config reported' grep -q 'WARNING: .*/.codex/config.toml left in place' "$TMP/om-rb.out"
 
 echo '== old generated links are left alone'
 codex_world OG

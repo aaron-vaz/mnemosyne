@@ -5,8 +5,9 @@
 # Removes the contract links that point into ~/.agents, moves the new ~/.agents to
 # ~/.agents.failed-<ts> (never deleted), moves ~/.agents.pre-move-<ts> back, and
 # recreates the old links recorded in the meta dir. Refuses if the backup is gone.
-# Also removes the Codex links the cutover made, puts Codex's config.toml back unless it changed
-# since the install, and removes the Codex state directory if the cutover created it.
+# Also removes the Codex links the cutover made, puts Codex's config.toml back, and removes the Codex
+# state directory if the cutover created it. A config.toml that changed since the install stays, with
+# the hooks, the rules and the state it relies on. Codex is left alone when another clone owns the install.
 
 set -euo pipefail
 
@@ -15,7 +16,7 @@ DRY_RUN=0
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
-    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
     -*) echo "unknown argument: $arg" >&2; exit 2 ;;
     *) META="$arg" ;;
   esac
@@ -70,6 +71,19 @@ if [[ -f "$META/codex-home" && -f "$META/codex-state" ]]; then
 fi
 CODEX_DIR="${CODEX_DIR%/}"
 CONFIG_KEPT=0
+# The guard links the cutover made that stay because of it, one per line.
+KEPT_LINKS=""
+
+# Another clone's installer uses the same Codex paths and state, so only the alias file tells them apart.
+OTHER_OWNER=""
+if [[ -e "$META/swapped" ]]; then
+  owner=$(head -n 1 "$HOME/.config/mnemosyne/root" 2>/dev/null || true)
+  if [[ -n "$owner" && "$owner" != "$AGENTS_REAL" && ! "$owner" -ef "$AGENTS" ]]; then OTHER_OWNER="$owner"; fi
+fi
+
+other_owners () {
+  [[ -n "$OTHER_OWNER" && "$1" == "$CODEX_DIR"/* ]]
+}
 
 into_agents () {
   case "$1" in
@@ -116,11 +130,18 @@ config_is_as_before () {
 # Needs the new clone, so it runs before the swap back.
 restore_codex_config () {
   local live="$CODEX_DIR/config.toml" saved="$META/codex-config.toml" scratch="$META/codex-restore-state"
-  local written="$CODEX_STATE/config.written.toml" codex="$AGENTS/adapters/codex" py=""
+  local written="$CODEX_STATE/config.written.toml" codex="$AGENTS/adapters/codex" py="" f
   # The install ran only after a completed swap.
-  [[ -n "$CODEX_STATE" && -e "$META/swapped" ]] || return 0
+  [[ -n "$CODEX_STATE" && -e "$META/swapped" && -z "$OTHER_OWNER" ]] || return 0
   [[ -f "$saved" || -e "$META/no-codex-config" ]] || return 0
   if config_is_as_before; then return 0; fi
+  if [[ -e "$META/codex-config-not-written" ]]; then
+    # Nothing of ours unless a later install wrote one; that one is not the cutover's, so it stays.
+    [[ -f "$written" ]] || return 0
+    written=""
+  elif [[ -f "$META/codex-config.installed.toml" ]]; then
+    written="$META/codex-config.installed.toml"
+  fi
   if [[ "$DRY_RUN" == 1 ]]; then
     say "would put $live back if it is still what the install wrote"
     return 0
@@ -134,8 +155,17 @@ restore_codex_config () {
     mkdir -p "$scratch"
     chmod 700 "$scratch"
     if [[ -f "$saved" ]]; then echo "$saved"; else echo none; fi > "$scratch/first-backup"
+    rm -f "$scratch/config.written.toml"
+    for f in config.owned.toml config.generated.toml; do
+      if [[ -f "$CODEX_STATE/$f" ]]; then cp "$CODEX_STATE/$f" "$scratch/$f"; fi
+    done
     if [[ -f "$written" ]]; then cp "$written" "$scratch/config.written.toml"; fi
-    "$py" -I -B "$codex/activate.py" --restore --home "$HOME" --codex-home "$CODEX_DIR" --state "$scratch" || true
+    # activate.py drops first-backup when it restores; it may keep entries Codex added, so the files can differ.
+    if "$py" -I -B "$codex/activate.py" --restore --home "$HOME" --codex-home "$CODEX_DIR" --state "$scratch" \
+      && [[ ! -e "$scratch/first-backup" ]]; then
+      say "$live is restored to what it was before the cutover"
+      return 0
+    fi
   elif [[ -f "$written" && ! -L "$live" ]] && cmp -s "$written" "$live"; then
     (umask 077 && cp "$live" "$META/codex-config.replaced.toml")
     say "replaced file backed up to $META/codex-config.replaced.toml"
@@ -161,11 +191,15 @@ warn_unrecorded_codex_links () {
     [[ -L "$link" && "$(readlink "$link")" == "$state/out/"* ]] || continue
     say "WARNING: $link left in place; it uses the clone that is being moved, so remove it or run the earlier Codex installer again"
   done
+  if [[ -f "$state/config.written.toml" && -e "$CODEX_DIR/config.toml" ]]; then
+    say "WARNING: $CODEX_DIR/config.toml left in place; the install may have written it, and it then names the clone that is being moved"
+  fi
 }
 
 # Links into the rendered output that were not there, with the same target, before the cutover.
 remove_codex_links () {
   local link target
+  [[ -z "$OTHER_OWNER" ]] || return 0
   if [[ -z "$CODEX_STATE" ]]; then
     warn_unrecorded_codex_links
     return 0
@@ -176,13 +210,22 @@ remove_codex_links () {
     target=$(readlink "$link")
     [[ "$target" == "$CODEX_STATE/out/"* ]] || continue
     ! grep -qxF "$link"$'\t'"$target" "$META/links.tsv" || continue
+    if [[ "$CONFIG_KEPT" == 1 ]] && { [[ "$link" == "$CODEX_DIR/hooks.json" ]] || [[ "$link" == "$CODEX_DIR/rules/mnemosyne.rules" ]]; }; then
+      say "keep $link -> $target: config.toml relies on it"
+      KEPT_LINKS="$KEPT_LINKS$link"$'\n'
+      continue
+    fi
     say "remove $link -> $target"
     run rm "$link"
   done
 }
 
 remove_codex_state () {
-  [[ -n "$CODEX_STATE" && -e "$META/swapped" ]] || return 0
+  [[ -n "$CODEX_STATE" && -e "$META/swapped" && -z "$OTHER_OWNER" ]] || return 0
+  if [[ "$CONFIG_KEPT" == 1 ]]; then
+    say "kept $CODEX_STATE: config.toml relies on it"
+    return 0
+  fi
   if [[ ! -e "$META/no-codex-state" ]]; then
     if [[ -d "$CODEX_STATE/out" ]]; then
       say "WARNING: $CODEX_STATE/out was rendered again for the new clone; run the earlier Codex installer again"
@@ -192,20 +235,102 @@ remove_codex_state () {
   [[ -d "$CODEX_STATE" && "$CODEX_STATE" == /?* && "$HOME/" != "$CODEX_STATE/"* ]] || return 0
   if [[ -s "$CODEX_STATE/replaced-links.tsv" ]]; then
     say "kept $CODEX_STATE: replaced-links.tsv records links replaced since the cutover"
-  elif [[ "$CONFIG_KEPT" == 1 && -d "$CODEX_STATE/backups" ]]; then
-    run find "$CODEX_STATE" -mindepth 1 -maxdepth 1 ! -name backups -exec rm -rf {} +
-    say "kept $CODEX_STATE/backups: config.toml was not restored"
   else
+    local keep="$META/codex-state-backups"
+    if [[ -e "$keep" ]]; then keep="$keep.$TS"; fi
+    if [[ -d "$CODEX_STATE/backups" ]]; then
+      say "move $CODEX_STATE/backups to $keep"
+      if ! run mv "$CODEX_STATE/backups" "$keep"; then
+        say "WARNING: could not move $CODEX_STATE/backups; $CODEX_STATE is kept"
+        return 0
+      fi
+    fi
     say "remove $CODEX_STATE (created by the cutover)"
-    run rm -rf "$CODEX_STATE"
+    run rm -rf "$CODEX_STATE" || say "WARNING: could not remove all of $CODEX_STATE; remove it by hand"
   fi
+}
+
+# "path<TAB>backup" rows of the files the install moved aside.
+moved_rows () {
+  if [[ -f "$META/moved-aside.tsv" ]]; then
+    cat "$META/moved-aside.tsv"
+    return 0
+  fi
+  # An interrupted cutover has no such file, only the lists it made before the install.
+  [[ -e "$META/swapped" && -f "$META/regular-files.txt" && -f "$META/aside-before.tsv" ]] || return 0
+  local dst b
+  while IFS= read -r dst; do
+    for b in "$dst".pre-mnemosyne*; do
+      [[ -e "$b" || -L "$b" ]] || continue
+      grep -qxF -- "$dst"$'\t'"$b" "$META/aside-before.tsv" || printf '%s\t%s\n' "$dst" "$b"
+    done
+  done < "$META/regular-files.txt"
+}
+
+keep_guards_working () {
+  [[ "$CONFIG_KEPT" == 1 && "$SWAPPED" == 1 ]] || return 0
+  # hooks.json and config.toml name files below ~/.agents/adapters, which just moved with the new tree.
+  if [[ ! -e "$AGENTS/adapters" && ! -L "$AGENTS/adapters" && -d "$FAILED/adapters" ]]; then
+    say "link $AGENTS/adapters -> $FAILED/adapters: the Codex hooks run from there"
+    run ln -s "$FAILED/adapters" "$AGENTS/adapters"
+  else
+    say "WARNING: THE CODEX HOOKS MAY NOT RUN: $AGENTS/adapters is taken, do not start Codex before you finish by hand"
+  fi
+}
+
+print_finish_steps () {
+  [[ "$CONFIG_KEPT" == 1 ]] || return 0
+  local live="$CODEX_DIR/config.toml" saved="$META/codex-config.toml" dst backup
+  echo ''
+  echo "WARNING: $live changed since the install, so Codex still runs that config, with its hooks and rules."
+  echo 'To finish by hand, in this order:'
+  local aside="$META/codex-config.replaced.toml"
+  # The next steps overwrite the live file, which may hold the only copy of the user's edits.
+  printf '  cp -p %q %q\n' "$live" "$aside"
+  if [[ -f "$saved" ]]; then
+    printf '  # copy the edits you want from %q into %q first\n' "$aside" "$saved"
+    printf '  cp %q %q\n' "$saved" "$live"
+  else
+    printf '  rm %q\n' "$live"
+  fi
+  local link old
+  while IFS= read -r link; do
+    [[ -n "$link" ]] || continue
+    printf '  rm %q\n' "$link"
+    old=$(awk -F'\t' -v p="$link" '$1 == p { print $2; exit }' "$META/links.tsv")
+    if [[ -n "$old" ]]; then printf '  ln -s %q %q\n' "$old" "$link"; fi
+  done <<< "$KEPT_LINKS"
+  while IFS=$'\t' read -r dst backup; do
+    [[ -n "$dst" && -e "$backup" ]] || continue
+    if grep -qxF -- "$dst" <<< "$KEPT_LINKS"; then printf '  mv %q %q\n' "$backup" "$dst"; fi
+  done < <(moved_rows)
+  # Before the link goes: what is rendered now names the hooks below it.
+  if [[ ! -e "$META/no-codex-state" && -d "$CODEX_STATE/out" ]]; then
+    echo '  # run the earlier Codex installer again: the state was rendered for the new clone'
+  fi
+  if [[ -L "$AGENTS/adapters" && "$(readlink "$AGENTS/adapters")" == "$FAILED/adapters" ]]; then
+    printf '  rm %q\n' "$AGENTS/adapters"
+  fi
+  [[ -e "$META/no-codex-state" ]] || return 0
+  if [[ -s "$CODEX_STATE/replaced-links.tsv" ]]; then
+    printf '  # keep %q: replaced-links.tsv records links replaced since the cutover\n' "$CODEX_STATE"
+    return 0
+  fi
+  if [[ -d "$CODEX_STATE/backups" ]]; then
+    printf '  mv %q %q\n' "$CODEX_STATE/backups" "$META/codex-state-backups"
+  fi
+  printf '  rm -rf %q\n' "$CODEX_STATE"
 }
 
 step '1. restore the Codex config and remove the links that point into ~/.agents'
 restore_codex_config
 remove_codex_links
+if [[ -n "$OTHER_OWNER" ]]; then
+  say "WARNING: mnemosyne is now installed from $OTHER_OWNER; all Codex files are left alone"
+fi
 while IFS= read -r p; do
   [[ -L "$p" ]] || continue
+  ! other_owners "$p" || continue
   into_agents "$(readlink "$p")" || continue
   say "remove $p -> $(readlink "$p")"
   run rm "$p"
@@ -240,27 +365,29 @@ else
   say "the cutover stopped before the swap; ~/.agents is still the old tree"
 fi
 
+keep_guards_working
+
 step '3. put back the files the install moved aside'
-if [[ -f "$META/moved-aside.tsv" ]]; then
-  while IFS=$'\t' read -r dst backup; do
-    [[ -n "$dst" ]] || continue
-    if [[ ! -e "$backup" && ! -L "$backup" ]]; then
-      say "WARNING: $backup is gone, $dst not restored"
-      continue
-    fi
-    if [[ -L "$dst" ]] && into_agents "$(readlink "$dst")"; then run rm "$dst"; fi
-    if [[ "$DRY_RUN" != 1 && ( -e "$dst" || -L "$dst" ) ]]; then
-      say "WARNING: $dst exists, left alone (the old file stays at $backup)"
-      continue
-    fi
-    say "restore $dst from $backup"
-    run mv "$backup" "$dst"
-  done < "$META/moved-aside.tsv"
-fi
+while IFS=$'\t' read -r dst backup; do
+  [[ -n "$dst" ]] || continue
+  ! other_owners "$dst" || continue
+  if [[ ! -e "$backup" && ! -L "$backup" ]]; then
+    say "WARNING: $backup is gone, $dst not restored"
+    continue
+  fi
+  if [[ -L "$dst" ]] && into_agents "$(readlink "$dst")"; then run rm "$dst"; fi
+  if [[ "$DRY_RUN" != 1 && ( -e "$dst" || -L "$dst" ) ]]; then
+    say "WARNING: $dst exists, left alone (the old file stays at $backup)"
+    continue
+  fi
+  say "restore $dst from $backup"
+  run mv "$backup" "$dst"
+done < <(moved_rows)
 
 step '4. recreate the old links'
 while IFS=$'\t' read -r path target; do
   [[ -n "$path" ]] || continue
+  ! other_owners "$path" || continue
   if [[ -L "$path" ]]; then
     if [[ "$(readlink "$path")" == "$target" ]]; then
       say "ok: $path already -> $target"
@@ -278,6 +405,7 @@ while IFS=$'\t' read -r path target; do
 done < "$META/links.tsv"
 
 remove_codex_state
+print_finish_steps
 
 if [[ "$DRY_RUN" != 1 ]]; then
   touch "$META/rolled-back"
