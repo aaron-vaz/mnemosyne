@@ -1,0 +1,279 @@
+{
+  "_doc": "Classification of the public plugin's hooks, read by build_hooks.py; an overlay's adapters/codex/hook-map.json adds to it. A registration matches an entry when event, claude_matcher (absent = any), claude_if (absent = none) and match (part of its command, starting at a word or path boundary) agree; overlay entries are tried first. status: portable (script as is), adapter (script that relies on the adapter's payload or output conversion), extracted, native (command rewritten by sub, not wrapped), dropped (needs reason). target: relative to adapters/claude, or scripts/<file> relative to this directory. synthetic entries have no registration. protected entries always run the public script and no overlay can remove them. timeout is seconds. fail_closed makes the adapter exit 2 when the script cannot start; give such a guard an if_bash ERE no narrower than the script's own gate, so that a missing script blocks only matching commands.",
+  "default_timeout": 30,
+  "matcher_rules": {
+    "drop": [
+      "^Read$",
+      "^Grep$",
+      "^Glob$",
+      "^Workflow$"
+    ],
+    "rename": {
+      "Edit": "apply_patch",
+      "Write": "apply_patch",
+      "MultiEdit": "apply_patch",
+      "NotebookEdit": "apply_patch",
+      "Agent": "spawn_agent",
+      "Task": "spawn_agent"
+    }
+  },
+  "dispatchers": [],
+  "hooks": [
+    {
+      "id": "pre.guard-sensitive-paths",
+      "event": "PreToolUse",
+      "match": "guard-sensitive-paths.sh",
+      "claude_matcher": "Bash",
+      "status": "portable",
+      "target": "hooks/guard-sensitive-paths.sh",
+      "protected": true,
+      "codex_matcher": "Bash",
+      "fail_closed": true,
+      "if_bash": "\\.(ssh|gnupg|kube|aws)|/(Library|\\.netrc|\\.npmrc|\\.pypirc|\\.git-credentials|\\.docker/config\\.json|\\.config/gh)"
+    },
+    {
+      "id": "ss.kb-session-context",
+      "event": "SessionStart",
+      "match": "kb-session-context.sh",
+      "status": "portable",
+      "target": "hooks/kb-session-context.sh",
+      "additionalContextLimit": 6000
+    },
+    {
+      "id": "ss.resume-banner",
+      "event": "SessionStart",
+      "match": "resume-banner.sh",
+      "status": "portable",
+      "target": "hooks/resume-banner.sh",
+      "suffix": " 2>/dev/null || true"
+    },
+    {
+      "id": "ss.postcompact-reinject",
+      "event": "SessionStart",
+      "match": "postcompact-reinject.sh",
+      "claude_matcher": "compact",
+      "status": "portable",
+      "target": "hooks/postcompact-reinject.sh"
+    },
+    {
+      "id": "ss.session-start-context",
+      "event": "SessionStart",
+      "synthetic": true,
+      "codex_matcher": "startup|resume|clear",
+      "status": "extracted",
+      "target": "scripts/session-start-context.sh",
+      "reason": "stand-in for the startup prompt in adapters/claude/startup/session-start.md"
+    },
+    {
+      "id": "pre.run-claude-config-tests",
+      "event": "PreToolUse",
+      "match": "run-claude-config-tests.sh",
+      "claude_matcher": "Bash",
+      "status": "portable",
+      "target": "hooks/run-claude-config-tests.sh",
+      "fail_closed": true,
+      "timeout": 300,
+      "if_bash": "(^|[^[:alnum:]_-])commit"
+    },
+    {
+      "id": "pre.pre-commit-review",
+      "event": "PreToolUse",
+      "match": "pre-commit-review.sh",
+      "claude_matcher": "Bash",
+      "status": "portable",
+      "target": "hooks/pre-commit-review.sh"
+    },
+    {
+      "id": "pre.comment-budget",
+      "event": "PreToolUse",
+      "match": "comment-budget.sh",
+      "claude_matcher": "Bash",
+      "status": "portable",
+      "target": "hooks/comment-budget.sh"
+    },
+    {
+      "id": "pre.block-planning-commits",
+      "event": "PreToolUse",
+      "match": "block-planning-commits.sh",
+      "claude_matcher": "Bash",
+      "status": "portable",
+      "target": "hooks/block-planning-commits.sh"
+    },
+    {
+      "id": "pre.kb-action-reminder",
+      "event": "PreToolUse",
+      "match": "kb-action-reminder.sh",
+      "claude_matcher": "Bash",
+      "status": "portable",
+      "target": "hooks/kb-action-reminder.sh",
+      "timeout": 10
+    },
+    {
+      "id": "post.kb-action-reminder",
+      "event": "PostToolUse",
+      "match": "kb-action-reminder.sh",
+      "claude_matcher": "Bash",
+      "status": "portable",
+      "target": "hooks/kb-action-reminder.sh",
+      "timeout": 10
+    },
+    {
+      "id": "post.log-bash-command",
+      "event": "PostToolUse",
+      "match": "log-bash-command.sh",
+      "claude_matcher": "Bash",
+      "status": "portable",
+      "target": "hooks/log-bash-command.sh"
+    },
+    {
+      "id": "precompact.snapshot",
+      "event": "PreCompact",
+      "match": "precompact-snapshot.sh",
+      "status": "portable",
+      "target": "hooks/precompact-snapshot.sh"
+    },
+    {
+      "id": "post.skill-md-review-reminder",
+      "event": "PostToolUse",
+      "match": "skill-md-review-reminder.sh",
+      "claude_matcher": "Edit|Write",
+      "status": "adapter",
+      "target": "hooks/skill-md-review-reminder.sh"
+    },
+    {
+      "id": "stop.kb-session-reminder",
+      "event": "Stop",
+      "match": "kb-session-reminder.sh",
+      "status": "adapter",
+      "target": "hooks/kb-session-reminder.sh"
+    },
+    {
+      "id": "notification.notify-idle",
+      "event": "Notification",
+      "match": "notify.sh",
+      "claude_matcher": "idle_prompt",
+      "status": "dropped",
+      "reason": "Codex has no Notification event; use the `notify = [...]` config key instead"
+    },
+    {
+      "id": "ss.kb-learn-poke",
+      "event": "SessionStart",
+      "match": "kb-learn-poke.sh",
+      "status": "dropped",
+      "reason": "not part of the Codex hook set; the reviewer reads Claude transcripts"
+    },
+    {
+      "id": "ss.checkpoint-pickup-suggest",
+      "event": "SessionStart",
+      "match": "checkpoint-pickup-suggest.sh",
+      "status": "dropped",
+      "reason": "not part of the Codex hook set"
+    },
+    {
+      "id": "ss.stale-worktrees-suggest",
+      "event": "SessionStart",
+      "match": "stale-worktrees-suggest.sh",
+      "status": "dropped",
+      "reason": "not part of the Codex hook set"
+    },
+    {
+      "id": "ss.mnemosyne-poke",
+      "event": "SessionStart",
+      "match": "mnemosyne-poke.sh",
+      "status": "dropped",
+      "reason": "not part of the Codex hook set"
+    },
+    {
+      "id": "ss.kb-sync-poke",
+      "event": "SessionStart",
+      "match": "kb-sync-poke.sh",
+      "status": "dropped",
+      "reason": "not part of the Codex hook set; Claude sessions on the same machine already sync the KB"
+    },
+    {
+      "id": "ss.rex-session-start",
+      "event": "SessionStart",
+      "match": "rex __internal session-start",
+      "status": "dropped",
+      "reason": "registers a Claude session with rex (--agent claude)"
+    },
+    {
+      "id": "pre.enforce-delegation",
+      "event": "PreToolUse",
+      "match": "enforce-delegation.sh",
+      "status": "dropped",
+      "reason": "enforces the Claude main/subagent split, which Codex payloads do not carry"
+    },
+    {
+      "id": "pre.kb-feedback-push",
+      "event": "PreToolUse",
+      "match": "kb-feedback-push.sh",
+      "status": "dropped",
+      "reason": "not part of the Codex hook set; Codex has no Read tool"
+    },
+    {
+      "id": "pre.deslop-staged-comments",
+      "event": "PreToolUse",
+      "match": "deslop-staged-comments.sh",
+      "claude_if": "Bash(git commit*)",
+      "status": "dropped",
+      "reason": "not part of the Codex hook set"
+    },
+    {
+      "id": "pre.block-session-urls",
+      "event": "PreToolUse",
+      "match": "block-session-urls.sh",
+      "status": "dropped",
+      "reason": "blocks claude.ai session URLs, which the Claude harness adds"
+    },
+    {
+      "id": "pre.validate-git-usage",
+      "event": "PreToolUse",
+      "match": "validate-git-usage.sh",
+      "status": "dropped",
+      "reason": "not part of the Codex hook set"
+    },
+    {
+      "id": "pre.validate-test-scope",
+      "event": "PreToolUse",
+      "match": "validate-test-scope.sh",
+      "status": "dropped",
+      "reason": "not part of the Codex hook set"
+    },
+    {
+      "id": "post.run-tests",
+      "event": "PostToolUse",
+      "match": "run-tests.sh",
+      "status": "dropped",
+      "reason": "not part of the Codex hook set; async hook"
+    },
+    {
+      "id": "post.kb-description-limit",
+      "event": "PostToolUse",
+      "match": "kb-description-limit.sh",
+      "status": "dropped",
+      "reason": "not part of the Codex hook set"
+    },
+    {
+      "id": "post.log-tool-calls",
+      "event": "PostToolUse",
+      "match": "log-tool-calls.sh",
+      "status": "dropped",
+      "reason": "audit log for Claude permission tuning; async hook"
+    },
+    {
+      "id": "ups.plan-model-reminder",
+      "event": "UserPromptSubmit",
+      "match": "plan-model-reminder.sh",
+      "status": "dropped",
+      "reason": "suggests the Claude /model opusplan command"
+    },
+    {
+      "id": "precompact.checkpoint-reminder",
+      "event": "PreCompact",
+      "match": "checkpoint-reminder.sh",
+      "status": "dropped",
+      "reason": "not part of the Codex hook set"
+    }
+  ]
+}
