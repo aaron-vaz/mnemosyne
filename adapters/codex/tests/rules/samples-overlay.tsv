@@ -1,0 +1,12 @@
+forbidden	sudo ls
+prompt	git reset --hard HEAD~1
+prompt	git commit -m x
+prompt	git commit-tree abc
+prompt	git add . && git commit -m x
+forbidden	deploytool destroy stack
+forbidden	deploytool wipe all
+allow	deploytool list --all
+none	deploytool version
+prompt	deploytool release prod
+forbidden	rm -rf {HOME}/data
+forbidden	rm -rf ~/data

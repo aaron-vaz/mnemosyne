@@ -1,0 +1,25 @@
+forbidden	sudo ls
+forbidden	mkfs /dev/x
+forbidden	dd if=/dev/zero of=x
+forbidden	chmod 777 f
+forbidden	rm -rf /
+forbidden	rm -rf ~/
+forbidden	rm -rf ~
+forbidden	rm -rf {HOME}/
+forbidden	rm -rf {HOME}
+none	rm -rf {HOME}/project
+none	rm -rf /tmp/x
+none	git push origin main
+prompt	git push --force origin main
+prompt	git push --force-with-lease origin main
+prompt	git push --force-if-includes origin main
+none	git push --force-with-lease=main:abc origin main	known-gap
+prompt	git reset --hard HEAD~1
+prompt	git clean -fd
+none	git commit -m x
+none	git status
+none	git branch -D foo
+none	echo hi
+forbidden	ls && sudo rm x
+forbidden	git add . ; sudo ls
+none	ls | grep foo
