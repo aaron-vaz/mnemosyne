@@ -359,10 +359,12 @@ cp "$TMP/ce.edited" "$HX/.codex/config.toml"
 GUARD_BEFORE=$(run_guard "$HX")
 check 'the guard blocks before rollback' grep -q '"deny"' <<<"$GUARD_BEFORE"
 dry_before=$(tree_list "$HX"; cat "$HX/.codex/config.toml"; ls -A "$META_W")
+check 'the cutover made the alias file' test -e "$META_W/no-root-file" -a -f "$HX/.config/mnemosyne/root"
 HOME="$HX" "$META_W/rollback.sh" "$META_W" --dry-run >"$TMP/ce-dry.out" 2>&1 || fail 'rollback dry run exited non-zero (ce)'
 same 'the dry run of a kept config changes nothing' "$dry_before" "$(tree_list "$HX"; cat "$HX/.codex/config.toml"; ls -A "$META_W")"
 check 'dry run: config would be kept' grep -q 'WARNING: .*config.toml changed since the install, would be left as is' "$TMP/ce-dry.out"
 check 'dry run: hooks link would be kept' grep -q 'keep .*/.codex/hooks.json -> ' "$TMP/ce-dry.out"
+check 'dry run: the alias file stays' test -f "$HX/.config/mnemosyne/root"
 check 'dry run: state would be kept' grep -qF "kept $STX" "$TMP/ce-dry.out"
 check 'dry run: adapters link named' grep -q 'would: ln -s .*/adapters .*/.agents/adapters' "$TMP/ce-dry.out"
 check 'dry run: nothing kept is listed for removal' bash -c "! grep -qE 'would: rm (-rf )?.*(hooks\.json|mnemosyne\.rules|state/codex)' '$TMP/ce-dry.out'"
@@ -390,6 +392,11 @@ same 'finished: no codex link left' '' "$(find "$HX/.codex" -type l)"
 check 'the finishing steps run a second time' env HOME="$HX" bash -e "$TMP/ce-finish.sh"
 check 'the edits survive a second run' cmp "$TMP/ce.edited" "$META_W/codex-config.replaced.toml"
 same 'a second run keeps the own hooks.json' '{"hooks":{}}' "$(cat "$HX/.codex/hooks.json")"
+echo 'later = 1' >>"$HX/.codex/config.toml"
+cp "$HX/.codex/config.toml" "$TMP/ce.later"
+check 'the finishing steps run after a later edit' env HOME="$HX" bash -e "$TMP/ce-finish.sh"
+check 'the first edits survive a third run' cmp "$TMP/ce.edited" "$META_W/codex-config.replaced.toml"
+check 'the later edit has its own copy' cmp "$TMP/ce.later" "$META_W"/codex-config.replaced.toml.??????
 
 echo '== a config Codex only added projects to'
 codex_world PR
@@ -431,7 +438,7 @@ check 'the comment survives them' grep -rqF '# keep this comment' "$META_W"
 
 # The earlier clone's installer, then the printed link removal: the guard blocks at every point.
 earlier_installer_then_removal () { # tag, file that holds the printed removal; uses HX
-  grep '^  if grep -qsF ' "$2" >"$TMP/$1-unlink.sh" || fail "no link removal printed ($1)"
+  grep '^  if { \[ ! -e ' "$2" >"$TMP/$1-unlink.sh" || fail "no link removal printed ($1)"
   check "alias file gone after rollback ($1)" test ! -e "$HX/.config/mnemosyne/root"
   check "removal runs before the installer ($1)" env HOME="$HX" bash -e "$TMP/$1-unlink.sh"
   check "the link stays while hooks.json names it ($1)" test -L "$HX/.agents/adapters"
@@ -481,6 +488,20 @@ check 'the link must be kept' grep -q 'WARNING: until then the Codex hooks run t
 same 'the last line keeps the tree' '  the Codex hooks run from that tree: do not delete it before the earlier Codex installer ran' "$(tail -n 1 "$TMP/eu-rb.out")"
 earlier_installer_then_removal eu "$TMP/eu-rb.out"
 
+echo '== the printed removal keeps the link unless hooks.json is read and does not name it'
+ln -s "$TMP/nowhere" "$HX/.agents/adapters"
+rm "$HX/.codex/hooks.json"
+mkdir "$HX/.codex/hooks.json"
+check 'removal runs on an unreadable hooks.json' env HOME="$HX" bash -e "$TMP/eu-unlink.sh"
+check 'unreadable hooks.json: link kept' test -L "$HX/.agents/adapters"
+rmdir "$HX/.codex/hooks.json"
+ln -s "$TMP/nowhere" "$HX/.codex/hooks.json"
+check 'removal runs on a dangling hooks.json' env HOME="$HX" bash -e "$TMP/eu-unlink.sh"
+check 'dangling hooks.json: link kept' test -L "$HX/.agents/adapters"
+rm "$HX/.codex/hooks.json"
+check 'removal runs without hooks.json' env HOME="$HX" bash -e "$TMP/eu-unlink.sh"
+check 'no hooks.json: link gone' test ! -L "$HX/.agents/adapters"
+
 echo '== another clone owns the install: codex is left alone'
 codex_world OW
 echo 'mine' >"$HX/.codex/AGENTS.md"
@@ -497,6 +518,7 @@ codex_before=$(tree_list "$HX/.codex"; tree_list "$STX"; cat "$HX/.codex/config.
 roll_world ow "$HX"
 same 'codex files and state unchanged' "$codex_before" "$(tree_list "$HX/.codex"; tree_list "$STX"; cat "$HX/.codex/config.toml")"
 check 'rollback said why' grep -q 'WARNING: mnemosyne is now installed from .*otherclone' "$TMP/ow-rb.out"
+check 'a taken skill path must be moved away first' grep -q 'move .*/.agents/skills/aws-foo away first, then run .*otherclone/install.sh' "$TMP/ow-rb.out"
 check 'the rest rolled back' grep -q '^rolled back' "$TMP/ow-rb.out"
 same 'the skill link of the owner is back' "$TMP/otherclone/skills/own-skill" "$(readlink "$HX/.agents/skills/own-skill")"
 same 'the built skill link is back' "$STX/out/agents-skills/built" "$(readlink "$HX/.agents/skills/built")"
@@ -752,6 +774,42 @@ mv "$(cat "$META_G/pre-move-path")" "$TMP/gone"
 if HOME="$H2" "$META_G/rollback.sh" "$META_G" > "$TMP/g-rb.out" 2>&1; then fail 'rollback ran without a backup'; else pass 'rollback refused'; fi
 check 'refusal says the backup is gone' grep -q 'is gone' "$TMP/g-rb.out"
 check 'new ~/.agents left alone' test -e "$H2/.agents/.git"
+
+echo '== a HOME with a space and an apostrophe'
+HX="$TMP/home q'q"; STX="$HX/.config/mnemosyne/state/codex"
+build_world "$HX" "$TMP/dotQ"
+mkdir -p "$HX/.codex"
+echo 'my_key = "mine"' >"$HX/.codex/config.toml"
+HOME="$HX" "$SRC/adapters/codex/install.sh" >"$TMP/q-first.out" 2>&1 || { fail 'the earlier install failed (q)'; tail -20 "$TMP/q-first.out"; }
+run_world q "$HX"
+roll_world q "$HX"
+earlier_installer_then_removal q "$TMP/q-rb.out"
+
+# An alias file from before the cutover: it stays, and rollback says to remove it first.
+alias_world () { # name, edit the config after the cutover (yes|no)
+  codex_world "$1"
+  echo 'my_key = "mine"' >"$HX/.codex/config.toml"
+  HOME="$HX" "$SRC/adapters/codex/install.sh" >"$TMP/$1-first.out" 2>&1 || { fail "the earlier install failed ($1)"; tail -20 "$TMP/$1-first.out"; }
+  mkdir -p "$HX/.config/mnemosyne"
+  echo "$HX/.agents" >"$HX/.config/mnemosyne/root"
+  run_world "$1" "$HX"
+  if [[ "$2" == yes ]]; then echo 'edited = true' >>"$HX/.codex/config.toml"; fi
+  roll_world "$1" "$HX"
+  same "the alias file from before the cutover stays ($1)" "$HX/.agents" "$(cat "$HX/.config/mnemosyne/root")"
+  check "the warning names it ($1)" grep -q 'WARNING: .*mnemosyne/root names .*does nothing until you remove that file' "$TMP/$1-rb.out"
+}
+
+echo '== an alias file from before the cutover, config edited'
+alias_world RF yes
+finish_steps "$TMP/RF-rb.out" >"$TMP/RF-finish.sh"
+check 'its removal comes before the installer step' awk '/^  rm -f .*mnemosyne\/root$/ { rm = NR } /run the earlier Codex installer again/ { run = NR } END { exit !(rm && rm < run) }' "$TMP/RF-finish.sh"
+check 'the finishing steps run (RF)' env HOME="$HX" bash -e "$TMP/RF-finish.sh"
+HOME="$HX" "$SRC/adapters/codex/install.sh" >"$TMP/RF-again.out" 2>&1 || fail 'the earlier installer failed (RF)'
+check 'the earlier installer did not skip codex (RF)' bash -c "! grep -q 'codex left alone' '$TMP/RF-again.out'"
+
+echo '== an alias file from before the cutover, config unedited'
+alias_world RG no
+check 'the ending says to remove it' grep -q '^  rm -f .*mnemosyne/root$' "$TMP/RG-rb.out"
 
 echo '== swap race: the second mv fails'
 HE="$TMP/homeE"; build_world "$HE" "$TMP/dotE"

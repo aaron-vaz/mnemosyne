@@ -488,9 +488,26 @@ same 'declined: links and records stay' "$before" "$(kept)"
 check 'declined: the guards stay' test "$CH/hooks.json" -ef "$ST/out/hooks.json" -a "$CH/rules/mnemosyne.rules" -ef "$ST/out/rules/default.rules"
 has 'declined: says why' 'config.toml was edited since the install' "$OUT"
 has 'declined: last line' 'codex configuration: nothing restored' <(tail -1 "$OUT")
+lacks 'default dirs: no variable in front of the command' 'CODEX_HOME=' "$OUT"
 check 'the steps run' env HOME="$H" bash -ec "$(finish_steps)"
+check 'the steps run a second time' env HOME="$H" bash -ec "$(finish_steps)"
+check 'a second run keeps the copy of the edits' grep -qF '[projects."/a"]' "$CH"/config.toml.edited-*
 rm "$CH"/config.toml.edited-*
 same 'after the steps all is as before' "$original" "$(manifest)"
+
+echo '== the printed steps carry a CODEX_HOME and a state dir that are not the defaults'
+new_home moved-dirs
+CH="$H/alt codex" ST="$H/alt state"
+mkdir -p "$CH"
+old_fixture
+export CODEX_HOME="$CH" MNEMOSYNE_CODEX_STATE="$ST"
+run dirs-replace --replace-generated; ok 'replace'
+echo '[projects."/a"]' >>"$CH/config.toml"
+run dirs-declined --restore-generated; ok 'restore'
+unset CODEX_HOME MNEMOSYNE_CODEX_STATE
+check 'the steps run' env HOME="$H" bash -ec "$(finish_steps)"
+linked 'after the steps' "$CH/hooks.json" "$D/out/hooks.json"
+check 'the record is gone' absent "$ST/replaced-links.tsv"
 
 echo '== a restore that cannot put config.toml back restores nothing'
 for name in nopy nobackup; do

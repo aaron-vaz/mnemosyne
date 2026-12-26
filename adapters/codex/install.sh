@@ -657,14 +657,18 @@ print_finish_steps () {
     while [[ -f "$STATE/first-backup.$n" ]]; do record="$STATE/first-backup.$n"; n=$((n + 1)); done
   fi
   [[ ! -f "$record" ]] || saved=$(head -n 1 "$record")
+  local env_prefix=""
+  [[ "$CODEX_DIR" == "$HOME/.codex" ]] || env_prefix+=$(printf 'CODEX_HOME=%q ' "$CODEX_DIR")
+  [[ "$STATE" == "$CONFIG_DIR/state/codex" ]] || env_prefix+=$(printf 'MNEMOSYNE_CODEX_STATE=%q ' "$STATE")
   info 'to finish, run these commands, then copy the edits you want from the copy:'
-  [[ ! -e "$live" ]] || printf '    cp -p %q %q\n' "$live" "$live.edited-$(date +%Y%m%d%H%M%S)"
+  # A new name on each run: a second run must not replace the copy of the edits.
+  [[ ! -e "$live" ]] || printf '    [ ! -e %q ] || cp -p %q "$(mktemp %q.XXXXXX)"\n' "$live" "$live" "$live.edited-"
   case "$saved" in
     "") printf '    # put your config from before the install in place (backups: %q)\n' "$STATE/backups" ;;
-    none) printf '    rm %q\n' "$live" ;;
+    none) printf '    rm -f %q\n' "$live" ;;
     *) printf '    cp %q %q\n' "$saved" "$live" ;;
   esac
-  printf '    %q --restore-generated\n' "$CODEX_SRC/install.sh"
+  printf '    %s%q --restore-generated\n' "$env_prefix" "$CODEX_SRC/install.sh"
 }
 
 # Puts config.toml back, before any link goes. Fails when it stays ours: the hooks and rules must then stay.
