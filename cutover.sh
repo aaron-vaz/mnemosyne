@@ -267,6 +267,7 @@ else
   printf '%s\n' "$CODEX_DIR" > "$META/codex-home"
   printf '%s\n' "$CODEX_STATE" > "$META/codex-state"
   if [[ ! -e "$CODEX_STATE" && ! -L "$CODEX_STATE" ]]; then touch "$META/no-codex-state"; fi
+  if [[ ! -e "$HOME/.config/mnemosyne/root" && ! -L "$HOME/.config/mnemosyne/root" ]]; then touch "$META/no-root-file"; fi
   # A symlinked config.toml gets neither file: the install never writes through one.
   if [[ -f "$CODEX_DIR/config.toml" && ! -L "$CODEX_DIR/config.toml" ]]; then
     (umask 077 && cp "$CODEX_DIR/config.toml" "$META/codex-config.toml")

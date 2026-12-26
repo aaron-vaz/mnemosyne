@@ -2,7 +2,7 @@
 #
 # Undoes cutover.sh. Usage: rollback.sh <backup-meta-dir> [--dry-run]
 #
-# Removes the contract links that point into ~/.agents, moves the new ~/.agents to
+# Removes the contract links that point into ~/.agents and the alias file the cutover created, moves the new ~/.agents to
 # ~/.agents.failed-<ts> (never deleted), moves ~/.agents.pre-move-<ts> back, and
 # recreates the old links recorded in the meta dir. Refuses if the backup is gone.
 # Also removes the Codex links the cutover made, puts Codex's config.toml back, and removes the Codex
@@ -318,35 +318,36 @@ print_finish_steps () {
   echo 'To finish by hand, in this order:'
   local aside="$META/codex-config.replaced.toml"
   # The next steps overwrite the live file, which may hold the only copy of the user's edits.
-  printf '  cp -p %q %q\n' "$live" "$aside"
+  # Every step can run again, and a second run must not replace that copy.
+  printf '  [ -e %q ] || cp -p %q %q\n' "$aside" "$live" "$aside"
   if [[ -f "$saved" ]]; then
     printf '  # copy the edits you want from %q into %q first\n' "$aside" "$saved"
     printf '  cp %q %q\n' "$saved" "$live"
   else
-    printf '  rm %q\n' "$live"
+    printf '  rm -f %q\n' "$live"
   fi
   local link old
   while IFS= read -r link; do
     [[ -n "$link" ]] || continue
-    printf '  rm %q\n' "$link"
+    printf '  [ ! -L %q ] || rm %q\n' "$link" "$link"
     old=$(awk -F'\t' -v p="$link" '$1 == p { print $2; exit }' "$META/links.tsv")
-    if [[ -n "$old" ]]; then printf '  ln -s %q %q\n' "$old" "$link"; fi
+    if [[ -n "$old" ]]; then printf '  [ -e %q ] || [ -L %q ] || ln -s %q %q\n' "$link" "$link" "$old" "$link"; fi
   done <<< "$KEPT_LINKS"
   while IFS=$'\t' read -r dst backup; do
     [[ -n "$dst" && -e "$backup" ]] || continue
-    if grep -qxF -- "$dst" <<< "$KEPT_LINKS"; then printf '  mv %q %q\n' "$backup" "$dst"; fi
+    if grep -qxF -- "$dst" <<< "$KEPT_LINKS"; then printf '  [ ! -e %q ] || mv %q %q\n' "$backup" "$backup" "$dst"; fi
   done < <(moved_rows)
   # Before the link goes: what is rendered now names the hooks below it.
   if [[ ! -e "$META/no-codex-state" && -d "$CODEX_STATE/out" ]]; then
     echo '  # run the earlier Codex installer again: the state was rendered for the new clone'
+    echo '  # (from a mnemosyne clone that is adapters/codex/install.sh; its install.sh leaves Codex alone here)'
   fi
   if [[ -L "$AGENTS/adapters" && "$(readlink "$AGENTS/adapters")" == "$FAILED/adapters" ]]; then
     # An earlier install's hooks run through the link until its installer ran.
     if [[ ! -e "$META/no-codex-state" && -d "$CODEX_STATE/out" ]]; then
-      printf '  # after the installer ran: rm %q\n' "$AGENTS/adapters"
-    else
-      printf '  rm %q\n' "$AGENTS/adapters"
+      echo '  # run the next line again after the installer ran'
     fi
+    print_link_removal
   fi
   [[ -e "$META/no-codex-state" ]] || return 0
   if [[ -s "$CODEX_STATE/replaced-links.tsv" ]]; then
@@ -354,9 +355,24 @@ print_finish_steps () {
     return 0
   fi
   if [[ -d "$CODEX_STATE/backups" ]]; then
-    printf '  mv %q %q\n' "$CODEX_STATE/backups" "$META/codex-state-backups"
+    printf '  [ ! -d %q ] || mv %q %q\n' "$CODEX_STATE/backups" "$CODEX_STATE/backups" "$META/codex-state-backups"
   fi
   printf '  rm -rf %q\n' "$CODEX_STATE"
+}
+
+# The old layout had no alias file, and with it an earlier Codex installer from another clone does nothing.
+remove_root_file () {
+  local alias_file="$HOME/.config/mnemosyne/root"
+  [[ -e "$META/no-root-file" && -e "$META/swapped" && -z "$OTHER_OWNER" && -f "$alias_file" && ! -L "$alias_file" ]] || return 0
+  say "remove $alias_file (written by the cutover)"
+  run rm "$alias_file" || say "WARNING: could not remove $alias_file; an earlier Codex installer does nothing until you remove it"
+}
+
+# A command that keeps ~/.agents/adapters for as long as the live hooks.json runs from it.
+print_link_removal () {
+  local link="$AGENTS/adapters"
+  printf '  if grep -qsF -e %q -e %q %q; then echo "link kept: hooks.json still names it"; else [ ! -L %q ] || rm %q; fi\n' \
+    "$link/" "$AGENTS_REAL/adapters/" "$CODEX_DIR/hooks.json" "$link" "$link"
 }
 
 # Links into the owning clone, or into the state it shares, that moved away with ~/.agents.
@@ -428,6 +444,7 @@ else
   say "the cutover stopped before the swap; ~/.agents is still the old tree"
 fi
 
+remove_root_file
 restore_owner_skills
 keep_guards_working
 
@@ -484,6 +501,8 @@ if [[ "$DRY_RUN" != 1 ]]; then
   elif [[ "$CONFIG_KEPT" == 1 ]]; then
     echo '  Codex is NOT rolled back: sandboxed commands fail until you finish the steps above'
   elif [[ "$BRIDGED" == 1 ]]; then
+    echo '  after the earlier Codex installer ran (adapters/codex/install.sh of its clone, not install.sh), remove the link:'
+    print_link_removal
     echo "  the Codex hooks run from that tree: do not delete it before the earlier Codex installer ran"
   fi
 fi

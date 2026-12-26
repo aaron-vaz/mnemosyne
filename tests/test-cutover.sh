@@ -387,6 +387,9 @@ check 'finished: state gone' test ! -e "$STX"
 check 'finished: bridge gone' test ! -L "$HX/.agents/adapters"
 same 'finished: own hooks.json back' '{"hooks":{}}' "$(cat "$HX/.codex/hooks.json")"
 same 'finished: no codex link left' '' "$(find "$HX/.codex" -type l)"
+check 'the finishing steps run a second time' env HOME="$HX" bash -e "$TMP/ce-finish.sh"
+check 'the edits survive a second run' cmp "$TMP/ce.edited" "$META_W/codex-config.replaced.toml"
+same 'a second run keeps the own hooks.json' '{"hooks":{}}' "$(cat "$HX/.codex/hooks.json")"
 
 echo '== a config Codex only added projects to'
 codex_world PR
@@ -426,13 +429,26 @@ check 'the finishing steps run (up)' env HOME="$HX" bash -e "$TMP/up-finish.sh"
 check 'the state is gone after them' test ! -e "$STX"
 check 'the comment survives them' grep -rqF '# keep this comment' "$META_W"
 
+# The earlier clone's installer, then the printed link removal: the guard blocks at every point.
+earlier_installer_then_removal () { # tag, file that holds the printed removal; uses HX
+  grep '^  if grep -qsF ' "$2" >"$TMP/$1-unlink.sh" || fail "no link removal printed ($1)"
+  check "alias file gone after rollback ($1)" test ! -e "$HX/.config/mnemosyne/root"
+  check "removal runs before the installer ($1)" env HOME="$HX" bash -e "$TMP/$1-unlink.sh"
+  check "the link stays while hooks.json names it ($1)" test -L "$HX/.agents/adapters"
+  check "the guard blocks before the installer ($1)" grep -q '"deny"' <<<"$(run_guard "$HX")"
+  HOME="$HX" "$SRC/adapters/codex/install.sh" >"$TMP/$1-again.out" 2>&1 || { fail "the earlier installer failed ($1)"; tail -20 "$TMP/$1-again.out"; }
+  check "the earlier installer did not skip codex ($1)" bash -c "! grep -q 'codex left alone' '$TMP/$1-again.out'"
+  check "removal runs after the installer ($1)" env HOME="$HX" bash -e "$TMP/$1-unlink.sh"
+  check "the link is gone ($1)" test ! -L "$HX/.agents/adapters"
+  check "the guard blocks without the link ($1)" grep -q '"deny"' <<<"$(run_guard "$HX")"
+}
+
 echo '== an earlier install: its links and state are not in the finishing steps'
 codex_world EI
-mkdir -p "$HX/.codex/rules"
-HOME="$HX" "$ROOT/adapters/codex/build.sh" --out "$STX/out" >"$TMP/ei-build.out" 2>&1 || { fail 'the earlier render failed'; tail -20 "$TMP/ei-build.out"; }
-ln -s "$STX/out/hooks.json" "$HX/.codex/hooks.json"
-ln -s "$STX/out/rules/default.rules" "$HX/.codex/rules/mnemosyne.rules"
 echo 'my_key = "mine"' >"$HX/.codex/config.toml"
+HOME="$HX" "$SRC/adapters/codex/install.sh" >"$TMP/ei-first.out" 2>&1 || { fail 'the earlier install failed (ei)'; tail -20 "$TMP/ei-first.out"; }
+check 'the earlier install linked its hooks (ei)' test -L "$HX/.codex/hooks.json"
+check 'no alias file before the cutover (ei)' test ! -e "$HX/.config/mnemosyne/root"
 run_world ei "$HX"
 { echo 'edited = true'; cat "$HX/.codex/config.toml"; } >"$TMP/ei.edited"
 cp "$TMP/ei.edited" "$HX/.codex/config.toml"
@@ -444,14 +460,16 @@ check 'earlier hooks link stays' test -L "$HX/.codex/hooks.json"
 check 'earlier rules link stays' test -L "$HX/.codex/rules/mnemosyne.rules"
 check 'earlier state stays' test -d "$STX/out"
 check 'the guard still blocks after the finishing steps (ei)' grep -q '"deny"' <<<"$(run_guard "$HX")"
+check 'the finishing steps run a second time (ei)' env HOME="$HX" bash -e "$TMP/ei-finish.sh"
+check 'the edits survive a second run (ei)' cmp "$TMP/ei.edited" "$META_W/codex-config.replaced.toml"
+earlier_installer_then_removal ei "$TMP/ei-finish.sh"
 
 echo '== an earlier install with an unedited config: its hooks still run'
 codex_world EU
-mkdir -p "$HX/.codex/rules"
-HOME="$HX" "$ROOT/adapters/codex/build.sh" --out "$STX/out" >"$TMP/eu-build.out" 2>&1 || { fail 'the earlier render failed (eu)'; tail -20 "$TMP/eu-build.out"; }
-ln -s "$STX/out/hooks.json" "$HX/.codex/hooks.json"
-ln -s "$STX/out/rules/default.rules" "$HX/.codex/rules/mnemosyne.rules"
 echo 'my_key = "mine"' >"$HX/.codex/config.toml"
+HOME="$HX" "$SRC/adapters/codex/install.sh" >"$TMP/eu-first.out" 2>&1 || { fail 'the earlier install failed (eu)'; tail -20 "$TMP/eu-first.out"; }
+check 'the earlier install linked its hooks (eu)' test -L "$HX/.codex/hooks.json"
+check 'no alias file before the cutover (eu)' test ! -e "$HX/.config/mnemosyne/root"
 cp "$HX/.codex/config.toml" "$TMP/eu.orig"
 run_world eu "$HX"
 check 'the guard blocks before rollback (eu)' grep -q '"deny"' <<<"$(run_guard "$HX")"
@@ -461,6 +479,7 @@ check 'the guard still blocks after rollback' grep -q '"deny"' <<<"$(run_guard "
 check 'the adapters link is named' grep -q 'link .*/.agents/adapters -> .*/.agents.failed-' "$TMP/eu-rb.out"
 check 'the link must be kept' grep -q 'WARNING: until then the Codex hooks run through' "$TMP/eu-rb.out"
 same 'the last line keeps the tree' '  the Codex hooks run from that tree: do not delete it before the earlier Codex installer ran' "$(tail -n 1 "$TMP/eu-rb.out")"
+earlier_installer_then_removal eu "$TMP/eu-rb.out"
 
 echo '== another clone owns the install: codex is left alone'
 codex_world OW
@@ -745,10 +764,12 @@ check 'swapping marker written' test -e "$META_E/swapping"
 check 'no swapped marker' test ! -e "$META_E/swapped"
 mkdir -p "$HE/.config/mnemosyne/state/codex"
 echo 'not the cutover' > "$HE/.config/mnemosyne/state/codex/keep"
+echo "$TMP/otherclone" > "$HE/.config/mnemosyne/root"
 HOME="$HE" "$META_E/rollback.sh" "$META_E" > "$TMP/e-rb.out" 2>&1 || { fail 'rollback after the failed second mv failed'; tail -20 "$TMP/e-rb.out"; }
 same 'rollback restored ~/.agents' "$OLD_E" "$(tree_list "$HE/.agents")"
 same 'rollback restored the old links' "$LINKS_E" "$(links_list "$HE")"
 check 'a state made without an install is kept' test -f "$HE/.config/mnemosyne/state/codex/keep"
+same 'an alias file written by no install of this cutover is kept' "$TMP/otherclone" "$(cat "$HE/.config/mnemosyne/root")"
 
 echo '== dirty kb/private aborts with nothing changed'
 HB="$TMP/homeB"; build_world "$HB" "$TMP/dotB"
