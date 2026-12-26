@@ -82,9 +82,12 @@ guard_out () {
 }
 
 stage=""
+old=""
 lock="$OUT.lock"
 have_lock=0
 cleanup () {
+  # Interrupted between the two renames of the swap.
+  [[ -z "$old" || -e "$OUT" || -L "$OUT" ]] || mv "$old" "$OUT"
   [[ -z "$stage" ]] || rm -rf "$stage"
   ((have_lock == 0)) || { rm -f "$lock/pid"; rmdir "$lock" 2>/dev/null || true; }
 }
@@ -115,6 +118,32 @@ acquire_lock () {
   echo "$$" >"$lock/pid"
 }
 
+# A killed swap can leave no out/ at all, so the old one comes back before the leftovers go.
+clear_leftovers () {
+  local path
+  for path in "$OUT".old.*; do
+    [[ -e "$path" || -L "$path" ]] || continue
+    if [[ -e "$OUT" || -L "$OUT" ]]; then
+      rm -rf "$path" || echo "build.sh: WARNING cannot remove $path" >&2
+    else
+      mv "$path" "$OUT"
+    fi
+  done
+  rm -rf "$OUT".new.* || echo "build.sh: WARNING cannot remove a stale $OUT.new.*" >&2
+}
+
+swap_in () {
+  if [[ -e "$OUT" || -L "$OUT" ]]; then
+    old="$OUT.old.$$"
+    mv "$OUT" "$old"
+  fi
+  # On failure the EXIT trap puts the old one back.
+  mv "$stage" "$OUT" || die "cannot move the new build to $OUT; the previous one is kept"
+  stage=""
+  [[ -z "$old" ]] || rm -rf "$old" || echo "build.sh: WARNING cannot remove $old; the next run retries" >&2
+  old=""
+}
+
 if ((check)); then
   stage=$(mktemp -d)
   build "$stage"
@@ -125,15 +154,16 @@ if ((check)); then
   exit 0
 fi
 
+# Before anything is created or removed: guard_out refuses a wrong target.
 guard_out
 mkdir -p "$(dirname "$OUT")"
 acquire_lock
+clear_leftovers
+guard_out
 # Stage beside out/ and swap on success, so a failed build leaves the previous out/ usable.
 stage=$(mktemp -d "$OUT.new.XXXXXX")
 build "$stage"
 chmod 755 "$stage"
 guard_out
-rm -rf "$OUT"
-mv "$stage" "$OUT"
-stage=""
+swap_in
 echo "staged: $OUT"

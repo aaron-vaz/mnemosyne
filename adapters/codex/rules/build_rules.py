@@ -5,9 +5,11 @@ Every allow, ask and deny entry becomes exactly one prefix_rule or one row in un
 """
 import argparse
 import json
+import os
 import re
 import shlex
 import sys
+import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -189,15 +191,58 @@ def read_settings(root, home):
     return merged
 
 
+def literal_words(entry, home):
+    """The argv words every command matched by a deny or ask entry starts with, or None for a non-Bash entry.
+    A word is its set of spellings; the list stops at the first glob or operator."""
+    if entry == "Bash":
+        return []
+    if not entry.startswith("Bash("):
+        return None
+    try:
+        tokens = shlex.split(split_spec(entry)[0])
+    except (Unmapped, ValueError):
+        return []
+    words = []
+    for token in tokens:
+        if set(HOME_PREFIX.sub("", token)) & (SHELL_META | {"*"}):
+            break
+        words.append(set(home_forms(token, home)) if HOME_PREFIX.match(token) else {token})
+    return words
+
+def partial_words(pattern):
+    """The words to guard when a rule's stem expansion cannot list every argv the entry matches."""
+    flags = pattern[-1]
+    if isinstance(flags, list) and "--force" in flags:
+        return [set(elem if isinstance(elem, list) else [elem]) for elem in pattern[:-1]]
+    return None
+
+def overlaps(pattern, words):
+    """Whether a command below the pattern could also start with the words."""
+    return all(word & set(elem if isinstance(elem, list) else [elem]) for elem, word in zip(pattern, words))
+
+def check_shadowed(pattern, guarded):
+    for key, entry, words in guarded:
+        if overlaps(pattern, words):
+            raise Unmapped(f"not emitted: the {key} entry `{entry}` has no rule for every command below this prefix")
+
 def translate(permissions, home):
-    rules, unmapped = [], []
+    rules, unmapped, guarded = [], [], []
     for key, decision in DECISIONS:
         for entry in permissions.get(key, []):
             try:
                 pattern, note = classify(entry, decision, home)
+                # A matched allow runs outside the sandbox, so it must not outrank what has no rule.
+                if decision == "allow":
+                    check_shadowed(pattern, guarded)
             except Unmapped as reason:
                 unmapped.append((key, entry, str(reason)))
+                words = None if decision == "allow" else literal_words(entry, home)
+                if words is not None:
+                    guarded.append((key, entry, words))
                 continue
+            # A value glued to the flag (--force-with-lease=ref) matches the entry but not the rule.
+            if decision != "allow" and (words := partial_words(pattern)) is not None:
+                guarded.append((key, entry, words))
             rules.append((note, render_rule(entry, key, decision, pattern, note)))
     return rules, unmapped
 
@@ -217,6 +262,38 @@ def render_rules(rules, unmapped):
 def cell(text):
     return text.replace("|", "\\|")
 
+
+def expand_home(path, home):
+    return os.path.normpath(HOME_PREFIX.sub(lambda _: home, path.replace("${HOME}", "~")))
+
+def read_coverage(root, home):
+    """(paths the base and overlay permission profiles deny, the command pattern of the guard hook)."""
+    codex = root / "adapters" / "codex"
+    configs = [codex / "config.base.toml"]
+    configs += [o / "adapters" / "codex" / "config.toml" for o in codexlib.overlays(home)]
+    denied = set()
+    for path in configs:
+        if not path.is_file():
+            continue
+        try:
+            rows = tomllib.loads(path.read_text(encoding="utf-8"))
+        except ValueError as error:
+            raise codexlib.CodexError(f"{path}: {error}") from None
+        for key in ("permissions", "claude-parity", "filesystem"):
+            rows = rows.get(key, {}) if isinstance(rows, dict) else {}
+        denied |= {expand_home(key.removesuffix("/**"), str(home)) for key, access in rows.items() if access == "deny"}
+    hooks = json.loads((codex / "hooks" / "hook-map.json").read_text(encoding="utf-8"))["hooks"]
+    return denied, [hook["if_bash"] for hook in hooks if hook["id"] == "pre.guard-sensitive-paths"]
+
+def read_deny_reason(entry, denied, guards, home):
+    """Which layer covers a denied Read of a credential or dotenv file."""
+    path = entry[len("Read("):-1].removesuffix("/**")
+    if expand_home(path, home) in denied:
+        return "covered by the permission profile (deny row in config.toml)"
+    if any(re.search(pattern, path) for pattern in guards):
+        return ("covered only by the guard hook, which checks the command text; "
+                "a program that opens the file itself is not stopped")
+    return "NOT covered: neither the permission profile nor the guard hook denies it"
 
 def render_unmapped(unmapped, settings):
     lines = [
@@ -249,6 +326,12 @@ def render_unmapped(unmapped, settings):
 def build(root, home, out):
     settings = read_settings(root, home)
     rules, unmapped = translate(settings["permissions"], str(home))
+    denied, guards = read_coverage(root, home)
+    unmapped = [
+        (key, entry, f"{reason}; {read_deny_reason(entry, denied, guards, str(home))}"
+         if key == "deny" and entry.startswith("Read(") else reason)
+        for key, entry, reason in unmapped
+    ]
     texts = {"default.rules": render_rules(rules, unmapped), "unmapped.md": render_unmapped(unmapped, settings)}
     for name, text in texts.items():
         codexlib.write_text(out / "rules" / name, text)

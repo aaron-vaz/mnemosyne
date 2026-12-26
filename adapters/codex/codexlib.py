@@ -40,10 +40,10 @@ def _lines(path):
             yield number, line
 
 
-def excludes(home):
+def excludes(home, harnesses=("claude", "codex")):
     entries = set()
     for overlay in overlays(home):
-        for harness in ("claude", "codex"):
+        for harness in harnesses:
             path = overlay / "adapters" / harness / "exclude"
             if path.is_file():
                 entries.update(line.split("#", 1)[0].strip() for _, line in _lines(path))
@@ -161,13 +161,13 @@ def split_frontmatter(text):
     return meta, "\n".join(lines[end + 1:])
 
 
-def write_text(path, text):
+def write_text(path, text, mode=0o644):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     handle, temp = tempfile.mkstemp(prefix=".tmp.", dir=path.parent)
     with os.fdopen(handle, "w", encoding="utf-8", newline="") as out:
         out.write(text)
-    os.chmod(temp, 0o644)
+    os.chmod(temp, mode)
     os.replace(temp, path)
 
 

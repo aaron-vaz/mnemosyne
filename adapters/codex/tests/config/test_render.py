@@ -1,5 +1,8 @@
 import os
+import shutil
+import subprocess
 import sys
+import unittest
 import tomllib
 from pathlib import Path
 
@@ -95,6 +98,7 @@ class Render(Fixture):
                            '[mcp_servers.drop]\nurl = "d"\n[shell_environment_policy.set]\nAT = "${OVERLAY}/bin"\n'})
         self.overlay("b", {"adapters/codex/config.toml": 'model = "two"\n',
                            "adapters/codex/exclude": "mcp/drop\nmcp/absent\n",
+                           "adapters/claude/exclude": "mcp/claude-only\n",
                            "adapters/codex/models.map": "sonnet=other:low\n"})
 
         # When
@@ -108,6 +112,7 @@ class Render(Fixture):
         self.assertEqual(["keep"], list(config["mcp_servers"]))
         self.assertEqual("other", config["agents"]["default_subagent_model"])
         self.assertIn("build-config: WARNING exclude mcp/absent", result.stderr)
+        self.assertNotIn("mcp/claude-only", result.stderr)
         self.assertTrue(config["shell_environment_policy"]["set"]["AT"].endswith("/overlays/a/bin"))
 
     def test_overlay_dirs_are_read_only_even_below_a_workspace_root(self):
@@ -260,12 +265,6 @@ class ProtectedPaths(Fixture):
                 # When / Then
                 self.assert_rejected("overlay code", filesystem={spelling: "write"})
 
-        # When
-        config = self.assert_accepted(filesystem={"${OVERLAY}/data": "write"})
-
-        # Then
-        self.assertEqual("write", config["permissions"]["claude-parity"]["filesystem"][str(target / "data")])
-
     def test_near_misses_pass(self):
         # Given
         filesystem = {"${ROOT}/kb/entries/sub": "write", "${KB_PRIVATE}": "write", "${STATE}/usage": "write",
@@ -277,6 +276,125 @@ class ProtectedPaths(Fixture):
         # Then
         rows = config["permissions"]["claude-parity"]["filesystem"]
         self.assertEqual("write", rows[str(self.root) + "-sibling"])
+
+
+class Symlinks(Fixture):
+    def test_paths_behind_a_symlink_are_emitted_resolved(self):
+        # Given
+        volume = self.tmp / "volume"
+        for name in ("ws", "entries", "cache"):
+            (volume / name).mkdir(parents=True)
+        (self.home / "workspaces").symlink_to(volume / "ws")
+        (self.root / "kb").mkdir()
+        (self.root / "kb/entries").symlink_to(volume / "entries")
+        (self.out.parent).mkdir(parents=True)
+        (self.out.parent / "kb-cache").symlink_to(volume / "cache")
+        self.config_overlay(roots={"~/workspaces": False}, filesystem={"~/workspaces/**/*.pem": "deny"})
+
+        # When
+        profile = self.render()["permissions"]["claude-parity"]
+
+        # Then
+        self.assertEqual({str(volume / "ws"): False, str(self.home / "Code"): True}, profile["workspace_roots"])
+        self.assertEqual("write", profile["filesystem"][str(volume / "entries")])
+        self.assertEqual("write", profile["filesystem"][str(volume / "cache")])
+        self.assertEqual("deny", profile["filesystem"][str(volume / "ws/**/*.pem")])
+        for path in (*profile["filesystem"], *profile["workspace_roots"]):
+            if path.startswith("/") and "*" not in path:
+                self.assertEqual(os.path.realpath(path), path)
+
+
+    @unittest.skipUnless(shutil.which("codex"), "codex not on PATH")
+    def test_codex_runs_a_command_with_a_symlinked_workspace_root(self):
+        # Given
+        (self.tmp / "volume").mkdir()
+        (self.home / "workspaces").symlink_to(self.tmp / "volume")
+        self.render()
+        codex_home = self.home / ".codex"
+        codex_home.mkdir()
+        shutil.copy(self.out / "config.toml", codex_home / "config.toml")
+        project = self.home / "Code/proj"
+        project.mkdir()
+
+        # When
+        result = subprocess.run(["codex", "sandbox", "-P", "claude-parity", "-C", str(project), "/usr/bin/true"],
+                                env={**self.env, "CODEX_HOME": str(codex_home)}, cwd=project,
+                                capture_output=True, text=True, timeout=60)
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+
+
+class CodeRows(Fixture):
+    def test_state_codex_home_and_code_directories(self):
+        # Given
+        self.env["CODEX_HOME"] = str(self.home / "cxh")
+        overlay = self.overlay("o", {"global/AGENTS.md": "x", "hooks/h.sh": "x", "install.sh": "x"})
+
+        # When
+        filesystem = self.filesystem()
+
+        # Then
+        state = self.out.parent
+        expected = [self.home / "cxh", state, self.out, state / "backups", self.home / ".config/mnemosyne/overlays",
+                    overlay / "global", overlay / "hooks", overlay / "install.sh"]
+        expected += [self.root / "adapters" / name for name in
+                     ("claude", "codex", "opencode", "claude/hooks", "claude/scripts", "codex/hooks")]
+        for path in expected:
+            with self.subTest(path=path):
+                self.assertEqual("read", filesystem.get(str(path)))
+        self.assertEqual("write", filesystem[str(state / "kb-cache")])
+        self.assertEqual(0o600, (self.out / "config.toml").stat().st_mode & 0o777)
+
+    def test_a_child_row_does_not_reopen_a_deny(self):
+        # Given
+        (self.home / ".ssh/keys").mkdir(parents=True)
+        (self.overlay("o") / "link").symlink_to(self.home / ".ssh/keys")
+
+        # When
+        filesystem = self.filesystem()
+
+        # Then
+        self.assertNotIn(str(self.home / ".ssh/keys"), filesystem)
+
+
+class OverlayGrants(Fixture):
+    def test_protected_places_and_their_ancestors(self):
+        # Given
+        self.env["CODEX_HOME"] = str(self.home / "apps/cxh")
+        other = self.home / "src/other"
+        other.mkdir(parents=True)
+        (self.home / ".config/mnemosyne/overlays").mkdir(parents=True)
+        (self.home / ".config/mnemosyne/overlays/a").symlink_to(other)
+        state = ["${STATE}/backups", "${STATE}/first-backup", "${STATE}/config.written.toml"]
+        codex_home = ["${HOME}/apps/cxh", "${HOME}/apps/cxh/rules", "${HOME}/apps"]
+        overlays = ["${OVERLAY}/hooks", "${OVERLAY}/global", "${HOME}/src/other/global", "${HOME}/src"]
+        for spelling in state + codex_home + overlays + ["${HOME}/Code"]:
+            with self.subTest(spelling=spelling):
+                # When / Then
+                self.assert_rejected("must not be writable", filesystem={spelling: "write"})
+        for spelling in state + codex_home[:2] + overlays[:3]:
+            with self.subTest(root=spelling):
+                # When / Then
+                self.assert_rejected("must not be writable", roots={spelling: True})
+
+    def test_one_overlay_cannot_loosen_another(self):
+        deny = {"~/teamvault": "deny", "~/base": "deny"}
+        table = '[permissions.claude-parity.filesystem."~/tables"]\n"**/*.key" = "deny"\n'
+        for first, second in (("a", "o"), ("z", "o")):
+            self.config_overlay(filesystem=deny, name=first)
+            for spelling in ("~/teamvault", "~/teamvault/sub"):
+                with self.subTest(order=(first, second), spelling=spelling):
+                    # When / Then
+                    self.assert_rejected("denies", filesystem={spelling: "read"})
+            shutil.rmtree(self.home / ".config/mnemosyne/overlays" / first)
+        self.overlay("a", {"adapters/codex/config.toml": table})
+        # Given a table of denies, a string at the same key would replace it
+        self.assert_rejected("denies", filesystem={"~/tables": "read"})
+
+    def test_a_table_cannot_replace_a_base_deny_under_another_spelling(self):
+        # Given / When / Then
+        self.assert_rejected("nested table", top='[permissions.claude-parity.filesystem."~/.ssh"]\nx = "deny"\n')
 
 
 class Settings(Fixture):

@@ -23,11 +23,12 @@ def state_dir(home):
     return os.path.realpath(os.environ.get("MNEMOSYNE_CODEX_STATE") or default)
 
 
-def placeholders(root, home):
+def placeholders(root, home, codex_home):
     xdg = os.environ.get("XDG_STATE_HOME") or os.path.join(home, ".local/state")
     return {
         "HOME": home,
         "ROOT": root,
+        "CODEX_DIR": codex_home,
         "STATE": state_dir(home),
         "XDG_STATE": os.path.realpath(xdg),
         # Codex rejects a writable root behind a symlink.
@@ -62,6 +63,45 @@ def load(path):
         raise CodexError(f"{path}: {error}") from None
 
 
+def canonical(path, home):
+    """The path with symlinks resolved, because Codex rejects a writable row behind one.
+    A glob keeps its pattern and only the literal directories above it are resolved."""
+    subtree = "/**" if path.endswith("/**") else ""
+    stem = path.removesuffix(subtree)
+    if stem == "~" or stem.startswith("~/"):
+        stem = home + stem[1:]
+    if not stem.startswith("/"):
+        return path
+    parts = stem.split("/")
+    cut = next((i for i, part in enumerate(parts) if GLOB.search(part)), len(parts))
+    resolved = os.path.realpath(os.path.normpath("/".join(parts[:cut]) or "/"))
+    return os.path.join(resolved, *parts[cut:]) + subtree
+
+
+def stricter(one, other):
+    """The access that survives when two keys name the same path."""
+    if "deny" in (one, other):
+        return "deny"
+    if isinstance(one, dict) or isinstance(other, dict):
+        one, other = (v if isinstance(v, dict) else {".": v} for v in (one, other))
+        return {**one, **{k: stricter(one.get(k, v), v) for k, v in other.items()}}
+    return "read" if "read" in (one, other) else one
+
+
+def canonicalise(config, home):
+    """Rewrites the path keys of one config source, before it is merged with the others."""
+    profile = config.get("permissions", {}).get(PROFILE, {})
+    for table, combine in (("filesystem", stricter), ("workspace_roots", lambda one, other: one and other)):
+        if table not in profile:
+            continue
+        rows = {}
+        for key, value in profile[table].items():
+            path = key if key.startswith(":") or key == "glob_scan_max_depth" else canonical(key, home)
+            rows[path] = combine(rows[path], value) if path in rows else value
+        profile[table] = rows
+    return config
+
+
 def merge(base, over):
     merged = dict(base)
     for key, value in over.items():
@@ -85,10 +125,28 @@ def below(path, ancestor):
     return any(p[: len(a)] == a for p in path for a in ancestor)
 
 
-class Guard:
-    """Rejects overlay entries that loosen what the expanded base protects."""
+def denials(config, home):
+    """(paths a source denies, paths where it has a table of denies). Globs cannot be compared and are left out."""
+    rows = config
+    for key in ("permissions", PROFILE, "filesystem"):
+        # A wrong shape is reported by the guard, which runs later.
+        rows = rows.get(key, {}) if isinstance(rows, dict) else {}
+    denied, tables = [], []
+    for key, access in (rows.items() if isinstance(rows, dict) else ()):
+        if isinstance(access, dict):
+            tables.append(forms(key, home))
+            paths = [os.path.join(key, sub) if sub != "." else key for sub, value in access.items() if value == "deny"]
+        else:
+            paths = [key] if access == "deny" else []
+        paths = [p.removesuffix("/**") for p in paths if not p.startswith(":")]
+        denied += [forms(p, home) for p in paths if not GLOB.search(p)]
+    return denied, tables
 
-    def __init__(self, base, root, home, out, overlay_dirs):
+
+class Guard:
+    """Rejects overlay entries that loosen what the expanded base or another overlay protects."""
+
+    def __init__(self, base, root, home, out, codex_home, overlay_dirs):
         self.home = home
         self.default_permissions = base["default_permissions"]
         self.profile = base["permissions"][PROFILE]
@@ -98,18 +156,21 @@ class Guard:
         self.grants = [path for path, access in entries if access == "write"]
         self.roots = [self.forms(p) for p, on in self.profile["workspace_roots"].items() if on]
         self.root = self.forms(root)
+        self.state = self.forms(state_dir(home))
         final_out = os.environ.get("MNEMOSYNE_CODEX_OUT") or out
         # What the sandbox must never write: it decides what runs outside the sandbox.
         self.protected = [self.forms(p) for p in (
-            os.path.join(state_dir(home), "out"), final_out,
-            os.path.join(home, ".config/mnemosyne/overlays"), os.path.join(home, ".codex"))]
+            codex_home, final_out, os.path.join(home, ".config/mnemosyne/overlays"))]
         self.overlay_dirs = [self.forms(d) for d in overlay_dirs]
-        self.overlay_code = [self.forms(os.path.join(d, "adapters")) for d in overlay_dirs]
+        self.other_denied, self.other_tables = [], []
 
     def forms(self, path):
         return forms(path, self.home)
 
-    def check(self, raw, over, source):
+    def check(self, raw, over, source, others):
+        self.other_denied = [path for denied, _ in others for path in denied]
+        self.other_tables = [path for _, tables in others for path in tables]
+
         def fail(key, why):
             raise CodexError(f"{source}: {key}: {why}")
 
@@ -149,9 +210,13 @@ class Guard:
         if key == "glob_scan_max_depth" and isinstance(access, int):
             return
         if isinstance(access, dict):
-            # A table in place of a base string would drop that entry, a deny included.
-            if key in self.profile["filesystem"] or any(value != "deny" for value in access.values()):
+            # A table in place of a string would drop that entry, a deny included.
+            path = set() if key.startswith(":") else self.forms(key)
+            taken = key in self.profile["filesystem"] or any(path & entry for entry, _ in self.entries)
+            if taken or any(value != "deny" for value in access.values()):
                 fail(key, "a nested table may only add denies under a new key")
+            if any(path & denied for denied in self.other_denied):
+                fail(key, "another overlay denies it, and a table would replace that")
             return
         if access not in ACCESS:
             fail(key, f"access must be one of {', '.join(ACCESS)}")
@@ -171,25 +236,57 @@ class Guard:
         if not (key == "~" or key.startswith(("/", "~/"))):
             fail(key, "must be an absolute path")
         path = self.forms(key)
+        # Before the restated base entries, which would otherwise reopen another overlay's deny.
+        if any(below(path, denied) for denied in self.other_denied) or (
+                access != "root" and any(path & table for table in self.other_tables)):
+            fail(key, "is at or below a path another overlay denies")
         restated = path in self.roots if access == "root" else (path, access) in self.entries
         if restated:
             return
         if any(below(path, denied) for denied in self.denied):
             fail(key, "is at or below a path the base denies")
-        if access == "read":
-            return
+        if access != "read":
+            self.check_writable(path, key, access, fail)
+
+    def check_writable(self, path, key, access, fail):
+        # A workspace root may be a parent of the clone or of an overlay (~/Code); a write grant may not.
+        grant = access == "write"
         if below(self.forms(self.home), path):
             fail(key, "must not be writable: it is the home directory or above it")
-        if any(path == d for d in self.overlay_dirs) or any(below(path, d) for d in self.overlay_code):
-            fail(key, "must not be writable: it is overlay code")
+        if any(below(path, d) or (grant and below(d, path)) for d in self.overlay_dirs):
+            fail(key, "must not be writable: it is overlay code or holds it")
         if any(below(path, p) or below(p, path) for p in self.protected):
             fail(key, "must not be writable: it holds or is inside a protected config directory")
-        if below(path, self.root) and not any(below(path, grant) for grant in self.grants):
-            fail(key, "must not be writable: it is inside the clone")
+        if any(below(path, base) for base in self.grants):
+            return
+        if below(path, self.state) or below(self.state, path):
+            fail(key, "must not be writable: it holds or is inside a protected config directory")
+        if below(path, self.root) or (grant and below(self.root, path)):
+            fail(key, "must not be writable: it is inside the clone or holds it")
 
 
-def render(root, home, out):
-    variables = placeholders(root, home)
+def add_code_rows(filesystem, overlay_dirs, denied, home):
+    """Read rows for overlay code: overlays supply hooks and may sit below a workspace root.
+    A cwd equal to a path ties with its row, so every direct child needs one of its own."""
+    def put(path, replace):
+        row = canonical(path, home)
+        if any(below(forms(row, home), d) for d in denied):
+            return
+        if isinstance(filesystem.get(row), dict):
+            filesystem[row].setdefault(".", "read")
+        elif row not in filesystem or (replace and filesystem[row] != "deny"):
+            filesystem[row] = "read"
+
+    for directory in overlay_dirs:
+        put(directory, replace=True)
+        put(os.path.join(directory, "adapters"), replace=True)
+        for child in sorted(os.scandir(directory), key=lambda entry: entry.name):
+            if child.is_dir() or not child.name.startswith("."):
+                put(child.path, replace=False)
+
+
+def render(root, home, out, codex_home):
+    variables = placeholders(root, home, codex_home)
     models = codexlib.models(root, home)
     for key in ("main", "sonnet"):
         if key not in models:
@@ -199,28 +296,30 @@ def render(root, home, out):
     base = {"model": model, "model_reasoning_effort": effort, **base}
     base["agents"] |= {"default_subagent_model": subagent, "default_subagent_reasoning_effort": subagent_effort}
 
-    overlay_dirs = [os.path.realpath(o) for o in codexlib.overlays(home)]
-    guard = Guard(base, root, home, out, overlay_dirs)
-    config = base
-    for link, directory in zip(codexlib.overlays(home), overlay_dirs):
+    links = codexlib.overlays(home)
+    overlay_dirs = [os.path.realpath(o) for o in links]
+    sources = []
+    for link, directory in zip(links, overlay_dirs):
         # Errors name the path below the overlays directory, which says which overlay it is.
         path = link / "adapters/codex/config.toml"
-        if not path.is_file():
-            continue
-        raw = load(path)
-        over = expand(raw, {**variables, "OVERLAY": directory}, path)
-        guard.check(raw, over, path)
-        config = merge(config, over)
+        if path.is_file():
+            raw = load(path)
+            sources.append((path, raw, expand(raw, {**variables, "OVERLAY": directory}, path)))
+    guard = Guard(base, root, home, out, codex_home, overlay_dirs)
+    # Every overlay's denies are known before the first check, so that their order does not matter.
+    found = [denials(over, home) for _, _, over in sources]
+    config = canonicalise(base, home)
+    for index, (path, raw, over) in enumerate(sources):
+        guard.check(raw, over, path, found[:index] + found[index + 1:])
+        config = merge(config, canonicalise(over, home))
 
-    filesystem = config["permissions"][PROFILE]["filesystem"]
-    for directory in overlay_dirs:
-        # Overlays supply hooks and may sit below a workspace root.
-        for row in (directory, os.path.realpath(os.path.join(directory, "adapters"))):
-            if filesystem.get(row) != "deny":
-                filesystem[row] = "read"
+    denied = guard.denied + [p for paths, _ in found for p in paths]
+    add_code_rows(config["permissions"][PROFILE]["filesystem"], overlay_dirs, denied, home)
     servers = config.get("mcp_servers", {})
+    # The Claude exclude files also remove servers, but they name Claude servers that Codex need not have.
+    own = codexlib.excludes(home, ("codex",))
     for entry in sorted(codexlib.excludes(home)):
-        if entry.startswith("mcp/") and servers.pop(entry[4:], None) is None:
+        if entry.startswith("mcp/") and servers.pop(entry[4:], None) is None and entry in own:
             print(f"build-config: WARNING exclude {entry}: no such server", file=sys.stderr)
     config["features"]["hooks"] = os.path.isfile(os.path.join(out, "hooks.json"))
     text = HEADER + codexlib.toml_dumps(config)
@@ -232,10 +331,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("--root", "--home", "--out"):
         parser.add_argument(name, required=True)
+    parser.add_argument("--codex-home")
     args = parser.parse_args()
     try:
         root, home, out = os.path.realpath(args.root), os.path.abspath(args.home), os.path.abspath(args.out)
-        codexlib.write_text(Path(out) / "config.toml", render(root, home, out))
+        codex_home = os.path.abspath(args.codex_home or os.environ.get("CODEX_HOME") or os.path.join(home, ".codex"))
+        # Overlay MCP headers can carry a token.
+        codexlib.write_text(Path(out) / "config.toml", render(root, home, out, codex_home), mode=0o600)
     except (CodexError, OSError) as error:
         sys.exit(f"build-config: {error}")
 

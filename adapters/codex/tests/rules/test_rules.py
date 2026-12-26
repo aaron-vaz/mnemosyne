@@ -27,7 +27,7 @@ OVERLAY_PERMISSIONS = {
         "Bash(deploytool destroy *)",
         "Bash(deploytool wipe)",
         "Bash(rm -rf $HOME/data)",
-        "Bash(deploytool drop*)",
+        "Bash(othertool drop*)",
     ],
 }
 OVERLAY_UNMAPPED = {
@@ -35,8 +35,22 @@ OVERLAY_UNMAPPED = {
     "Bash(~/bin/deploytool *)",
     "Bash(git clean -f*)",
     "Bash(deploytool run | tee *)",
-    "Bash(deploytool drop*)",
+    "Bash(othertool drop*)",
 }
+
+
+NARROWED = {
+    "allow": ["Bash(rm *)", "Bash(find *)", "Bash(tool store *)", "Bash(git push *)", "Bash(othertool list *)"],
+    "ask": ["Bash(tool store rm * --recursive)", "Bash(git push * --force*)"],
+    "deny": ["Bash(find * -delete)", "Bash(othertool wipe * now)"],
+}
+# rm is narrowed by the base deny of "rm -rf /home/*/".
+NARROWED_COMMANDS = (
+    "rm -rf /home/bob/",
+    "find . -delete",
+    "tool store rm s3://b/x --recursive",
+    "git push origin main --force",
+)
 
 
 class BuildCase(unittest.TestCase):
@@ -140,6 +154,58 @@ class RulesTest(BuildCase):
                 escaped = entry.replace("|", "\\|")
                 self.assertIn(f"| `{escaped}` |", unmapped)
 
+    def test_an_allow_does_not_outrank_an_unmapped_deny_or_ask(self):
+        # Given
+        self.overlay({"permissions": NARROWED})
+        # When
+        text, unmapped = self.build()
+        # Then
+        rules = check_rules.load(text)
+        for command in NARROWED_COMMANDS:
+            with self.subTest(command=command):
+                self.assertNotEqual("allow", check_rules.decide(rules, command))
+        self.assertEqual("allow", check_rules.decide(rules, "othertool list x"))
+        self.assert_coverage(text, unmapped)
+        self.assertIn("| allow | `Bash(git push *)` | not emitted: the ask entry", unmapped)
+
+    def test_an_allow_does_not_outrank_a_partly_expanded_ask(self):
+        # Given the base ask "git push --force*", whose rule misses a value glued to the flag
+        self.overlay({"permissions": {"allow": ["Bash(git push *)"]}})
+        # When
+        text, _ = self.build()
+        # Then
+        self.assertNotEqual("allow", check_rules.decide(check_rules.load(text), "git push --force-with-lease=a:b"))
+
+    def test_an_overlay_deny_counts_as_covered_in_both_spellings(self):
+        # Given
+        self.overlay({"permissions": {"deny": ["Read(~/.tok)", f"Read({self.home}/.tok2)"]}})
+        config = self.home / ".config/mnemosyne/overlays/10-team/adapters/codex/config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text(f'[permissions.claude-parity.filesystem]\n"${{HOME}}/.tok2" = "deny"\n'
+                          f'"{self.home}/.tok" = "deny"\n')
+        # When
+        _, unmapped = self.build()
+        # Then
+        for name in (".tok)", ".tok2)"):
+            row = next(line for line in unmapped.splitlines() if name in line)
+            self.assertIn("covered by the permission profile", row)
+
+    def test_read_denies_name_the_layer_that_covers_them(self):
+        # Given
+        # no overlay
+        # When
+        _, unmapped = self.build()
+        # Then
+        rows = {line.split("`")[1]: line for line in unmapped.splitlines() if line.startswith("| deny | `Read(")}
+        for entry, layer in (("Read(~/.ssh/**)", "covered by the permission profile"),
+                             ("Read(~/.netrc)", "covered by the permission profile"),
+                             ("Read(~/.aws/**)", "only by the guard hook"),
+                             ("Read(~/.git-credentials)", "only by the guard hook"),
+                             ("Read(**/.env)", "NOT covered"),
+                             ("Read(**/.env.local)", "NOT covered")):
+            with self.subTest(entry=entry):
+                self.assertIn(layer, rows[entry])
+
     def test_broken_overlay_fails_and_names_the_file(self):
         cases = {
             "10-json": "{ not json",
@@ -189,6 +255,17 @@ class CodexTest(BuildCase):
         # each sample is checked
         # Then
         self.assert_codex("samples-base.tsv")
+
+    def test_narrowed_allows_are_not_allowed_by_codex(self):
+        # Given
+        self.overlay({"permissions": NARROWED})
+        self.build()
+        # When
+        rules = self.tmp / "out/rules/default.rules"
+        # Then
+        for command in NARROWED_COMMANDS:
+            with self.subTest(command=command):
+                self.assertNotEqual("allow", self.decision(rules, command.split()))
 
     def test_overlay_is_unioned(self):
         # Given

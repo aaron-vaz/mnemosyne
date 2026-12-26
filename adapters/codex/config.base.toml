@@ -18,9 +18,16 @@ extends = ":workspace"
 ":root" = "read"
 # A session whose cwd is the clone gets write on the clone root (the cwd entry beats an equal-path read), so the
 # subdirectories need their own rows: deeper read entries still win. The installer and the other root scripts
-# run outside the sandbox, so the top-level files and directories need rows too.
+# run outside the sandbox, so the top-level files and directories need rows too. A cwd exactly equal to a
+# protected directory still ties with its row, which only a launcher that refuses to start there can stop.
 "${ROOT}" = "read"
 "${ROOT}/adapters" = "read"
+"${ROOT}/adapters/claude" = "read"
+"${ROOT}/adapters/claude/hooks" = "read"
+"${ROOT}/adapters/claude/scripts" = "read"
+"${ROOT}/adapters/codex" = "read"
+"${ROOT}/adapters/codex/hooks" = "read"
+"${ROOT}/adapters/opencode" = "read"
 "${ROOT}/kb" = "read"
 "${ROOT}/skills" = "read"
 "${ROOT}/global" = "read"
@@ -32,6 +39,12 @@ extends = ":workspace"
 "${ROOT}/.claude-plugin" = "read"
 "${ROOT}/kb/entries" = "write"
 "${KB_PRIVATE}" = "write"
+# A session whose cwd is the home directory must not write what runs outside the sandbox.
+"${CODEX_DIR}" = "read"
+"${HOME}/.config/mnemosyne/overlays" = "read"
+"${STATE}" = "read"
+"${STATE}/out" = "read"
+"${STATE}/backups" = "read"
 "${STATE}/kb-cache" = "write"
 "${STATE}/usage" = "write"
 "${STATE}/session" = "write"

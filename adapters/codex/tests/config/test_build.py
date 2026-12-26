@@ -85,6 +85,60 @@ class Build(Fixture):
         self.assertEqual(before, (self.out / "AGENTS.md").read_text())
         self.assertEqual([], self.leftovers())
 
+    def fail_the_swap(self):
+        """A mv that fails for the staged directory only."""
+        shim = self.put(self.tmp / "shim/mv",
+                        f'#!/bin/sh\ncase "$1" in *.new.*) exit 1 ;; esac\nexec {shutil.which("mv")} "$@"\n')
+        os.chmod(shim, 0o755)
+        self.env["PATH"] = f"{shim.parent}:{self.env['PATH']}"
+
+    def test_failed_swap_puts_the_old_out_back(self):
+        # Given
+        self.ok()
+        before = (self.out / "AGENTS.md").read_text()
+        self.put(self.root / "global/persona.md", "STALE-MARK\n")
+        self.fail_the_swap()
+
+        # When
+        result = self.build()
+
+        # Then
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual(before, (self.out / "AGENTS.md").read_text())
+        self.assertEqual([], self.leftovers())
+
+    def test_undeletable_old_out_does_not_block(self):
+        # Given
+        self.ok()
+        stuck = self.out / "stuck"
+        self.put(stuck / "file", "x")
+        os.chmod(stuck, 0o500)
+        self.addCleanup(lambda: [os.chmod(p, 0o700) for p in self.out.parent.glob("out*/stuck")])
+
+        # When
+        first = self.build()
+        second = self.build()
+
+        # Then
+        self.assertEqual((0, 0), (first.returncode, second.returncode), first.stderr + second.stderr)
+        self.assertIn("WARNING cannot remove", first.stderr)
+        self.assertTrue((self.out / "config.toml").is_file())
+
+    def test_a_killed_swap_is_recovered(self):
+        # Given a run that died after the old out/ was renamed away, and a generator that now fails
+        self.ok()
+        before = (self.out / "AGENTS.md").read_text()
+        self.out.rename(f"{self.out}.old.123")
+        Path(f"{self.out}.new.abc").mkdir()
+        self.break_generator("sys.exit('build-skills: no')")
+
+        # When
+        self.build()
+
+        # Then
+        self.assertEqual(before, (self.out / "AGENTS.md").read_text())
+        self.assertEqual([], self.leftovers())
+
     def test_missing_generator(self):
         # Given
         (self.adapter / "agents/build_agents.py").unlink()
