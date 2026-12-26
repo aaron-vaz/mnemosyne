@@ -48,7 +48,7 @@ Usage: cdx [-n|--new [name]] [-m|--multi] [-r|--pick] [codex args / prompt...]
 
 Without tmux, codex runs directly in this terminal.
 Env: CDX_MODEL, CDX_EFFORT, CDX_COMPACT_WINDOW override config.toml defaults for this launch;
-     CDX_NO_UPDATE=1 skips "codex update".
+     CDX_NO_UPDATE=1 skips "codex update"; CDX_ALLOW_UNSANDBOXED=1 starts codex without a config.toml.
 EOF
 }
 
@@ -105,6 +105,11 @@ _cdx_overlays() {
 # still in place, so the sandbox never runs without them by accident.
 _cdx_sync_config() {
     local dir codex_home hooks rules legacy=0
+    # The installed hooks need it too, so an earlier install does not help.
+    if ! codex_python >/dev/null; then
+        echo "no Python 3.11+ found (set CDX_PYTHON): the hooks cannot run; not launching codex" >&2
+        return 1
+    fi
     dir=$(_cdx_dir)
     codex_home=$(_cdx_codex_home)
     hooks="$codex_home/hooks.json"
@@ -128,6 +133,95 @@ _cdx_sync_config() {
     fi
     echo "install.sh failed and the hooks or rules are missing; not launching codex (run: cdx doctor)" >&2
     return 1
+}
+
+# Without the profile codex runs with its own defaults, which deny no credential reads.
+_cdx_check_profile() {
+    local config install_sh py want active
+    config="$(_cdx_codex_home)/config.toml"
+    install_sh="$(_cdx_root)/install.sh"
+    if [[ ! -f "$config" ]]; then
+        echo "WARN no $config: the claude-parity sandbox profile is not installed (run: $install_sh)" >&2
+        [[ "${CDX_ALLOW_UNSANDBOXED:-}" != 1 ]] || return 0
+        echo "not launching codex (CDX_ALLOW_UNSANDBOXED=1 overrides)" >&2
+        return 1
+    fi
+    py=$(codex_python) || return 1
+    want=$(_cdx_default_profile "$py" "$(_cdx_state)/out/config.toml")
+    want=${want:-claude-parity}
+    active=$(_cdx_default_profile "$py" "$config")
+    [[ "$active" == "$want" ]] ||
+        echo "WARN the $want sandbox profile is not active in $config (run: $install_sh)" >&2
+}
+
+_cdx_default_profile() {
+    "$1" -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb")).get("default_permissions", ""))' \
+        "$2" 2>/dev/null
+}
+
+# True when the physical directory $1 is one the profile protects: the sandbox gives write on the exact
+# cwd, so a session there could change it. The nearest match wins, so the writable directories inside a
+# protected one stay usable. -ef sees through links and a case-insensitive filesystem.
+_cdx_dir_is_code() {
+    local dir="$1" root state candidate overlay
+    local protected allowed
+    [[ "$dir" == /* ]] || return 0
+    root=$(_cdx_root)
+    state=$(_cdx_state)
+    protected=("$root/adapters" "$root/skills" "$root/global" "$root/docs" "$root/tests" "$root/.claude-plugin"
+        "$root/kb" "$(_cdx_codex_home)" "$state" "$HOME/.config/mnemosyne/overlays")
+    while IFS= read -r overlay; do
+        [[ -z "$overlay" ]] || protected+=("$overlay")
+    done <<<"$(_cdx_overlay_dirs)"
+    allowed=("$root/kb/entries" "$root/kb/private" "$state/session")
+    while :; do
+        for candidate in "${protected[@]}"; do
+            [[ ! "$dir" -ef "$candidate" ]] || return 0
+        done
+        for candidate in "${allowed[@]}"; do
+            [[ ! "$dir" -ef "$candidate" ]] || return 1
+        done
+        [[ "$dir" != / ]] || return 1
+        dir=$(dirname "$dir")
+    done
+}
+
+# Sets _CDX_CD to the last -C/--cd directory among the codex args, in every spelling codex accepts.
+_cdx_find_cd_arg() {
+    local arg take=0
+    _CDX_CD=""
+    for arg in "$@"; do
+        if [[ $take -eq 1 ]]; then
+            _CDX_CD="$arg"
+            take=0
+            continue
+        fi
+        case "$arg" in
+            --) return 0 ;;
+            -C | --cd) take=1 ;;
+            --cd=*) _CDX_CD="${arg#--cd=}" ;;
+            -C=*) _CDX_CD="${arg#-C=}" ;;
+            -C?*) _CDX_CD="${arg#-C}" ;;
+        esac
+    done
+}
+
+# True, with a message, when the cwd or the -C directory among the codex args is protected. A -C value
+# that is not a directory is left for codex to reject.
+_cdx_refuse_code_dirs() {
+    local cwd dir target
+    cwd=$(pwd -P)
+    dir="$cwd"
+    if ! _cdx_dir_is_code "$dir"; then
+        _cdx_find_cd_arg "$@"
+        [[ -n "$_CDX_CD" ]] || return 1
+        target="$_CDX_CD"
+        [[ "$target" == /* ]] || target="$cwd/$target"
+        dir=$(cd -P -- "$target" >/dev/null 2>&1 && pwd -P) || return 1
+        _cdx_dir_is_code "$dir" || return 1
+    fi
+    echo "not launching codex in $dir: a session here could write code that runs outside the sandbox." >&2
+    echo "Start from the clone root ($(_cdx_root)) or another directory." >&2
 }
 
 _cdx_new_session_name() {
@@ -249,20 +343,36 @@ _cdx_install_spend() {
         --state "$(_cdx_state)" --install-tmux "$1" >/dev/null 2>&1 || true
 }
 
+# Sets _CDX_TMUX_ARGS. tmux reads a trailing ";" as a command separator, and "\;" as a literal one.
+_cdx_tmux_args() {
+    local arg
+    _CDX_TMUX_ARGS=()
+    for arg in "$@"; do
+        [[ "$arg" != *';' ]] || arg="${arg%;}\\;"
+        _CDX_TMUX_ARGS+=("$arg")
+    done
+}
+
 # Runs "$2..." in a new tmux session named $1, or directly when there is no tmux.
 _cdx_new_tmux_session() {
-    local session_name="$1" install_command
+    local session_name="$1" install_command tmux_command
     shift
     if ! _cdx_has_tmux; then
         "$@"
         return
     fi
+    tmux_command=(new-session -s "$session_name")
+    # tmux refuses to attach from inside tmux: create the session detached, then switch to it.
+    [[ -z "${TMUX:-}" ]] || tmux_command+=(-d)
+    _cdx_tmux_args "$@"
+    tmux_command+=("${_CDX_TMUX_ARGS[@]}")
     if install_command=$(_cdx_spend_install_command "$session_name"); then
         # Queue setup on the server: an attached new-session blocks this shell until detach.
-        tmux new-session -s "$session_name" "$@" ';' run-shell -b "$install_command"
-    else
-        tmux new-session -s "$session_name" "$@"
+        _cdx_tmux_args "$install_command"
+        tmux_command+=(';' run-shell -b "${_CDX_TMUX_ARGS[@]}")
     fi
+    tmux "${tmux_command[@]}" || return
+    [[ -z "${TMUX:-}" ]] || tmux switch-client -t "=$session_name"
 }
 
 # Starts codex in a new session. The startup prompt exists to name the tmux session, so it is only
@@ -378,11 +488,14 @@ _cdx_main() {
         return 1
     fi
 
+    ! _cdx_refuse_code_dirs "$@" || return 1
+
     _cdx_overlays launch
     if [[ "${CDX_NO_UPDATE:-}" != 1 ]]; then
         codex update >&2 || echo "WARN codex update failed, continuing" >&2
     fi
     _cdx_sync_config || return 1
+    _cdx_check_profile || return 1
     _cdx_build_cmd
 
     base_name="cdx-$(basename "$(pwd)" | sed 's/[^a-zA-Z0-9_-]/_/g')"

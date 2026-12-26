@@ -50,7 +50,7 @@ stub "$STUBS/tmux/tmux" <<'S'
 { printf '%s|' "$@"; echo; } >>"$LOGD/tmux.log"
 case "$1" in
   has-session) [[ " ${STUB_TMUX_HAS:-} " == *" ${3#=} "* ]] ;;
-  display-message) echo '$1' ;;
+  display-message) [[ "$4" != =*: ]] || echo '$1' ;;
   show-options) [[ "$*" != *status-right-length* ]] || echo 40 ;;
   list-panes) [[ -z "${STUB_TMUX_PANES:-}" ]] || printf '%s\n' "$STUB_TMUX_PANES" ;;
 esac
@@ -82,6 +82,7 @@ new_case() {
   H="$TMP/$SH_NAME-$CASE/home"; LOGD="$TMP/$SH_NAME-$CASE/log"; PROJ="$TMP/$SH_NAME-$CASE/myproj"
   STATE="$H/.config/mnemosyne/state/codex"
   mkdir -p "$H/.codex/rules" "$LOGD" "$PROJ"
+  echo 'default_permissions = "claude-parity"' >"$H/.codex/config.toml"
   : >"$LOGD/tmux.log"; : >"$LOGD/codex.log"; : >"$LOGD/steps.log"
   TOOLS="codex tmux fzf"
 }
@@ -104,7 +105,7 @@ path_for() {
 # in_shell <snippet> <args...>: sources the library in the shell under test, then runs the snippet.
 in_shell() {
   local snippet="$1"; shift
-  HOME="$H" PATH="$(path_for)" LOGD="$LOGD" CDX_PYTHON="$PY" \
+  HOME="$H" PATH="$(path_for)" LOGD="$LOGD" CDX_PYTHON="${CASE_PYTHON-$PY}" \
     "$SHELL_BIN" $SHELL_FLAGS -c "source '$CODEX_SRC/cdx-lib.sh'; $snippet" x "$@"
 }
 run() {
@@ -251,6 +252,99 @@ S
   check "codex missing runs no pre-launch hook" test -z "$(steps)"
 
   new_case
+  STUB_TMUX_HAS= TMUX=/x/sock,1,0 run "" -n
+  check "inside tmux the session is created detached" matches "$(tm)" '^new-session\|-s\|cdx-myproj-[0-9]{4}\|-d\|codex\|'
+  check "inside tmux the client switches to it" matches "$(tm)" '^switch-client\|-t\|=cdx-myproj-[0-9]{4}\|'
+
+  new_case
+  run "" 'fix it;' 'a\;' ';'
+  check "a trailing ; is escaped for tmux" contains "$(tm)" '|codex|fix it\;|a\\;|\;|;|run-shell|'
+
+  new_case
+  local ov="$TMP/$SH_NAME-$CASE/ov" safe="$PROJ" dir
+  mkdir -p "$FIXROOT"/{skills,global,docs,tests,.claude-plugin}/deep "$FIXROOT"/kb/{entries,private,other}/deep \
+    "$FIX/deep" "$ov/adapters/codex" "$H/.config/mnemosyne/overlays" "$H/.codex/deep" \
+    "$STATE"/{out,session,kb-cache} "$TMP/$SH_NAME-$CASE/codex-home/deep"
+  ln -s "$ov" "$H/.config/mnemosyne/overlays/10-a"
+  ln -s "$FIXROOT/adapters" "$TMP/$SH_NAME-$CASE/linked"
+  for dir in "$FIXROOT"/{adapters,skills,global,docs,tests,.claude-plugin} "$FIXROOT"/{skills,global,docs,tests,.claude-plugin}/deep \
+    "$FIX/deep" "$FIXROOT/kb" "$FIXROOT/kb/other/deep" "$TMP/$SH_NAME-$CASE/linked" \
+    "$H/.codex" "$H/.codex/deep" "$STATE" "$STATE/out" "$STATE/kb-cache" \
+    "$H/.config/mnemosyne/overlays" "$ov" "$ov/adapters/codex"; do
+    PROJ="$dir" run "" -n
+    check "refuses to start in ${dir#"$TMP/"}" test "$RC" = 1
+  done
+  CODEX_HOME="$TMP/$SH_NAME-$CASE/codex-home"
+  export CODEX_HOME
+  PROJ="$CODEX_HOME/deep" run "" -n
+  check "refuses to start below a custom CODEX_HOME" test "$RC" = 1
+  unset CODEX_HOME
+  PROJ="$FIXROOT/docs" CDX_ALLOW_UNSANDBOXED=1 run "" -n
+  check "CDX_ALLOW_UNSANDBOXED=1 does not override a protected cwd" test "$RC" = 1
+  check "a refusal says where to start" contains "$OUT" "Start from the clone root"
+  check "a refusal runs nothing" test -z "$(tm)$(cx)$(steps)"
+  for dir in "$FIXROOT" "$FIXROOT"/kb/{entries,private} "$FIXROOT"/kb/{entries,private}/deep "$STATE/session" "$H"; do
+    : >"$LOGD/tmux.log"
+    PROJ="$dir" run "" -n
+    check "starts in ${dir#"$TMP/"}" contains "$(tm)" "new-session"
+  done
+
+  : >"$LOGD/tmux.log"; : >"$LOGD/codex.log"; : >"$LOGD/steps.log"
+  PROJ="$safe"
+  run "" -C "$FIXROOT/docs"
+  check "-C <protected> refuses" test "$RC" = 1
+  check "-C refusal names the directory" contains "$OUT" "not launching codex in $FIXROOT/docs:"
+  run "" --cd "$FIXROOT/skills"
+  check "--cd <protected> refuses" test "$RC" = 1
+  run "" "--cd=$FIXROOT/global"
+  check "--cd=<protected> refuses" test "$RC" = 1
+  run "" "-C$FIXROOT/tests"
+  check "attached -C<protected> refuses" test "$RC" = 1
+  run "" "-C=$FIXROOT/tests"
+  check "-C=<protected> refuses" test "$RC" = 1
+  run "" -n -C ../ov
+  check "a relative -C is resolved against the cwd" test "$RC" = 1
+  run "" -C "$safe" resume "--cd=$FIXROOT/docs"
+  check "the last -C wins when it is protected" test "$RC" = 1
+  CDX_ALLOW_UNSANDBOXED=1 run "" -C "$FIXROOT/docs"
+  check "CDX_ALLOW_UNSANDBOXED=1 does not override a protected -C" test "$RC" = 1
+  # An earlier start's rename watcher still logs has-session, so only new-session counts for tmux.
+  check "a -C refusal starts no session" lacks "$(tm)" "new-session"
+  check "a -C refusal runs nothing" test -z "$(cx)$(steps)"
+  run "" -C "$FIXROOT/docs" "--cd=$FIXROOT"
+  check "the last -C wins when it is allowed" contains "$(tm)" "new-session"
+  : >"$LOGD/tmux.log"
+  run "" -C "$FIXROOT/kb/entries"
+  check "-C <allowed> starts" contains "$(tm)" "new-session"
+  : >"$LOGD/tmux.log"
+  run "" -- -C "$FIXROOT/docs"
+  check "-C after -- is prompt text" contains "$(tm)" "new-session"
+
+  new_case
+  rm "$H/.codex/config.toml"
+  run "" -n
+  check "no config.toml refuses" test "$RC" = 1
+  check "no config.toml names the install command" contains "$OUT" "run: $FIXROOT/install.sh"
+  check "no config.toml starts no session" lacks "$(tm)" "new-session"
+  CDX_ALLOW_UNSANDBOXED=1 run "" -n
+  check "CDX_ALLOW_UNSANDBOXED=1 starts anyway" contains "$(tm)" "new-session"
+  check "and still warns" contains "$OUT" "WARN no "
+  printf '[x]\ndefault_permissions = "claude-parity"\n' >"$H/.codex/config.toml"
+  run "" -n
+  check "an inactive profile warns" contains "$OUT" "claude-parity sandbox profile is not active"
+  check "an inactive profile names the install command" contains "$OUT" "run: $FIXROOT/install.sh"
+  echo 'default_permissions = "claude-parity"' >"$H/.codex/config.toml"
+  run "" -n
+  check "an active profile does not warn" lacks "$OUT" "WARN"
+
+  new_case
+  : >"$H/.codex/hooks.json"; : >"$H/.codex/rules/mnemosyne.rules"
+  printf 'codex_python () { return 1; }\n' >"$TMP/nopy.sh"
+  OUT=$(cd "$PROJ" && CDX_CODEX_DIR="$FIX" in_shell "source '$TMP/nopy.sh'; cdx -n" 2>&1); RC=$?
+  check "no Python refuses even with hooks and rules" test "$RC" = 1
+  check "no Python is named as the cause" contains "$OUT" "no Python 3.11+"
+
+  new_case
   run "" doctor --home x
   check "doctor passes its args through" test "$(steps)" = "doctor --home x"
   run "" --help
@@ -300,6 +394,10 @@ check "exits 0 when the notifier fails" "$N/adapters/codex/notify.sh" '{"type":"
 check "passes fixed arguments, not the payload" test "$(cat "$N/args")" = "Codex||Waiting for input||codex-idle|Glass|"
 rm "$N/adapters/claude/scripts/notify.sh"
 check "exits 0 without a notifier" "$N/adapters/codex/notify.sh"
+
+SH_NAME=tmux
+if bash "$HERE/tmux.sh"; then PASS=$((PASS + 1))
+else FAIL=$((FAIL + 1)); echo "FAIL tmux.sh"; fi
 
 echo "cdx: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

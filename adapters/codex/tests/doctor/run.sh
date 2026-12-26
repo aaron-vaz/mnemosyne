@@ -23,7 +23,7 @@ has() { grep -qE -- "$1" <<<"$D"; }
 hasnt() { ! grep -qE -- "$1" <<<"$D"; }
 
 BASE="$TMP/base"; mkdir -p "$BASE" "$TMP/stub"
-for tool in bash sh env cat sed grep head tail tr find dirname basename readlink mkdir mktemp rm wc sort ln; do
+for tool in bash sh env cat sed grep head tail tr find dirname basename readlink mkdir mktemp rm wc sort ln jq; do
   ln -s "$(command -v "$tool")" "$BASE/$tool"
 done
 cat >"$TMP/stub/codex" <<'S'
@@ -44,7 +44,11 @@ case "$1 ${2:-}" in
     if [[ "$target" == */kb-cache/* || "${STUB_SANDBOX:-ok}" == open ]]; then : >"$target"; fi ;;
 esac
 S
-printf '#!/usr/bin/env bash\nexit "${STUB_BUILD_EXIT:-0}"\n' >"$TMP/stub/build.sh"
+cat >"$TMP/stub/build.sh" <<'S'
+#!/usr/bin/env bash
+[[ "${STUB_BUILD_EXIT:-0}" != 1 ]] || echo "${STUB_BUILD_MSG-codex config stale: run build.sh}" >&2
+exit "${STUB_BUILD_EXIT:-0}"
+S
 chmod +x "$TMP/stub/codex" "$TMP/stub/build.sh"
 
 CONFIG='default_permissions = "claude-parity"
@@ -140,6 +144,23 @@ check "stale out is a WARN" has '^WARN +.*stale'
 check "login failure is a WARN" has '^WARN +codex login status'
 check "warnings exit 0" test "$RC" = 0
 
+new_case; STUB_BUILD_EXIT=1 STUB_BUILD_MSG="build-hooks: bad overlay file" doc
+check "a failing build is a FAIL" has '^FAIL +build\.sh --check failed'
+check "a failing build fails health" test "$RC" = 1
+
+new_case
+rm "$CH/hooks.json" "$CH/rules/mnemosyne.rules"; echo '{}' >"$CH/hooks.json"; ln -s "$T/mine.rules" "$CH/rules/mnemosyne.rules"
+: >"$T/mine.rules"; doc
+check "a regular hooks.json is a FAIL" has '^FAIL +.*/hooks\.json is not the link'
+check "a foreign rules link is a FAIL" has '^FAIL +.*/mnemosyne\.rules is not the link'
+
+new_case
+mkdir -p "$T/nojq"
+for tool in "$BASE"/*; do [[ "${tool##*/}" == jq ]] || ln -s "$(readlink "$tool")" "$T/nojq/${tool##*/}"; done
+DPATH="$TMP/stub:$T/nojq" doc; unset DPATH
+check "missing jq is a FAIL" has '^FAIL +jq not on PATH'
+check "missing jq fails health" test "$RC" = 1
+
 new_case
 echo x >"$CH/AGENTS.override.md"; rm "$CH/rules/mnemosyne.rules" "$H/.agents/skills/own"
 doc
@@ -169,6 +190,17 @@ check "old links without a render skip rendered checks" has '^SKIPPED build, exe
 check "old links without a render give no build advice" hasnt 'build\.sh|skills-report'
 
 new_case
+old="$T/old/codex/out"; mkdir -p "$old"; : >"$old/.cdx-generated"
+rm "$CH/AGENTS.md" "$CH/hooks.json" "$CH/rules/mnemosyne.rules"
+ln -s "$old/AGENTS.md" "$CH/AGENTS.md"
+ln -s "$old/hooks.json" "$CH/hooks.json"
+doc
+check "an old generated hooks link is no FAIL" hasnt '^FAIL'
+rm "$CH/hooks.json"; echo '{}' >"$CH/hooks.json"
+doc
+check "a foreign hooks.json beside old links is a FAIL" has '^FAIL +.*/hooks\.json is not ours'
+
+new_case
 mkdir -p "$OUT/agents-skills/own"
 doc
 check "an own skill wins over a rendered one of the same name" test "$RC" = 0
@@ -178,10 +210,10 @@ mkdir -p "$T/nopy"; DPATH="$TMP/stub:$BASE"
 rm "$CH/AGENTS.md"; ln -s "$C/AGENTS.md" "$CH/AGENTS.md"
 printf 'codex_python () { return 1; }\n' >"$C/find-python.sh"
 doc
-check "no Python is a WARN naming the fallback" has '^WARN +no Python.*adapters/codex/AGENTS\.md'
+check "no Python is a FAIL naming the fallback" has '^FAIL +no Python.*cdx will not launch.*adapters/codex/AGENTS\.md'
 check "no Python checks the fallback link" has '^OK +linked .*\.codex/AGENTS\.md'
 check "no Python skips generated checks" hasnt 'execpolicy|sandbox:'
-check "no Python exits 0" test "$RC" = 0
+check "no Python exits 1" test "$RC" = 1
 
 new_case; DPATH="$BASE"; doc; unset DPATH
 check "codex missing is a FAIL" has '^FAIL +codex not on PATH'

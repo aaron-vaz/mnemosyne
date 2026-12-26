@@ -183,13 +183,15 @@ class UsageCache:
 
 
 def tmux_call(args):
+    # tmux reads a trailing ";" as a command separator, and "\;" as a literal one.
+    args = [arg[:-1] + "\\;" if arg.endswith(";") else arg for arg in args]
     result = subprocess.run(["tmux"] + args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             encoding="utf-8", errors="replace", timeout=5, check=True)
     return result.stdout.rstrip("\n")
 
 
 def install_tmux(session, codex_home, state):
-    target = tmux_call(["display-message", "-p", "-t", "=" + session, "#{session_id}"])
+    target = tmux_call(["display-message", "-p", "-t", "=" + session + ":", "#{session_id}"])
     if not target.startswith("$"):
         raise ValueError("invalid tmux session")
     current = tmux_call(["show-options", "-Av", "-t", target, "status-right"])

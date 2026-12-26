@@ -155,7 +155,7 @@ class SpendTests(unittest.TestCase):
         def tmux(args):
             calls.append(args)
             if args[0] == "display-message":
-                self.assertEqual("=name", args[3])
+                self.assertEqual("=name:", args[3])
                 return "$42"
             if args[0] == "show-options":
                 if args[-1] in ("status-right", "status-right-length"):
@@ -176,6 +176,15 @@ class SpendTests(unittest.TestCase):
         self.assertTrue(any(call[-2:] == ["status-right-length", "120"] for call in calls))
         self.assertEqual("300", options["status-right-length"])
         self.assertTrue(all("-g" not in call for call in calls))
+
+    def test_tmux_call_escapes_a_trailing_separator(self):
+        # Given
+        done = subprocess.CompletedProcess([], 0, stdout="")
+        # When
+        with patch.object(spend.subprocess, "run", return_value=done) as run:
+            spend.tmux_call(["set-option", "-t", "$1", "status-right", "x;"])
+        # Then
+        self.assertEqual("x\\;", run.call_args.args[0][-1])
 
     def test_cache_lives_in_state_usage(self):
         # Given

@@ -83,6 +83,26 @@ check_link() {
   else fail "missing link $dst (run $HERE/install.sh)"; fi
 }
 
+# The hooks and the forbidding rules are the guards, so anything else in their place fails.
+check_guard_link() {
+  local target="$1" dst="$2"
+  if [[ "$dst" -ef "$target" ]]; then ok "linked $dst"
+  elif [[ -L "$dst" && "$(readlink "$dst")" == "$target" ]]; then fail "dangling link $dst -> $target"
+  elif [[ -L "$dst" || -e "$dst" ]]; then
+    fail "$dst is not the link to $target, so the guards do not run (move it away, then run $HERE/install.sh)"
+  else fail "missing link $dst (run $HERE/install.sh)"; fi
+}
+
+# Before the switch a guard may be missing or an old generated link; a foreign one still fails.
+check_unswitched_guard() {
+  local target="$1" dst="$2"
+  [[ -L "$dst" || -e "$dst" ]] || return 0
+  ! _cdx_old_generated_link "$dst" "$STATE" || return 0
+  [[ ! -L "$dst" || "$(readlink "$dst")" != "$target" ]] || return 0
+  [[ ! "$dst" -ef "$target" ]] || return 0
+  fail "$dst is not ours, so the guards do not run (move it away, then run: $SWITCH)"
+}
+
 excluded() {
   local file
   for file in "$HOME"/.config/mnemosyne/overlays/*/adapters/claude/exclude \
@@ -132,8 +152,8 @@ check_install_links() {
     [[ -f "$OUT/$file" ]] || fail "missing $OUT/$file (run $HERE/build.sh)"
   done
   check_link "$OUT/AGENTS.md" "$CH/AGENTS.md"
-  check_link "$OUT/hooks.json" "$CH/hooks.json"
-  check_link "$OUT/rules/default.rules" "$CH/rules/mnemosyne.rules"
+  check_guard_link "$OUT/hooks.json" "$CH/hooks.json"
+  check_guard_link "$OUT/rules/default.rules" "$CH/rules/mnemosyne.rules"
   for file in "$OUT"/agents/*.toml; do
     [[ -f "$file" ]] || continue
     check_link "$file" "$CH/agents/$(basename "$file")"
@@ -213,13 +233,17 @@ check_execpolicy() {
 }
 
 check_build() {
-  local build="${CDX_BUILD_SH:-$HERE/build.sh}" code=0
+  local build="${CDX_BUILD_SH:-$HERE/build.sh}" code=0 out
   if [[ ! -x "$build" ]]; then fail "build.sh not found or not executable"; return 0; fi
-  "$build" --check >/dev/null 2>&1 || code=$?
+  out=$("$build" --check 2>&1) || code=$?
   case "$code" in
     0) ok "$OUT is up to date (build.sh --check)" ;;
     3) warn "build.sh --check found no Python with tomllib" ;;
-    *) warn "$OUT is stale against the sources: run $HERE/build.sh" ;;
+    *)
+      # build.sh exits 1 for a stale render and for a failed build.
+      if [[ "$out" == *"codex config stale"* ]]; then warn "$OUT is stale against the sources: run $HERE/build.sh"
+      else fail "build.sh --check failed (run $build --check to see why)"; fi
+      ;;
   esac
 }
 
@@ -346,13 +370,15 @@ check_sandbox() {
 
 HAVE_CODEX=0
 check_codex
+command -v jq >/dev/null 2>&1 ||
+  fail "jq not on PATH: the credential guard allows everything without it (install jq)"
 
 if [[ -e "$CH/AGENTS.override.md" || -L "$CH/AGENTS.override.md" ]]; then
   warn "$CH/AGENTS.override.md exists: Codex reads it instead of AGENTS.md"
 fi
 
 if [[ -z "$PY" ]]; then
-  warn "no Python 3.11+: hooks, rules, agents and config.toml are not installed; the fallback is $HERE/AGENTS.md (set CDX_PYTHON)"
+  fail "no Python 3.11+: cdx will not launch; hooks, rules, agents and config.toml are not installed; the fallback is $HERE/AGENTS.md (set CDX_PYTHON)"
   check_link "$HERE/AGENTS.md" "$CH/AGENTS.md"
   check_own_skills
 else
@@ -369,6 +395,8 @@ else
   [[ ! -f "$OUT/hooks.json" ]] || warn "hooks: review and trust them once with /hooks in the Codex TUI (not checkable here)"
   if [[ "$old" -gt 0 ]]; then
     warn "$old old generated links still in place; to switch: $SWITCH"
+    check_unswitched_guard "$OUT/hooks.json" "$CH/hooks.json"
+    check_unswitched_guard "$OUT/rules/default.rules" "$CH/rules/mnemosyne.rules"
     skipped "link, config and sandbox checks (not switched yet)"
   else
     check_install_links
