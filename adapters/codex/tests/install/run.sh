@@ -21,7 +21,7 @@ pass () { PASS=$((PASS + 1)); echo "  PASS: $1"; }
 fail () { FAIL=$((FAIL + 1)); echo "  FAIL: $1"; }
 skip () { SKIP=$((SKIP + 1)); echo "  SKIP: $1"; }
 check () { local desc="$1"; shift; if "$@" >/dev/null 2>&1; then pass "$desc"; else fail "$desc"; fi; }
-same () { if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1"; diff <(printf '%s\n' "$2") <(printf '%s\n' "$3") | head -20; fi; }
+same () { if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1"; diff <(printf '%s\n' "$2") <(printf '%s\n' "$3") | head -20 || true; fi; }
 links_to () { [[ -L "$1" && "$(readlink "$1")" == "$2" ]]; }
 linked () { check "$1: ${2#"$H"/} links to ${3#"$H"/}" links_to "$2" "$3"; }
 absent () { [[ ! -e "$1" && ! -L "$1" ]]; }
@@ -307,6 +307,116 @@ echo 'mine' >"$CH/rules/default.rules"
 run appeared-restore --restore-generated; ok 'restore'
 check 'the file stays' test "$(cat "$CH/rules/default.rules")" = mine
 has 'the record keeps that row' "$CH/rules/default.rules" "$ST/replaced-links.tsv"
+
+echo '== replace and restore twice, with a user edit between'
+new_home twice
+old_fixture
+run twice --replace-generated; ok 'replace'
+echo '[projects."/a"]' >>"$CH/config.toml"
+run twice-restore --restore-generated; ok 'restore of an edited config'
+has 'declined config: partly restored' 'only partly restored' "$OUT"
+lacks 'declined config: not called restored' 'configuration restored' "$OUT"
+put "$CH/config.toml" 'model = "mine"'
+cp "$CH/config.toml" "$H/config.user"
+run twice-again --replace-generated; ok 'second replace'
+run twice-restore2 --restore-generated; ok 'second restore'
+check 'the latest config of the user comes back' cmp "$H/config.user" "$CH/config.toml"
+
+echo '== the same when the restore kept a row'
+new_home twice-left
+old_fixture
+run left --replace-generated; ok 'replace'
+echo mine >"$CH/rules/default.rules"
+echo '[projects."/a"]' >>"$CH/config.toml"
+run left-restore --restore-generated; ok 'restore'
+rm "$CH/rules/default.rules"
+put "$CH/config.toml" 'model = "mine"'
+cp "$CH/config.toml" "$H/config.user"
+run left-again --replace-generated; ok 'second replace'
+run left-restore2 --restore-generated; ok 'second restore'
+check 'the latest config of the user comes back' cmp "$H/config.user" "$CH/config.toml"
+
+echo '== a plain file that the replace moved aside comes back'
+new_home moved
+old_fixture
+rm "$CH/hooks.json"
+echo '{"mine":1}' >"$CH/hooks.json"
+original=$(manifest)
+run moved --replace-generated; ok 'replace'
+run moved-restore-dry --restore-generated --dry-run; ok 'restore dry run'
+has 'dry run names the move' "would move $CH/hooks.json.pre-mnemosyne back" "$OUT"
+run moved-restore --restore-generated; ok 'restore'
+same 'restore with a moved file is byte for byte' "$original" "$(manifest)"
+run moved-nothing --restore-generated; ok 'restore again'
+has 'no record: nothing restored' 'codex configuration: nothing restored' "$OUT"
+lacks 'no record: not called restored' 'configuration restored' "$OUT"
+run moved-again --replace-generated; ok 'replace'
+rm "$CH/hooks.json"
+echo '{"new":1}' >"$CH/hooks.json"
+run moved-taken --restore-generated; ok 'restore'
+check 'the newer file stays' test "$(cat "$CH/hooks.json")" = '{"new":1}'
+has 'names where the earlier file is' "your earlier file stays at $CH/hooks.json.pre-mnemosyne" "$OUT"
+
+echo '== the replace dry run lists what it would remove'
+new_home preview
+old_fixture
+run preview --replace-generated --dry-run; ok 'replace dry run'
+for gone in "$CH/rules/default.rules" "$CH/agents/old.toml" "$SK/old-only"; do
+  has "dry run lists ${gone#"$H"/}" "would remove old generated link $gone" "$OUT"
+done
+
+echo '== rules and agents that are old directory links'
+new_home dirlinks
+old_fixture
+rm -r "$CH/rules" "$CH/agents"
+ln -s "$D/out/rules" "$CH/rules"
+ln -s "$D/out/agents" "$CH/agents"
+put "$D/out/agents/implementer.toml" 'name = "implementer"'
+original=$(manifest)
+generated=$(find "$D" -ls | LC_ALL=C sort)
+run dirs-dry --replace-generated --dry-run; ok 'replace dry run'
+lacks 'no false skip' 'skipped' "$OUT"
+run dirs --replace-generated; ok 'replace'
+check 'rules is a directory' test -d "$CH/rules" -a ! -L "$CH/rules"
+linked 'directory link' "$CH/rules/mnemosyne.rules" "$ST/out/rules/default.rules"
+linked 'directory link' "$CH/agents/implementer.toml" "$ST/out/agents/implementer.toml"
+check 'config written' grep -q permissions "$CH/config.toml"
+same 'nothing is written into the old directory' "$generated" "$(find "$D" -ls | LC_ALL=C sort)"
+run dirs-restore --restore-generated; ok 'restore'
+same 'restore of directory links is byte for byte' "$original" "$(manifest)"
+
+echo '== a restore removes only the repo skill links that were added since'
+new_home skills
+old_fixture
+ln -s "$R/skills/checkpoint" "$SK/checkpoint"
+run skills --replace-generated; ok 'replace'
+put "$R/skills/added-later/SKILL.md" '---
+name: added-later
+description: Added after the replace.
+---
+
+Later.'
+run skills-normal; ok 'normal run'
+linked 'added skill' "$SK/added-later" "$R/skills/added-later"
+run skills-restore --restore-generated; ok 'restore'
+linked 'a link from before stays' "$SK/checkpoint" "$R/skills/checkpoint"
+check 'an added link is removed' absent "$SK/added-later"
+
+echo '== a path the sandbox cannot take, or a relative state dir'
+for name in 'br[x]' 'st*r' 'q?m'; do
+  new_home "$name"
+  before=$(everything)
+  run glob; ok "refusal of $name"
+  has "$name: says why" 'codex left alone, nothing changed' "$OUT"
+  same "$name: nothing is changed" "$before" "$(everything)"
+  run glob-links --links-only
+  check "$name: --links-only exits non-zero" test "$rc" -ne 0
+done
+new_home relative
+before=$(everything)
+MNEMOSYNE_CODEX_STATE=relstate run relative; ok 'refusal of a relative state dir'
+has 'relative state: says why' 'not an absolute path' "$OUT"
+same 'relative state: nothing is changed' "$before" "$(everything)"
 
 echo '== build failure'
 new_home broken

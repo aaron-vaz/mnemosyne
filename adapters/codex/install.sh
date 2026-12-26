@@ -20,6 +20,10 @@ export MNEMOSYNE_CODEX_STATE="${MNEMOSYNE_CODEX_STATE:-$CONFIG_DIR/state/codex}"
 STATE="${MNEMOSYNE_CODEX_STATE%/}"
 OUT="$STATE/out"
 RECORD="$STATE/replaced-links.tsv"
+# "path<TAB>backup" of the plain files that were moved aside while a record exists.
+MOVED="$STATE/moved-aside.tsv"
+# Left by a restore that kept rows: the next replace starts a new record all the same.
+RESTORED="$STATE/restored"
 TAB=$'\t'
 # shellcheck source=/dev/null
 source "$ROOT/kb/clone.sh"
@@ -29,6 +33,9 @@ source "$ROOT/adapters/claude/overlay-lib.sh"
 source "$CODEX_SRC/find-python.sh"
 
 DRY_RUN=0 LINKS_ONLY=0 REPLACE=0 RESTORE=0 RECORDING=0
+# Newline-framed lists: paths a dry run said it would change, and directory links it would replace.
+PLANNED=$'\n' REPLACED_DIRS=$'\n'
+PARTIAL=0 NOTHING=0
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
@@ -78,11 +85,19 @@ ours () {
   [[ "$1" == "$ROOT/$2" ]] || other_root_link "$1" "$ROOT/$2"
 }
 
+# True when $1 is a whole directory linked into the old generated layout.
+old_dir_link () {
+  [[ -L "$1" ]] && old_generated "$(readlink "$1")"
+}
+
 # Every link in the places this installer writes to.
 codex_links () {
   local link
   for link in "$CODEX_DIR"/* "$CODEX_DIR"/rules/* "$CODEX_DIR"/agents/* "$SKILLS_DIR"/*; do
-    [[ ! -L "$link" ]] || printf '%s\n' "$link"
+    [[ -L "$link" ]] || continue
+    # What is behind an old directory link belongs to the old generator.
+    [[ "$link" != "$CODEX_DIR"/*/* ]] || ! old_dir_link "${link%/*}" || continue
+    printf '%s\n' "$link"
   done
 }
 
@@ -104,8 +119,22 @@ record_rows () {
   mv "$tmp" "$RECORD"
 }
 
+record_move () { # path, where it goes
+  (umask 077 && mkdir -p "$STATE")
+  grep -qxF -- "$1$TAB$2" "$MOVED" 2>/dev/null || (umask 077 && printf '%s\t%s\n' "$1" "$2" >>"$MOVED")
+}
+
+# A first-backup of an earlier record must not be what the next restore puts back.
+archive_first_backup () {
+  local first="$STATE/first-backup" n=1
+  [[ -e "$first" ]] || return 0
+  while [[ -e "$first.$n" ]]; do n=$((n + 1)); done
+  mv "$first" "$first.$n"
+}
+
 remove_link () { # link, what it is
   if [[ "$DRY_RUN" == 1 ]]; then
+    PLANNED="$PLANNED$1"$'\n'
     info "would remove $2 $1"
     return 0
   fi
@@ -120,12 +149,17 @@ remove_link () { # link, what it is
 # Fails when the link is not in place afterwards (in a dry run: would not be).
 link_one () {
   local src="$1" dst="$2" rel="$3" current
+  if [[ "$DRY_RUN" == 1 && "$REPLACED_DIRS" == *$'\n'"${dst%/*}"$'\n'* ]]; then
+    info "would link $dst -> $src"
+    return 0
+  fi
   if [[ -L "$dst" ]]; then
     current=$(readlink "$dst")
     if [[ "$current" == "$src" ]]; then
       success "$dst: ok, already linked"
     elif ours "$current" "$rel"; then
       if [[ "$DRY_RUN" == 1 ]]; then
+        PLANNED="$PLANNED$dst"$'\n'
         info "would relink $dst -> $src (was $current)"
         return 0
       fi
@@ -187,6 +221,7 @@ link_over_file () {
       info "would link $dst -> $src"
       return 0
     fi
+    [[ "$RECORDING" != 1 ]] || record_move "$dst" "$backup"
     if ! mv "$dst" "$backup"; then
       failed "could not move $dst to $backup: ${dst##*/} not linked"
       return 1
@@ -450,6 +485,23 @@ install_fallback () {
   warn "no Python 3.11 or newer found (set CDX_PYTHON): hooks, rules, agents and config.toml are not installed$kept"
 }
 
+# An old whole-directory link becomes a real directory, so nothing is written through it.
+replace_dir_links () {
+  local dir
+  for dir in "$CODEX_DIR/rules" "$CODEX_DIR/agents"; do
+    old_dir_link "$dir" || continue
+    if [[ "$DRY_RUN" == 1 ]]; then
+      info "would replace old generated link $dir with a directory"
+      PLANNED="$PLANNED$dir"$'\n'
+      REPLACED_DIRS="$REPLACED_DIRS$dir"$'\n'
+    elif rm "$dir" && mkdir "$dir"; then
+      info "replaced old generated link $dir with a directory"
+    else
+      failed "could not replace old generated link $dir with a directory"
+    fi
+  done
+}
+
 install_full () {
   local old="$1" link
   if ! render; then
@@ -464,8 +516,12 @@ install_full () {
   fi
   if [[ "$REPLACE" == 1 && "$DRY_RUN" != 1 && ( -n "$old" || -f "$RECORD" ) ]]; then
     RECORDING=1
+    # A rerun of an interrupted replace keeps the first-backup; a new record does not.
+    [[ -f "$RECORD" && ! -e "$RESTORED" ]] || archive_first_backup
     [[ -z "$old" ]] || printf '%s\n' "$old" | record_rows
+    rm -f "$RESTORED"
   fi
+  [[ "$REPLACE" != 1 ]] || replace_dir_links
   link_agents_md "$OUT/AGENTS.md"
   # Without the Codex home, a mkdir of a directory below it would create the home after all.
   if [[ -d "$CODEX_DIR" || "$DRY_RUN" == 1 ]]; then
@@ -476,8 +532,8 @@ install_full () {
   if [[ "$REPLACE" == 1 ]]; then
     # What was not relinked above has no successor at the same path.
     while IFS="$TAB" read -r link _; do
-      [[ -z "$link" ]] || [[ "$DRY_RUN" == 1 ]] || ! old_generated "$(readlink "$link" 2>/dev/null)" \
-        || remove_link "$link" 'old generated link'
+      [[ -n "$link" && "$PLANNED" != *$'\n'"$link"$'\n'* ]] || continue
+      ! old_generated "$(readlink "$link" 2>/dev/null)" || remove_link "$link" 'old generated link'
     done <<<"$old"
   fi
   prune_rendered
@@ -496,20 +552,47 @@ install_full () {
   fi
 }
 
+# True when the directory $1 holds nothing but links into STATE/out, which a restore removes.
+only_ours () {
+  local entry
+  while IFS= read -r entry; do
+    [[ -L "$entry" ]] && in_state_out "$(readlink "$entry")" || return 1
+  done < <(find "$1" -mindepth 1 -maxdepth 1)
+}
+
 # Puts back what --replace-generated recorded. A real file that has appeared since is never overwritten.
 restore_links () { # sets LEFT to the rows that stay in the record
   local path target current link
   LEFT=""
-  while IFS="$TAB" read -r path target; do
-    current=""
-    [[ ! -L "$path" ]] || current=$(readlink "$path")
-    if [[ "$target" == - ]]; then
-      [[ -n "$current" ]] || continue
+  # Our links go first, so that a directory of them can become a link again.
+  if [[ -f "$RECORD" ]]; then
+    while IFS="$TAB" read -r path target; do
+      [[ "$target" == - && -L "$path" ]] || continue
+      current=$(readlink "$path")
       if in_state_out "$current" || [[ "$current" == "$ROOT/"* ]]; then
         remove_link "$path" 'added link'
       fi
-    elif [[ "$current" == "$target" ]]; then
-      continue
+    done <"$RECORD"
+  fi
+  # Our other links would leave two sets of rules and hooks active.
+  while IFS= read -r link; do
+    ! in_state_out "$(readlink "$link")" || remove_link "$link" 'added link'
+  done < <(codex_links)
+  [[ -f "$RECORD" ]] || return 0
+  while IFS="$TAB" read -r path target; do
+    [[ "$target" != - ]] || continue
+    current=""
+    [[ ! -L "$path" ]] || current=$(readlink "$path")
+    [[ "$current" != "$target" ]] || continue
+    if [[ -d "$path" && ! -L "$path" ]] && only_ours "$path"; then
+      if [[ "$DRY_RUN" == 1 ]]; then
+        info "would restore $path -> $target"
+      elif rmdir "$path" && ln -s "$target" "$path"; then
+        success "$path -> $target restored"
+      else
+        failed "could not restore $path -> $target"
+        LEFT="$LEFT$path$TAB$target"$'\n'
+      fi
     elif [[ ( -n "$current" && "$current" != "$ROOT/"* ) && ! $(in_state_out "$current" && echo y) ]] \
       || [[ -z "$current" && -e "$path" ]]; then
       warn "$path is not ours any more; left alone (it pointed at $target)"
@@ -523,20 +606,54 @@ restore_links () { # sets LEFT to the rows that stay in the record
       LEFT="$LEFT$path$TAB$target"$'\n'
     fi
   done <"$RECORD"
-  # Our other links would leave two sets of rules and hooks active.
-  while IFS= read -r link; do
-    ! in_state_out "$(readlink "$link")" || remove_link "$link" 'added link'
-  done < <(codex_links)
+}
+
+# Moves back the files that were moved aside, where nothing else is there now.
+restore_moved () { # sets MOVED_LEFT to the rows that stay
+  local path backup current
+  MOVED_LEFT=""
+  [[ -f "$MOVED" ]] || return 0
+  while IFS="$TAB" read -r path backup; do
+    # No backup: the move failed or was undone.
+    [[ -e "$backup" || -L "$backup" ]] || continue
+    current=""
+    [[ ! -L "$path" ]] || current=$(readlink "$path")
+    # A dry run has not removed our link yet.
+    if [[ "$DRY_RUN" == 1 && -n "$current" ]] && { in_state_out "$current" || [[ "$current" == "$ROOT/"* ]]; }; then
+      info "would move $backup back to $path"
+    elif [[ -e "$path" || -L "$path" ]]; then
+      warn "$path is taken: your earlier file stays at $backup"
+      MOVED_LEFT="$MOVED_LEFT$path$TAB$backup"$'\n'
+    elif [[ "$DRY_RUN" == 1 ]]; then
+      info "would move $backup back to $path"
+    elif mv "$backup" "$path"; then
+      success "moved $backup back to $path"
+    else
+      failed "could not move $backup back to $path"
+      MOVED_LEFT="$MOVED_LEFT$path$TAB$backup"$'\n'
+    fi
+  done <"$MOVED"
+}
+
+keep_rows () { # rows, file
+  if [[ -n "$1" ]]; then
+    printf '%s' "$1" >"$2"
+  else
+    rm -f "$2"
+  fi
 }
 
 restore_generated () {
   local dry=()
-  if [[ ! -s "$RECORD" ]]; then
+  if [[ ! -s "$RECORD" && ! -s "$MOVED" ]]; then
     info "no replaced links are recorded in $RECORD: nothing to restore"
+    NOTHING=1
     return 0
   fi
   [[ "$DRY_RUN" != 1 ]] || dry=(--dry-run)
   restore_links
+  restore_moved
+  [[ -z "$LEFT$MOVED_LEFT" ]] || PARTIAL=1
   # The record stays whole until config.toml is dealt with, so a rerun can finish.
   if ! PY=$(codex_python); then
     failed 'no Python 3.11 or newer found (set CDX_PYTHON): config.toml not restored'
@@ -547,16 +664,24 @@ restore_generated () {
     return 0
   fi
   [[ "$DRY_RUN" != 1 ]] || return 0
+  # activate.py forgets first-backup when it restores; what is still there, it declined.
+  [[ ! -e "$STATE/first-backup" ]] || PARTIAL=1
+  keep_rows "$LEFT" "$RECORD"
+  keep_rows "$MOVED_LEFT" "$MOVED"
   if [[ -n "$LEFT" ]]; then
-    printf '%s' "$LEFT" >"$RECORD"
+    : >"$RESTORED"
   else
-    rm -f "$RECORD"
+    rm -f "$RESTORED"
   fi
 }
 
 finish () {
-  if [[ "$INCOMPLETE" == 1 ]]; then
+  if [[ "$INCOMPLETE" == 1 && "$RESTORE" != 1 ]]; then
     warn 'codex configuration not fully installed (see above)'
+  elif [[ "$INCOMPLETE" == 1 || "$PARTIAL" == 1 ]]; then
+    warn 'codex configuration only partly restored (see above)'
+  elif [[ "$NOTHING" == 1 ]]; then
+    info 'codex configuration: nothing restored'
   else
     success "codex configuration ${1:-installed}"
   fi
@@ -565,6 +690,22 @@ finish () {
     exit 1
   fi
   exit 0
+}
+
+# Why the paths cannot be used, or nothing. A generated sandbox row with a glob character stops every command.
+unusable_path () {
+  local path glob='[][*?]'
+  if [[ "$STATE" != /* ]]; then
+    printf 'MNEMOSYNE_CODEX_STATE is not an absolute path: %s' "$STATE"
+    return 0
+  fi
+  # A restore writes no rows, and undoes an install that has them.
+  [[ "$RESTORE" != 1 ]] || return 0
+  for path in "$HOME" "$CODEX_DIR" "$STATE" "$ROOT"; do
+    [[ "$path" =~ $glob ]] || continue
+    printf 'a path holds one of [ ] * ?, which the Codex sandbox reads as a pattern: %s' "$path"
+    return 0
+  done
 }
 
 HOOKS_OK=0 RULES_OK=0 BUILT="" SCRATCH="" PY=""
@@ -582,6 +723,12 @@ if [[ -n "$OWNER_ROOT" && "$OWNER_ROOT" != "$ROOT" ]]; then
   [[ "$LINKS_ONLY" != 1 ]] || guards_in_place || exit 1
   exit 0
 fi
+refused=$(unusable_path)
+if [[ -n "$refused" ]]; then
+  warn "codex left alone, nothing changed: $refused"
+  [[ "$LINKS_ONLY" != 1 ]] || exit 1
+  exit 0
+fi
 info 'setting up codex'
 if [[ "$RESTORE" == 1 ]]; then
   restore_generated
@@ -594,6 +741,8 @@ if [[ -n "$old" && "$REPLACE" != 1 ]]; then
   failed "links of an older generated Codex config are in place (${old%%$'\n'*}): all left alone, config.toml not written. To switch: $CODEX_SRC/install.sh --replace-generated"
   finish
 fi
+# What a run adds while a record exists, a restore takes away again.
+[[ "$DRY_RUN" == 1 || ! -f "$RECORD" ]] || RECORDING=1
 if PY=$(codex_python); then
   install_full "$old"
 elif [[ -n "$old" ]]; then

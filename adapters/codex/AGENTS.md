@@ -1,6 +1,6 @@
 # Codex Global Instructions
 
-Read `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/global/AGENTS.md` and `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/global/persona.md` first. They are the source of truth for every agent. This file adds only what is specific to Codex. The installer links it only when it finds no Python 3.11 or newer. If the two disagree, the global files win.
+Read `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/global/AGENTS.md` and `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/global/persona.md` first. They are the source of truth for every agent. This file adds only what is specific to Codex. The installer links it only when it finds no Python 3.11 or newer, or when its first render fails and there is no earlier one. If the two disagree, the global files win.
 
 ## Differences in Codex
 

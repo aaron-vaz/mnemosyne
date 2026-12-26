@@ -480,7 +480,7 @@ class ActivateTest(unittest.TestCase):
         self.assertEqual({"command": "local", "args": ["a"]}, self.config()["mcp_servers"]["wiki"])
         self.assertEqual(0o600, self.mode(self.state / "config.owned.toml"))
 
-    def test_server_of_the_same_name_is_taken_whole_but_keeps_enabled(self):
+    def test_server_of_another_transport_is_taken_whole_but_keeps_enabled(self):
         # Given
         self.live('[mcp_servers.wiki]\ncommand = "local"\nargs = ["a"]\nenabled = false\n')
         self.generate(GENERATED + '[mcp_servers.wiki]\nurl = "u"\n')
@@ -592,6 +592,180 @@ class ActivateTest(unittest.TestCase):
 
         # Then
         self.assertEqual("deny", self.filesystem()["/u/late"])
+
+    def test_user_deny_rows_spelled_none_survive(self):
+        # Given
+        self.live('[permissions.claude-parity.filesystem]\n"/u/private" = "none"\n'
+                  '"/u/tree" = { "**/*.env" = "none" }\n"/u/whole" = "none"\n')
+        self.generate(GENERATED.replace('"/h/secrets" = "deny"', '"/u/whole" = { "sub" = "deny" }'))
+
+        # When
+        self.ok()
+        self.ok()
+
+        # Then
+        self.assertEqual({":root": "read", "/u/private": "deny", "/u/tree": {"**/*.env": "deny"},
+                          "/u/whole": "deny"}, self.filesystem())
+
+    def records_stat(self):
+        return {p.name: (p.stat().st_ino, p.stat().st_mtime_ns)
+                for p in [*self.state.glob("config.*"), self.target]}
+
+    def test_second_run_writes_nothing(self):
+        # Given
+        self.live('[mcp_servers.wiki]\nurl = "u"\nbearer_token_env_var = "T"\n')
+        self.generate(GENERATED + '[mcp_servers.wiki]\nurl = "u"\nstartup_timeout_sec = 5\n')
+        self.ok()
+        before = self.records_stat()
+
+        # When
+        self.ok()
+
+        # Then
+        self.assertEqual(before, self.records_stat())
+
+    def test_server_of_the_same_transport_keeps_the_users_keys(self):
+        # Given
+        self.live('[mcp_servers.wiki]\nurl = "u"\nbearer_token_env_var = "T"\n')
+        self.generate(GENERATED + '[mcp_servers.wiki]\nurl = "u"\nenv = { A = "1", B = "2" }\n')
+        self.ok()
+        self.live(self.target.read_text() + '[mcp_servers.wiki.tools.search]\napproval_mode = "approve"\n')
+        self.generate(GENERATED + '[mcp_servers.wiki]\nurl = "u"\nenv = { A = "3" }\n')
+
+        # When
+        self.ok()
+        self.ok()
+
+        # Then
+        self.assertEqual({"url": "u", "bearer_token_env_var": "T", "env": {"A": "3"},
+                          "tools": {"search": {"approval_mode": "approve"}}}, self.config()["mcp_servers"]["wiki"])
+
+        # Given
+        self.generate(GENERATED)
+
+        # When
+        self.ok()
+
+        # Then
+        self.assertEqual({"url": "u", "bearer_token_env_var": "T",
+                          "tools": {"search": {"approval_mode": "approve"}}}, self.config()["mcp_servers"]["wiki"])
+
+    def test_replaced_server_comes_back_after_approvals_were_added_to_ours(self):
+        # Given
+        self.live('[mcp_servers.wiki]\ncommand = "local"\n')
+        self.generate(GENERATED + '[mcp_servers.wiki]\nurl = "u"\n')
+        self.ok()
+        self.live(self.target.read_text() + '[mcp_servers.wiki.tools.search]\napproval_mode = "approve"\n')
+        self.ok()
+        self.ok()
+        self.generate(GENERATED)
+
+        # When
+        self.ok()
+
+        # Then
+        self.assertEqual({"command": "local"}, self.config()["mcp_servers"]["wiki"])
+
+    def test_dropped_server_of_ours_is_removed_with_the_users_keys(self):
+        # Given
+        self.generate(GENERATED + '[mcp_servers.wiki]\nurl = "u"\n')
+        self.ok()
+        self.live(self.target.read_text() + '[mcp_servers.wiki.tools.search]\napproval_mode = "approve"\n')
+        self.generate(GENERATED)
+
+        # When
+        self.ok()
+
+        # Then
+        self.assertNotIn("wiki", self.config()["mcp_servers"])
+
+    def test_server_with_other_args_is_taken_whole(self):
+        # Given
+        self.live('[mcp_servers.wiki]\ncommand = "c"\nargs = ["mine"]\nstartup_timeout_sec = 9\n')
+        self.generate(GENERATED + '[mcp_servers.wiki]\ncommand = "c"\n')
+
+        # When
+        self.ok()
+
+        # Then
+        self.assertEqual({"command": "c"}, self.config()["mcp_servers"]["wiki"])
+
+    def with_notify(self, value):
+        return GENERATED.replace('approval_policy', f'notify = ["{value}"]\napproval_policy')
+
+    def test_steady_run_after_an_update_writes_nothing(self):
+        # Given
+        self.generate(self.with_notify("/a"))
+        self.ok()
+        self.generate(self.with_notify("/b"))
+        self.ok()
+        before = self.records_stat()
+
+        # When
+        self.ok()
+
+        # Then
+        self.assertEqual(before, self.records_stat())
+
+    def test_users_return_to_an_earlier_value_of_ours_is_a_user_value(self):
+        # Given
+        self.generate(self.with_notify("/a"))
+        self.ok()
+        self.generate(self.with_notify("/b"))
+        self.ok()
+        self.live(self.target.read_text().replace('"/b"', '"/a"'))
+
+        # When
+        output = self.ok()
+
+        # Then
+        self.assertIn("Replaced key: notify\n", output)
+
+    def killed_before_the_config_write(self):
+        code = ("import os, sys\n"
+                f"sys.path.insert(0, {str(CODEX)!r})\n"
+                "import activate\n"
+                "real = os.replace\n"
+                "activate.os.replace = lambda s, p: os._exit(9) if str(p).endswith('/.codex/config.toml') "
+                "else real(s, p)\n"
+                "activate.main()\n")
+        command = [sys.executable, "-I", "-B", "-c", code, "--home", str(self.home), "--codex-home", str(self.ch),
+                   "--out", str(self.out)]
+        self.assertEqual(9, subprocess.run(command, capture_output=True).returncode)
+
+    def test_kill_before_the_config_write_keeps_the_users_value(self):
+        for name, second in (("changed", self.with_notify("/b")), ("dropped", GENERATED)):
+            with self.subTest(name):
+                # Given
+                shutil.rmtree(self.home)
+                self.home.mkdir()
+                self.live('notify = ["/mine"]\n')
+                self.generate(self.with_notify("/a"))
+                self.ok()
+                self.generate(second)
+                self.killed_before_the_config_write()
+
+                # When
+                self.ok()
+                self.generate(GENERATED)
+                self.ok()
+
+                # Then
+                self.assertEqual(["/mine"], self.config()["notify"])
+
+    def test_replaced_server_comes_back_when_dropped_right_after_an_approval(self):
+        # Given
+        self.live('[mcp_servers.wiki]\ncommand = "local"\n')
+        self.generate(GENERATED + '[mcp_servers.wiki]\nurl = "u"\n')
+        self.ok()
+        self.live(self.target.read_text() + '[mcp_servers.wiki.tools.search]\napproval_mode = "approve"\n')
+        self.generate(GENERATED)
+
+        # When
+        self.ok()
+
+        # Then
+        self.assertEqual({"command": "local"}, self.config()["mcp_servers"]["wiki"])
 
     def test_replaced_keys_are_named_without_values(self):
         # Given
