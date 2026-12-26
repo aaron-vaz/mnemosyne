@@ -1,0 +1,71 @@
+# Template for render_config.py, which adds the models from models.map and expands the ${...} placeholders.
+approval_policy = "on-request"
+# The nearest analog of Claude's auto permission mode.
+approvals_reviewer = "auto_review"
+default_permissions = "claude-parity"
+project_doc_max_bytes = 98304
+model_auto_compact_token_limit = 400000
+notify = ["${ROOT}/adapters/codex/notify.sh"]
+
+[permissions.claude-parity]
+extends = ":workspace"
+
+[permissions.claude-parity.workspace_roots]
+"${HOME}/workspaces" = true
+"${HOME}/Code" = true
+
+[permissions.claude-parity.filesystem]
+":root" = "read"
+# A session whose cwd is the clone gets write on the clone root (the cwd entry beats an equal-path read), so the
+# subdirectories need their own rows: deeper read entries still win. The installer and the other root scripts
+# run outside the sandbox, so the top-level files and directories need rows too.
+"${ROOT}" = "read"
+"${ROOT}/adapters" = "read"
+"${ROOT}/kb" = "read"
+"${ROOT}/skills" = "read"
+"${ROOT}/global" = "read"
+"${ROOT}/install.sh" = "read"
+"${ROOT}/cutover.sh" = "read"
+"${ROOT}/rollback.sh" = "read"
+"${ROOT}/tests" = "read"
+"${ROOT}/docs" = "read"
+"${ROOT}/.claude-plugin" = "read"
+"${ROOT}/kb/entries" = "write"
+"${KB_PRIVATE}" = "write"
+"${STATE}/kb-cache" = "write"
+"${STATE}/usage" = "write"
+"${STATE}/session" = "write"
+"${XDG_STATE}/mnemosyne/monitor" = "write"
+"${HOME}/.ssh" = "deny"
+"${HOME}/.gnupg" = "deny"
+"${HOME}/.kube" = "deny"
+"${HOME}/Library" = "deny"
+"${HOME}/Library/Keychains" = "read"
+"${HOME}/.netrc" = "deny"
+"${HOME}/.npmrc" = "deny"
+"${HOME}/.pypirc" = "deny"
+"${HOME}/.docker/config.json" = "deny"
+
+[permissions.claude-parity.network]
+enabled = true
+
+[shell_environment_policy.set]
+KB_CACHE_DIR = "${STATE}/kb-cache"
+
+[history]
+persistence = "save-all"
+
+[tui]
+notifications = true
+status_line = ["model-with-reasoning", "task-progress", "current-dir", "git-branch", "context-used", "estimated-thread-cost", "five-hour-limit", "weekly-limit", "used-tokens"]
+
+[features]
+hooks = false
+multi_agent_v2 = true
+
+[agents]
+enabled = true
+max_concurrent_threads_per_session = 3
+
+[skills]
+max_context_tokens = 10000

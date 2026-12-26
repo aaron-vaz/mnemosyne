@@ -1,0 +1,13 @@
+# Claude role and agent override -> Codex model:effort.
+# build_agents.py prefers agent.<name>; render_config.py uses main and sonnet for the session and subagent defaults.
+main=gpt-6.1-sol:medium
+opus=gpt-6.1-sol:high
+sonnet=gpt-6-luna:medium
+haiku=gpt-6-luna:high
+agent.impl-orchestrator=gpt-6.1-sol:medium
+agent.implementer=gpt-6.1-sol:medium
+agent.test-runner=gpt-6.1-terra:medium
+agent.quick-editor=gpt-6-luna:high
+agent.scout=gpt-6-luna:high
+# Not the implementer's model: a review needs a second model.
+agent.change-reviewer=gpt-6.1-terra:high
