@@ -484,10 +484,10 @@ To put `config.toml` back, see [The config merge](../adapters/codex/README.md#th
 For a machine whose Codex links point into the `out` directory of another generator.
 
 1. Close every Codex session.
-2. Preview: `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/codex/install.sh --replace-generated --dry-run`.
+2. Preview: `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/codex/install.sh --replace-generated --dry-run`. It lists what it removes.
 3. Run it without `--dry-run`. It records the old links, then installs.
 4. Verify with [Check the Codex setup](#check-the-codex-setup), and trust the hooks with `/hooks`.
-5. To go back: `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/codex/install.sh --restore-generated`. It puts the recorded links back. It restores `config.toml` only when that file is unchanged since the install; else it names the backup. Keep the old generator's `out` directory until you no longer need this.
+5. To go back: `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/codex/install.sh --restore-generated`. It puts the recorded links and the moved files back. It ends with `partly restored` or `nothing restored` when that is so. It restores `config.toml` only when that file is unchanged since the install; else it names the backup. Keep the old generator's `out` directory until you no longer need this.
 
 ## Add a Codex overlay delta
 

@@ -44,6 +44,7 @@ Also in `STATE`: `backups` (earlier configs), `kb-cache`, `usage` and `session` 
 - A plain `AGENTS.md` or `hooks.json` is moved aside first, as `<name>.pre-mnemosyne`. Any other foreign file or link is left alone with a warning.
 - `config.toml` is written last, and only when the hooks link and the rules link are in place.
 - `--dry-run` changes nothing. `--links-only` renders and links, and leaves `config.toml` alone.
+- The installer refuses a path with a glob character (`[`, `]`, `*` or `?`): your home, the Codex home, `STATE` or the clone. It also refuses a relative `MNEMOSYNE_CODEX_STATE`. It then changes nothing. A restore accepts glob characters.
 - The installer skips Codex when there is no Codex home and no `codex` command. It also changes nothing from a clone that does not own the install ([Where mnemosyne lives](../../docs/runbooks.md#where-mnemosyne-lives-and-how-to-move-it)).
 - Without Python 3.11 or newer you get the fallback `AGENTS.md` and the repo skills only. The hooks of an earlier install stay.
 
@@ -54,6 +55,7 @@ Steps: [Install or update the Codex config](../../docs/runbooks.md#install-or-up
 | Part of `config.toml` | Result |
 |------------------------|--------|
 | A key the generated config sets | Ours. A replaced value of yours is recorded, and comes back when we drop the key |
+| An MCP server we set, with the same transport (the same `url`, or the same `command` and `args`) | Your extra keys are kept |
 | `model`, `model_reasoning_effort` | Your value wins when you set or changed it |
 | `enabled` of an MCP server | Your value wins when you set or changed it |
 | A deny row that you added to the profile | Kept |
@@ -84,7 +86,7 @@ The profile `claude-parity` extends `:workspace`. The network is on. `approval_p
 | Denied | `~/.ssh`, `~/.gnupg`, `~/.kube`, `~/Library` (Keychains stays readable), `~/.netrc`, `~/.npmrc`, `~/.pypirc`, `~/.docker/config.json` |
 
 - The clone is read-only. Edit mnemosyne itself in a worktree, or approve the write.
-- There is **no deny** for the cloud, `gh` and git credential paths (`~/.aws`, `~/.config/gh`, `~/.git-credentials`). Only the guard hook covers them, and it does nothing until you [trust the hooks](#hooks). It checks the command text only. It is best effort: a program that opens the file itself is not stopped. It needs `jq`; without it, a command that names such a path is blocked.
+- There is **no deny** for the cloud, `gh` and git credential paths (`~/.aws`, `~/.config/gh`, `~/.git-credentials`). Only the guard hook covers them, and it does nothing until you [trust the hooks](#hooks). It checks the command text only. It is best effort: a program that opens the file itself is not stopped. It needs `jq`. Without `jq`, the commands that match this guard are blocked, and the other hooks that need `jq` are skipped.
 - A command that an `allow` rule matches runs outside the sandbox.
 
 **The cwd case.** The sandbox gives write on the exact cwd, even where a read row names it.
@@ -96,7 +98,7 @@ The profile `claude-parity` extends `:workspace`. The network is on. `approval_p
 | `kb/entries`, `kb/private` or `session` in `STATE`, or below them | Starts: the profile makes these writable |
 | Your home directory | Writable except the named rows. Do not start a session there |
 
-Plain `codex` refuses nothing.
+Only `cdx` refuses these directories. Plain `codex`, started inside a protected directory, can write there.
 
 ## Rules
 
@@ -197,7 +199,9 @@ An overlay can never:
 - use a glob for anything but a deny (a trailing `/**` for a subtree is fine), or a nested table for anything but new denies;
 - replace or exclude the protected guard hook.
 
-An error in an overlay file stops the build and names the file.
+An error in an overlay file stops the build and names the file. An overlay directory with a glob character (`[`, `]`, `*` or `?`) in its name or path also fails the build.
+
+A child of an overlay can be a link to a place outside the overlay. The sandbox protects the link target only for `adapters/` and `skills/`.
 
 ## Switching from another generated install
 
@@ -206,9 +210,10 @@ The installer detects links that another generator made into its own `out` direc
 | Command | Effect |
 |---------|--------|
 | `install.sh --replace-generated` | Records those links, then installs |
-| `install.sh --restore-generated` | Puts the recorded links back, and `config.toml` when it is unchanged since the install |
+| `install.sh --replace-generated --dry-run` | Changes nothing, and lists what a replace removes |
+| `install.sh --restore-generated` | Puts the recorded links and the moved files back, and `config.toml` when it is unchanged since the install |
 
-`--restore-generated` needs the record of an earlier replace. It is not an uninstall. Steps: [Switch from an old generated install](../../docs/runbooks.md#switch-from-an-old-generated-install).
+`--restore-generated` needs the record of an earlier replace. It is not an uninstall. It ends with `partly restored` when something stays unrestored, and with `nothing restored` when there is no record. Steps: [Switch from an old generated install](../../docs/runbooks.md#switch-from-an-old-generated-install).
 
 ## Troubleshooting
 
