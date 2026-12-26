@@ -73,6 +73,8 @@ CODEX_DIR="${CODEX_DIR%/}"
 CONFIG_KEPT=0
 # The guard links the cutover made that stay because of it, one per line.
 KEPT_LINKS=""
+BRIDGED=0
+HOOKS_BROKEN=0
 
 # Another clone's installer uses the same Codex paths and state, so only the alias file tells them apart.
 OTHER_OWNER=""
@@ -127,10 +129,11 @@ config_is_as_before () {
   fi
 }
 
-# Needs the new clone, so it runs before the swap back.
+# Needs the new clone, so it runs before the swap back. A dry run asks the same questions, on a state
+# outside the meta dir, and changes nothing.
 restore_codex_config () {
   local live="$CODEX_DIR/config.toml" saved="$META/codex-config.toml" scratch="$META/codex-restore-state"
-  local written="$CODEX_STATE/config.written.toml" codex="$AGENTS/adapters/codex" py="" f
+  local written="$CODEX_STATE/config.written.toml" codex="$AGENTS/adapters/codex" py="" f out restorable=0
   # The install ran only after a completed swap.
   [[ -n "$CODEX_STATE" && -e "$META/swapped" && -z "$OTHER_OWNER" ]] || return 0
   [[ -f "$saved" || -e "$META/no-codex-config" ]] || return 0
@@ -142,16 +145,13 @@ restore_codex_config () {
   elif [[ -f "$META/codex-config.installed.toml" ]]; then
     written="$META/codex-config.installed.toml"
   fi
-  if [[ "$DRY_RUN" == 1 ]]; then
-    say "would put $live back if it is still what the install wrote"
-    return 0
-  fi
   if [[ -f "$codex/find-python.sh" && -f "$codex/activate.py" ]]; then
     # shellcheck source=/dev/null
     py=$(. "$codex/find-python.sh" && codex_python) || py=""
   fi
   if [[ -n "$py" ]]; then
     # A state of its own: the real one may hold the backup of an install older than this cutover.
+    if [[ "$DRY_RUN" == 1 ]]; then scratch=$(mktemp -d); fi
     mkdir -p "$scratch"
     chmod 700 "$scratch"
     if [[ -f "$saved" ]]; then echo "$saved"; else echo none; fi > "$scratch/first-backup"
@@ -160,26 +160,39 @@ restore_codex_config () {
       if [[ -f "$CODEX_STATE/$f" ]]; then cp "$CODEX_STATE/$f" "$scratch/$f"; fi
     done
     if [[ -f "$written" ]]; then cp "$written" "$scratch/config.written.toml"; fi
+    if [[ "$DRY_RUN" == 1 ]]; then
+      if out=$("$py" -I -B "$codex/activate.py" --restore --dry-run --home "$HOME" --codex-home "$CODEX_DIR" --state "$scratch") \
+        && [[ "$out" != *'left alone'* ]]; then restorable=1; fi
+      rm -rf "$scratch"
     # activate.py drops first-backup when it restores; it may keep entries Codex added, so the files can differ.
-    if "$py" -I -B "$codex/activate.py" --restore --home "$HOME" --codex-home "$CODEX_DIR" --state "$scratch" \
+    elif "$py" -I -B "$codex/activate.py" --restore --home "$HOME" --codex-home "$CODEX_DIR" --state "$scratch" \
       && [[ ! -e "$scratch/first-backup" ]]; then
       say "$live is restored to what it was before the cutover"
       return 0
     fi
   elif [[ -f "$written" && ! -L "$live" ]] && cmp -s "$written" "$live"; then
-    (umask 077 && cp "$live" "$META/codex-config.replaced.toml")
-    say "replaced file backed up to $META/codex-config.replaced.toml"
-    if [[ -f "$saved" ]]; then cp "$saved" "$live"; else rm "$live"; fi
+    restorable=1
+    if [[ "$DRY_RUN" != 1 ]]; then
+      (umask 077 && cp "$live" "$META/codex-config.replaced.toml")
+      say "replaced file backed up to $META/codex-config.replaced.toml"
+      if [[ -f "$saved" ]]; then cp "$saved" "$live"; else rm "$live"; fi
+    fi
+  fi
+  if [[ "$DRY_RUN" == 1 && "$restorable" == 1 ]]; then
+    say "would put $live back"
+    return 0
   fi
   if config_is_as_before; then
     say "$live is as it was before the cutover"
     return 0
   fi
   CONFIG_KEPT=1
+  local fate='left as is'
+  if [[ "$DRY_RUN" == 1 ]]; then fate='would be left as is'; fi
   if [[ -f "$saved" ]]; then
-    say "WARNING: $live changed since the install, left as is; the config from before the cutover is $saved"
+    say "WARNING: $live changed since the install, $fate; the config from before the cutover is $saved"
   else
-    say "WARNING: $live changed since the install, left as is; there was no config before the cutover"
+    say "WARNING: $live changed since the install, $fate; there was no config before the cutover"
   fi
 }
 
@@ -229,6 +242,9 @@ remove_codex_state () {
   if [[ ! -e "$META/no-codex-state" ]]; then
     if [[ -d "$CODEX_STATE/out" ]]; then
       say "WARNING: $CODEX_STATE/out was rendered again for the new clone; run the earlier Codex installer again"
+      if [[ "$BRIDGED" == 1 ]]; then
+        say "WARNING: until then the Codex hooks run through $AGENTS/adapters: keep that link and $FAILED"
+      fi
     fi
     return 0
   fi
@@ -267,22 +283,38 @@ moved_rows () {
   done < "$META/regular-files.txt"
 }
 
+# True when a hooks.json that names the new clone stays live: with the kept config, or as the link of
+# an earlier install, whose output the cutover rendered again.
+hooks_stay () {
+  [[ "$SWAPPED" == 1 && -n "$CODEX_STATE" && -z "$OTHER_OWNER" ]] || return 1
+  [[ "$CONFIG_KEPT" == 0 ]] || return 0
+  [[ -e "$META/swapped" && ! -e "$META/no-codex-state" && -d "$CODEX_STATE/out" && -L "$CODEX_DIR/hooks.json" ]] || return 1
+  grep -qF -- "$CODEX_DIR/hooks.json"$'\t'"$CODEX_STATE/out/" "$META/links.tsv"
+}
+
 keep_guards_working () {
-  [[ "$CONFIG_KEPT" == 1 && "$SWAPPED" == 1 ]] || return 0
+  hooks_stay || return 0
+  # A dry run has not swapped the trees back.
+  local tree="$AGENTS" moved="$FAILED"
+  if [[ "$DRY_RUN" == 1 ]]; then tree="$PRE" moved="$AGENTS"; fi
   # hooks.json and config.toml name files below ~/.agents/adapters, which just moved with the new tree.
-  if [[ ! -e "$AGENTS/adapters" && ! -L "$AGENTS/adapters" && -d "$FAILED/adapters" ]]; then
+  if [[ ! -e "$tree/adapters" && ! -L "$tree/adapters" && -d "$moved/adapters" ]]; then
     say "link $AGENTS/adapters -> $FAILED/adapters: the Codex hooks run from there"
     run ln -s "$FAILED/adapters" "$AGENTS/adapters"
+    BRIDGED=1
   else
+    HOOKS_BROKEN=1
     say "WARNING: THE CODEX HOOKS MAY NOT RUN: $AGENTS/adapters is taken, do not start Codex before you finish by hand"
   fi
 }
 
 print_finish_steps () {
-  [[ "$CONFIG_KEPT" == 1 ]] || return 0
+  [[ "$CONFIG_KEPT" == 1 && "$DRY_RUN" != 1 ]] || return 0
   local live="$CODEX_DIR/config.toml" saved="$META/codex-config.toml" dst backup
   echo ''
-  echo "WARNING: $live changed since the install, so Codex still runs that config, with its hooks and rules."
+  echo "WARNING: $live changed since the install, so it is kept, and the hooks and rules links with it."
+  echo 'Every sandboxed Codex command FAILS until you finish these steps: the old layout has a symlinked'
+  echo 'kb/entries, which Codex rejects as a writable root. Do them before you use Codex.'
   echo 'To finish by hand, in this order:'
   local aside="$META/codex-config.replaced.toml"
   # The next steps overwrite the live file, which may hold the only copy of the user's edits.
@@ -309,7 +341,12 @@ print_finish_steps () {
     echo '  # run the earlier Codex installer again: the state was rendered for the new clone'
   fi
   if [[ -L "$AGENTS/adapters" && "$(readlink "$AGENTS/adapters")" == "$FAILED/adapters" ]]; then
-    printf '  rm %q\n' "$AGENTS/adapters"
+    # An earlier install's hooks run through the link until its installer ran.
+    if [[ ! -e "$META/no-codex-state" && -d "$CODEX_STATE/out" ]]; then
+      printf '  # after the installer ran: rm %q\n' "$AGENTS/adapters"
+    else
+      printf '  rm %q\n' "$AGENTS/adapters"
+    fi
   fi
   [[ -e "$META/no-codex-state" ]] || return 0
   if [[ -s "$CODEX_STATE/replaced-links.tsv" ]]; then
@@ -322,11 +359,37 @@ print_finish_steps () {
   printf '  rm -rf %q\n' "$CODEX_STATE"
 }
 
+# Links into the owning clone, or into the state it shares, that moved away with ~/.agents.
+restore_owner_skills () {
+  [[ -n "$OTHER_OWNER" && "$SWAPPED" == 1 ]] || return 0
+  local from="$FAILED/skills" tree="$AGENTS" state owner link target dst
+  if [[ "$DRY_RUN" == 1 ]]; then from="$AGENTS/skills" tree="$PRE"; fi
+  state="${CODEX_STATE:-${MNEMOSYNE_CODEX_STATE:-$HOME/.config/mnemosyne/state/codex}}"
+  state="${state%/}"
+  owner=$(cd "$OTHER_OWNER" 2>/dev/null && pwd -P || echo "$OTHER_OWNER")
+  for link in "$from"/*; do
+    [[ -L "$link" ]] || continue
+    target=$(readlink "$link")
+    case "$target" in
+      "$OTHER_OWNER/"*|"$owner/"*|"$state/out/"*) ;;
+      *) continue ;;
+    esac
+    dst="$tree/skills/${link##*/}"
+    [[ ! -L "$dst" || "$(readlink "$dst")" != "$target" ]] || continue
+    # Never over an entry, and never through a link into another tree.
+    if [[ ! -e "$dst" && ! -L "$dst" && ! -L "$tree/skills" ]]; then
+      say "put back $AGENTS/skills/${link##*/} -> $target"
+      if run mkdir -p "$tree/skills" && run ln -s "$target" "$dst"; then continue; fi
+    fi
+    say "WARNING: skill link not put back: $AGENTS/skills/${link##*/} -> $target; run $OTHER_OWNER/install.sh"
+  done
+}
+
 step '1. restore the Codex config and remove the links that point into ~/.agents'
 restore_codex_config
 remove_codex_links
 if [[ -n "$OTHER_OWNER" ]]; then
-  say "WARNING: mnemosyne is now installed from $OTHER_OWNER; all Codex files are left alone"
+  say "WARNING: mnemosyne is now installed from $OTHER_OWNER; its files in $CODEX_DIR and its Codex state are left alone"
 fi
 while IFS= read -r p; do
   [[ -L "$p" ]] || continue
@@ -365,6 +428,7 @@ else
   say "the cutover stopped before the swap; ~/.agents is still the old tree"
 fi
 
+restore_owner_skills
 keep_guards_working
 
 step '3. put back the files the install moved aside'
@@ -376,7 +440,8 @@ while IFS=$'\t' read -r dst backup; do
     continue
   fi
   if [[ -L "$dst" ]] && into_agents "$(readlink "$dst")"; then run rm "$dst"; fi
-  if [[ "$DRY_RUN" != 1 && ( -e "$dst" || -L "$dst" ) ]]; then
+  # A dry run has removed nothing, so only a link it would keep is known to be in the way.
+  if [[ "$DRY_RUN" != 1 && ( -e "$dst" || -L "$dst" ) ]] || grep -qxF -- "$dst" <<< "$KEPT_LINKS"; then
     say "WARNING: $dst exists, left alone (the old file stays at $backup)"
     continue
   fi
@@ -412,4 +477,13 @@ if [[ "$DRY_RUN" != 1 ]]; then
   echo ''
   echo 'rolled back'
   if [[ "$SWAPPED" == 1 ]]; then echo "  the mnemosyne tree is kept at $FAILED"; fi
+  if [[ "$HOOKS_BROKEN" == 1 && "$CONFIG_KEPT" == 1 ]]; then
+    echo '  Codex is NOT rolled back: its hooks may not run and sandboxed commands fail, do not use it before you finish the steps above'
+  elif [[ "$HOOKS_BROKEN" == 1 ]]; then
+    echo '  Codex is NOT rolled back: its hooks may not run, do not use it before the earlier Codex installer ran'
+  elif [[ "$CONFIG_KEPT" == 1 ]]; then
+    echo '  Codex is NOT rolled back: sandboxed commands fail until you finish the steps above'
+  elif [[ "$BRIDGED" == 1 ]]; then
+    echo "  the Codex hooks run from that tree: do not delete it before the earlier Codex installer ran"
+  fi
 fi

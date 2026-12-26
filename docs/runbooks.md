@@ -229,7 +229,10 @@ For a machine on the old layout: `~/.agents` a plain directory and the configs l
 
 Pitfalls:
 
-- On a machine with Codex, the cutover also records the Codex links and `config.toml`. `rollback.sh` removes the links it made and puts `config.toml` back, unless the file changed since the install.
+- On a machine with Codex, the cutover also records the Codex links and `config.toml`. `rollback.sh` removes the links it made and puts `config.toml` back, unless the file changed since the install. `--dry-run` says what stays.
+- A changed `config.toml` stays, with the hooks and rules links and the Codex state. Every sandboxed Codex command then fails (the old layout has a symlinked `kb/entries`, which Codex rejects as a writable root) until you run the finishing steps that `rollback.sh` prints.
+- When hooks that name the new clone stay live (a kept config, or the links of an earlier Codex install), `rollback.sh` links `~/.agents/adapters` into `~/.agents.failed-<timestamp>`. Keep both until the finishing steps are done, or until the earlier Codex installer ran again; then remove the link. <!-- legacy ~/.agents -->
+- When another clone owns the install, `rollback.sh` leaves its Codex files and state alone and puts its skill links back into `~/.agents/skills`. It names each link it cannot put back. <!-- legacy ~/.agents -->
 - Nothing is deleted. The old `~/.agents` moves to `~/.agents.pre-move-<timestamp>`, per-machine state is copied into the clone, and the retargeted links are recorded in the meta directory. <!-- legacy ~/.agents -->
 - On a verify failure the script prints the rollback command and exits non-zero. It does not roll back by itself.
 - `rollback.sh` moves the new `~/.agents` to `~/.agents.failed-<timestamp>` and restores the backup. It refuses if the backup is gone. <!-- legacy ~/.agents -->
@@ -487,7 +490,7 @@ For a machine whose Codex links point into the `out` directory of another genera
 2. Preview: `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/codex/install.sh --replace-generated --dry-run`. It lists what it removes.
 3. Run it without `--dry-run`. It records the old links, then installs.
 4. Verify with [Check the Codex setup](#check-the-codex-setup), and trust the hooks with `/hooks`.
-5. To go back: `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/codex/install.sh --restore-generated`. It puts the recorded links and the moved files back. It ends with `partly restored` or `nothing restored` when that is so. It restores `config.toml` only when that file is unchanged since the install; else it names the backup. Keep the old generator's `out` directory until you no longer need this.
+5. To go back: `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/codex/install.sh --restore-generated`. It restores `config.toml` first, then the recorded links and the moved files. It restores nothing when `config.toml` was edited since the install, the backup is missing, or a needed Python 3.11 or newer is not found. It then keeps the records and ends with `nothing restored`. For an edited config, it names the backup, if there is one, and prints the commands that finish the restore. It ends with `partly restored` when a link or a moved file stays unrestored. Keep the old generator's `out` directory until you no longer need this.
 
 ## Add a Codex overlay delta
 

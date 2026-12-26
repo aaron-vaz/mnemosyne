@@ -211,9 +211,13 @@ The installer detects links that another generator made into its own `out` direc
 |---------|--------|
 | `install.sh --replace-generated` | Records those links, then installs |
 | `install.sh --replace-generated --dry-run` | Changes nothing, and lists what a replace removes |
-| `install.sh --restore-generated` | Puts the recorded links and the moved files back, and `config.toml` when it is unchanged since the install |
+| `install.sh --restore-generated` | Restores `config.toml` first, then the recorded links and the moved files. When the config step fails, it restores nothing |
 
-`--restore-generated` needs the record of an earlier replace. It is not an uninstall. It ends with `partly restored` when something stays unrestored, and with `nothing restored` when there is no record. Steps: [Switch from an old generated install](../../docs/runbooks.md#switch-from-an-old-generated-install).
+`--restore-generated` needs the record of an earlier replace. It is not an uninstall. Without a record, it ends with `nothing restored`.
+
+The config step fails when `config.toml` was edited since the install, when the backup is missing, or when a needed Python 3.11 or newer is not found. The command then restores nothing, keeps every record and ends with `nothing restored`. For an edited config, it also names the backup, if there is one, and prints the commands that finish the restore.
+
+When the config step passes but a link or a moved file stays unrestored, it ends with `partly restored`. This happens when something else now holds the path, or when a file operation fails. It also ends this way when one of the installed links cannot be removed. Steps: [Switch from an old generated install](../../docs/runbooks.md#switch-from-an-old-generated-install).
 
 ## Troubleshooting
 

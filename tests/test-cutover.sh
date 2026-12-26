@@ -349,6 +349,7 @@ codex_world () { # name; sets HX STX
 
 echo '== a config edit after the cutover survives rollback'
 codex_world CE
+echo '{"hooks":{}}' >"$HX/.codex/hooks.json"
 echo 'my_key = "mine"' > "$HX/.codex/config.toml"
 cp "$HX/.codex/config.toml" "$TMP/ce.orig"
 run_world ce "$HX"
@@ -357,7 +358,19 @@ check 'the edit changed the config' grep -q '"edited"' "$TMP/ce.edited"
 cp "$TMP/ce.edited" "$HX/.codex/config.toml"
 GUARD_BEFORE=$(run_guard "$HX")
 check 'the guard blocks before rollback' grep -q '"deny"' <<<"$GUARD_BEFORE"
+dry_before=$(tree_list "$HX"; cat "$HX/.codex/config.toml"; ls -A "$META_W")
+HOME="$HX" "$META_W/rollback.sh" "$META_W" --dry-run >"$TMP/ce-dry.out" 2>&1 || fail 'rollback dry run exited non-zero (ce)'
+same 'the dry run of a kept config changes nothing' "$dry_before" "$(tree_list "$HX"; cat "$HX/.codex/config.toml"; ls -A "$META_W")"
+check 'dry run: config would be kept' grep -q 'WARNING: .*config.toml changed since the install, would be left as is' "$TMP/ce-dry.out"
+check 'dry run: hooks link would be kept' grep -q 'keep .*/.codex/hooks.json -> ' "$TMP/ce-dry.out"
+check 'dry run: state would be kept' grep -qF "kept $STX" "$TMP/ce-dry.out"
+check 'dry run: adapters link named' grep -q 'would: ln -s .*/adapters .*/.agents/adapters' "$TMP/ce-dry.out"
+check 'dry run: nothing kept is listed for removal' bash -c "! grep -qE 'would: rm (-rf )?.*(hooks\.json|mnemosyne\.rules|state/codex)' '$TMP/ce-dry.out'"
+check 'dry run: the kept hooks link is not overwritten' bash -c "! grep -qE 'would: mv .*hooks\\.json' '$TMP/ce-dry.out'"
 roll_world ce "$HX"
+check 'the sandbox failure is stated' grep -q 'Every sandboxed Codex command FAILS until you finish these steps' "$TMP/ce-rb.out"
+check 'no claim that Codex works with the kept config' bash -c "! grep -q 'Codex still runs that config' '$TMP/ce-rb.out'"
+same 'the last line says Codex is not rolled back' '  Codex is NOT rolled back: sandboxed commands fail until you finish the steps above' "$(tail -n 1 "$TMP/ce-rb.out")"
 check 'edited config kept' cmp "$TMP/ce.edited" "$HX/.codex/config.toml"
 check 'rollback named the saved copy' grep -qF "$META_W/codex-config.toml" "$TMP/ce-rb.out"
 check 'saved copy is the old config' cmp "$TMP/ce.orig" "$META_W/codex-config.toml"
@@ -372,6 +385,7 @@ check 'the finishing steps run' env HOME="$HX" bash -e "$TMP/ce-finish.sh"
 check 'finished: old config back' cmp "$TMP/ce.orig" "$HX/.codex/config.toml"
 check 'finished: state gone' test ! -e "$STX"
 check 'finished: bridge gone' test ! -L "$HX/.agents/adapters"
+same 'finished: own hooks.json back' '{"hooks":{}}' "$(cat "$HX/.codex/hooks.json")"
 same 'finished: no codex link left' '' "$(find "$HX/.codex" -type l)"
 
 echo '== a config Codex only added projects to'
@@ -400,7 +414,10 @@ HOME="$HX" "$HX/.agents/adapters/codex/install.sh" >"$TMP/up-in.out" 2>&1 || { f
 cp "$HX/.codex/config.toml" "$TMP/up.live"
 check 'the reinstall rewrote the config' grep -q 'Config merged' "$TMP/up-in.out"
 check 'its record now holds the server of the user' grep -q 'mine' "$STX/config.written.toml"
+# The old tree has its own adapters, so the link cannot be made.
+mkdir "$(cat "$META_W/pre-move-path")/adapters"
 roll_world up "$HX"
+same 'the last line says the hooks may not run' '  Codex is NOT rolled back: its hooks may not run and sandboxed commands fail, do not use it before you finish the steps above' "$(tail -n 1 "$TMP/up-rb.out")"
 check 'the server added after the cutover is still live' grep -Eq '^\["?mcp_servers"?\."?mine"?\]' "$HX/.codex/config.toml"
 check 'merged config left as is' cmp "$TMP/up.live" "$HX/.codex/config.toml"
 check 'guards kept with it' test -e "$HX/.codex/rules/mnemosyne.rules"
@@ -426,6 +443,24 @@ check 'the finishing steps run (ei)' env HOME="$HX" bash -e "$TMP/ei-finish.sh"
 check 'earlier hooks link stays' test -L "$HX/.codex/hooks.json"
 check 'earlier rules link stays' test -L "$HX/.codex/rules/mnemosyne.rules"
 check 'earlier state stays' test -d "$STX/out"
+check 'the guard still blocks after the finishing steps (ei)' grep -q '"deny"' <<<"$(run_guard "$HX")"
+
+echo '== an earlier install with an unedited config: its hooks still run'
+codex_world EU
+mkdir -p "$HX/.codex/rules"
+HOME="$HX" "$ROOT/adapters/codex/build.sh" --out "$STX/out" >"$TMP/eu-build.out" 2>&1 || { fail 'the earlier render failed (eu)'; tail -20 "$TMP/eu-build.out"; }
+ln -s "$STX/out/hooks.json" "$HX/.codex/hooks.json"
+ln -s "$STX/out/rules/default.rules" "$HX/.codex/rules/mnemosyne.rules"
+echo 'my_key = "mine"' >"$HX/.codex/config.toml"
+cp "$HX/.codex/config.toml" "$TMP/eu.orig"
+run_world eu "$HX"
+check 'the guard blocks before rollback (eu)' grep -q '"deny"' <<<"$(run_guard "$HX")"
+roll_world eu "$HX"
+check 'old config back (eu)' cmp "$TMP/eu.orig" "$HX/.codex/config.toml"
+check 'the guard still blocks after rollback' grep -q '"deny"' <<<"$(run_guard "$HX")"
+check 'the adapters link is named' grep -q 'link .*/.agents/adapters -> .*/.agents.failed-' "$TMP/eu-rb.out"
+check 'the link must be kept' grep -q 'WARNING: until then the Codex hooks run through' "$TMP/eu-rb.out"
+same 'the last line keeps the tree' '  the Codex hooks run from that tree: do not delete it before the earlier Codex installer ran' "$(tail -n 1 "$TMP/eu-rb.out")"
 
 echo '== another clone owns the install: codex is left alone'
 codex_world OW
@@ -434,11 +469,21 @@ echo 'my_key = "mine"' >"$HX/.codex/config.toml"
 run_world ow "$HX"
 mkdir -p "$TMP/otherclone"
 echo "$TMP/otherclone" >"$HX/.config/mnemosyne/root"
+# aws-foo is a real directory in the old tree, so its link cannot go back.
+rm -rf "$HX/.agents/skills/aws-foo"
+for f in own-skill aws-foo; do ln -s "$TMP/otherclone/skills/$f" "$HX/.agents/skills/$f"; done
+ln -s "$STX/out/agents-skills/built" "$HX/.agents/skills/built"
+ln -s "$TMP/elsewhere" "$HX/.agents/skills/not-ours"
 codex_before=$(tree_list "$HX/.codex"; tree_list "$STX"; cat "$HX/.codex/config.toml")
 roll_world ow "$HX"
 same 'codex files and state unchanged' "$codex_before" "$(tree_list "$HX/.codex"; tree_list "$STX"; cat "$HX/.codex/config.toml")"
 check 'rollback said why' grep -q 'WARNING: mnemosyne is now installed from .*otherclone' "$TMP/ow-rb.out"
 check 'the rest rolled back' grep -q '^rolled back' "$TMP/ow-rb.out"
+same 'the skill link of the owner is back' "$TMP/otherclone/skills/own-skill" "$(readlink "$HX/.agents/skills/own-skill")"
+same 'the built skill link is back' "$STX/out/agents-skills/built" "$(readlink "$HX/.agents/skills/built")"
+check 'another link is not carried over' test ! -L "$HX/.agents/skills/not-ours"
+check 'the old entry is not replaced' test ! -L "$HX/.agents/skills/aws-foo"
+check 'the link that could not go back is named' grep -q 'WARNING: skill link not put back: .*/skills/aws-foo -> .*otherclone' "$TMP/ow-rb.out"
 
 echo '== an interrupted install still gives the files back'
 codex_world IN
