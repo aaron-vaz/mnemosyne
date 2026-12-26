@@ -1,0 +1,7 @@
+# Descriptions of the lang-<stem> skills made from path-scoped rule files.
+# rule file name | description
+# An overlay row in adapters/codex/lang.tsv replaces the row of the same file.
+kotlin.md|Use when reading, writing, editing or reviewing Kotlin code (*.kt, *.kts, Gradle Kotlin DSL build scripts): idioms, naming, coroutines and test style. Invoke before touching any .kt or .kts file.
+java.md|Use when reading, writing, editing or reviewing Java code (*.java): logging, style and idiom rules. Invoke before touching any .java file.
+python.md|Use when reading, writing, editing or reviewing Python code (*.py): async and sync boundaries, locking and style rules. Invoke before touching any .py file.
+spring.md|Use when reading, writing, editing or reviewing Spring code in Kotlin or Java (controllers, services, configuration, tests). Invoke before touching a Spring component.

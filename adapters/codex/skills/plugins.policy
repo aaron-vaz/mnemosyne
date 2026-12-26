@@ -1,0 +1,11 @@
+# Claude Code plugins whose skills are copied to Codex.
+# plugin (the name before "@") | ship, skip or required | rank | reason [| skill,skill]
+# rank (1 or more; empty for skip) settles a skill name two plugins share: the lower one wins.
+# "required" ships the plugin even when it is not enabled; column 5 limits it to those skills.
+# An overlay row in adapters/codex/plugins.policy replaces the row of the same plugin.
+superpowers|ship|1|its skills do not depend on the harness
+swift-lsp|skip||language server integration, no skills
+mnemosyne|skip||Claude Code hooks, no skills
+mnemosyne-agents|skip||Claude Code UI mod, no skills
+mnemosyne-health|skip||Claude Code UI mod, no skills
+chrome-devtools-mcp|skip||its skills need an MCP server that the Codex config does not set up
