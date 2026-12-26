@@ -20,6 +20,7 @@ export KB_EVENTS=off
 export GIT_CONFIG_NOSYSTEM=1
 unset CODEX_HOME
 unset MNEMOSYNE_HOME KB_ROOT KB_PRIVATE_DIR KB_ENTRIES_DIR KB_SEARCH
+unset KB_SEMANTIC_PYTHON KB_SEMANTIC_HOME KB_SEMANTIC_CACHE KB_HEALTH_ROOT XDG_STATE_HOME
 # A leaked KB_LEARN_TEST=1 lifts the gate that keeps a fake HOME away from launchctl and systemctl. The suite sets it
 # on purpose, as a canary: in_home and every other installer call must strip it, and the fakes below must stay silent.
 export KB_LEARN_TEST=1
@@ -757,6 +758,19 @@ listed () { grep -q "^  \[ \.\. \]   $1:" "$2"; }
 not_listed () { ! listed "$1" "$2"; }
 last_line () { test "$(tail -n 1 "$1")" = 'mnemosyne installed'; }
 EXTRA=()
+# A set-up venv makes install.sh start a background refresh: wait until it has ended, so it writes nothing later.
+refresh_over () {
+  python3 -I - "$HM/.local/state/mnemosyne/sync/semantic.lock" <<'EOF'
+import fcntl, os, sys, time
+deadline = time.time() + 30
+while not os.path.exists(sys.argv[1]):
+    if time.time() > deadline:
+        sys.exit(1)
+    time.sleep(0.05)
+fcntl.flock(open(sys.argv[1]), fcntl.LOCK_EX)
+os.unlink(sys.argv[1])
+EOF
+}
 
 setup_run "$BASE/setup-dry.out" "$MCLONE" --dry-run
 for item in 'private KB store' 'leak check' 'reviewer token' 'semantic search'; do
@@ -812,6 +826,7 @@ mkdir -p "$HM/.local/share/agent-kb/venv/bin"
 : > "$HM/.local/share/agent-kb/venv/bin/python"
 chmod +x "$HM/.local/share/agent-kb/venv/bin/python"
 setup_run "$BASE/setup-all.out" "$MCLONE"
+check 'setup list: the background refresh ends' refresh_over
 check 'setup list: nothing is printed when everything is set up' bash -c '! grep -q "optional setup not done\|^  \[ \.\. \]   " "$1"' _ "$BASE/setup-all.out"
 check 'setup list, all set up: mnemosyne installed stays the last line' last_line "$BASE/setup-all.out"
 
@@ -827,9 +842,11 @@ check 'setup list: KB_SEMANTIC_HOME is honoured' listed 'semantic search' "$BASE
 mkdir -p "$HM/semantic/venv/bin"
 mv "$HM/.local/share/agent-kb/venv/bin/python" "$HM/semantic/venv/bin/python"
 setup_run "$BASE/setup-semantic-home.out" "$MCLONE"
+check 'setup list: the background refresh ends' refresh_over
 check 'setup list: a venv in KB_SEMANTIC_HOME counts as set up' bash -c '! grep -q "optional setup not done" "$1"' _ "$BASE/setup-semantic-home.out"
 EXTRA=("KB_SEMANTIC_PYTHON=$HM/semantic/venv/bin/python")
 setup_run "$BASE/setup-override-set.out" "$MCLONE"
+check 'setup list: the background refresh ends' refresh_over
 check 'setup list: the default token and KB_SEMANTIC_PYTHON count as set up' bash -c '! grep -q "optional setup not done" "$1"' _ "$BASE/setup-override-set.out"
 EXTRA=("KB_SEMANTIC_PYTHON=$HM/absent/python")
 setup_run "$BASE/setup-python-absent.out" "$MCLONE"

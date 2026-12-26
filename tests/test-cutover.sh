@@ -7,6 +7,7 @@ set -euo pipefail
 # Events log off: no child process may write to the real HOME's monitor state.
 unset KB_EVENT_ACTOR KB_SESSION_ID KB_LEARN_CHILD CLAUDECODE KB_EVENTS_TS KB_EVENTS_LOG CODEX_HOME CDX_PYTHON "${!MNEMOSYNE_@}"
 export KB_EVENTS=off
+unset KB_SEMANTIC_PYTHON KB_SEMANTIC_HOME KB_SEMANTIC_CACHE KB_HEALTH_ROOT
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 PASS=0

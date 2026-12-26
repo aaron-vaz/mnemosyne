@@ -260,6 +260,14 @@ print_left_behind () {
   printf '\n'
 }
 
+# The same test as kb/search-kb.sh.
+semantic_python () { printf '%s' "${KB_SEMANTIC_PYTHON:-${KB_SEMANTIC_HOME:-$HOME/.local/share/agent-kb}/venv/bin/python}"; }
+semantic_installed () {
+  local python
+  python=$(semantic_python)
+  [[ -f "$python" && -x "$python" ]]
+}
+
 # The per-machine setup that no installer can do. Existence checks only: the files hold secrets or private names.
 print_missing_setup () {
   [[ "$OWNER_ROOT" == "$ROOT" ]] || return 0
@@ -285,9 +293,7 @@ print_missing_setup () {
   if [[ ! -f "$token" ]]; then
     missing+=("reviewer token: $token is missing, so the scheduled job does nothing; run claude setup-token, then $token_set$ROOT/kb/kb-learn token set (docs/runbooks.md \"Rotate the reviewer token\")")
   fi
-  # The same test as kb/search-kb.sh.
-  local semantic_python="${KB_SEMANTIC_PYTHON:-${KB_SEMANTIC_HOME:-$HOME/.local/share/agent-kb}/venv/bin/python}"
-  if [[ ! -f "$semantic_python" || ! -x "$semantic_python" ]]; then
+  if ! semantic_installed; then
     missing+=("semantic search: not set up; run $ROOT/kb/setup-semantic.sh (docs/runbooks.md \"Set up semantic search\")")
   fi
   [[ ${#missing[@]} -gt 0 ]] || return 0
@@ -295,6 +301,21 @@ print_missing_setup () {
   for item in "${missing[@]}"; do
     printf '  [ .. ]   %s\n' "$item"
   done
+}
+
+# A pulled schema change names a new semantic index that nothing builds, so the owning clone refreshes it here. The child
+# holds the sync's lock against a second build, and a detached one never delays or fails the install.
+start_semantic_refresh () {
+  [[ "$OWNER_ROOT" == "$ROOT" && ${#DRY_RUN_ARGS[@]} -eq 0 ]] || return 0
+  semantic_installed || return 0
+  local python="${KB_HEALTH_PYTHON:-python3}"
+  if ! command -v "$python" >/dev/null 2>&1; then
+    printf '  [ WARN ] semantic index not refreshed: %s not found; run %s/kb/search-kb.sh --refresh-semantic\n' "$python" "$ROOT" >&2
+    return 0
+  fi
+  # KB_HEALTH_ROOT would point the child at another clone. nohup and the redirects keep it off the caller's terminal.
+  env -u KB_HEALTH_ROOT nohup "$python" -I -B "$ROOT/kb/health/sync.py" --semantic-child </dev/null >/dev/null 2>&1 &
+  printf '  [ .. ] semantic index: refresh started in the background\n'
 }
 
 "$ROOT/adapters/claude/install.sh" ${DRY_RUN_ARGS[@]+"${DRY_RUN_ARGS[@]}"}
@@ -370,6 +391,7 @@ fi
 
 print_left_behind
 print_missing_setup
+start_semantic_refresh
 
 # The sync's install-needed marker is satisfied by a completed install.
 if [[ ${#DRY_RUN_ARGS[@]} -eq 0 ]]; then

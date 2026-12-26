@@ -690,6 +690,18 @@ test('the Fix line comes from the table and an unknown code falls back to kb/mne
   expect(fixes).toEqual(['kb/search-kb.sh --rebuild-index', 'kb/mnemosyne status'])
 })
 
+test('an unbuilt semantic index names the refresh command, not the setup script', () => {
+  // Given
+  const unbuilt: Card = { id: 'index', title: 'Index and search', level: 'warn', reasons: ['semantic-not-built'], figures: {} }
+  const failed: Card = { id: 'index', title: 'Index and search', level: 'warn', reasons: ['semantic-status-failed'], figures: {} }
+
+  // When
+  const fixes = [fixFor(unbuilt), fixFor(failed)]
+
+  // Then
+  expect(fixes).toEqual(['kb/search-kb.sh --refresh-semantic', 'kb/setup-semantic.sh'])
+})
+
 test('Investigate sends the fixed template for a known card', () => {
   // Given
   const hooks: Card = { id: 'hooks', title: 'Hooks', level: 'warn', reasons: ['push-late', 'push-failures'], figures: {} }

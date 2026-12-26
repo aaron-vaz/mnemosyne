@@ -92,7 +92,7 @@ It creates a Python 3.14 venv through `uv` (onnxruntime has no 3.15 wheel), inst
 Setup, search, the semantic tests and `install.sh` all use the venv under `KB_SEMANTIC_HOME`. `KB_SEMANTIC_PYTHON` names another interpreter for all of them except setup, and wins.
 
 - Status: `kb_semantic.py status` (with the venv python and the same `--kb-root` and `--private-dir`) prints the index path, the model and the counts. It does not wait for the lock: while a refresh, a rebuild or a semantic search holds it, it prints `busy <seconds>` (the time since the holder took the lock; plain `busy` when none is recorded) and exits 0.
-- Refresh: `search-kb.sh --refresh-semantic` embeds only the entries that changed (and builds a missing index). The sync runs it after a pull.
+- Refresh: `search-kb.sh --refresh-semantic` embeds only the entries that changed (and builds a missing index). `install.sh` starts it in the background, and the sync runs it after a pull.
 - Rebuild: `search-kb.sh --rebuild-semantic` deletes the index and embeds every entry. Use it to force a clean build: a change of model or schema already gives a new index file, which refresh builds.
 - Remove the index: `rm -rf ~/.cache/agent-kb/index`.
 - Remove everything: also delete `~/.local/share/agent-kb` and `~/.cache/agent-kb/models`.
