@@ -314,7 +314,7 @@ old_fixture
 run twice --replace-generated; ok 'replace'
 echo '[projects."/a"]' >>"$CH/config.toml"
 run twice-restore --restore-generated; ok 'restore of an edited config'
-has 'declined config: partly restored' 'only partly restored' "$OUT"
+has 'declined config: nothing restored' 'codex configuration: nothing restored' "$OUT"
 lacks 'declined config: not called restored' 'configuration restored' "$OUT"
 put "$CH/config.toml" 'model = "mine"'
 cp "$CH/config.toml" "$H/config.user"
@@ -441,12 +441,88 @@ run broken-later; ok 'failed build with an earlier out'
 same 'the earlier links and config stay' "$before" "$(touched)"
 check 'the earlier out stays' test -f "$ST/out/hooks.json"
 
-echo '== no Python, then Python, then none again'
 mkdir -p "$TMP/nopy"
 for name in python3 python3.11 python3.12 python3.13 python3.14; do
   printf '#!/bin/sh\ncase "$*" in *"import tomllib"*) exit 1 ;; esac\nexec "%s" "$@"\n' "$PY" >"$TMP/nopy/$name"
   chmod +x "$TMP/nopy/$name"
 done
+echo '== a second moved file of one path wins over the first'
+for name in two later; do
+  new_home "moved-$name"
+  old_fixture
+  rm "$CH/hooks.json" "$CH/rules/default.rules" "$CH/agents/old.toml" "$SK/rex" "$SK/old-only" "$SK/dead"
+  put "$CH/hooks.json" '{"v":1}'
+  run "$name" --replace-generated; ok 'replace'
+  rm "$CH/hooks.json"
+  put "$CH/hooks.json" '{"v":2}'
+  run "$name-restore" --restore-generated; ok 'restore'
+  if [[ "$name" == two ]]; then
+    run "$name-again" --replace-generated; ok 'second replace'
+  else
+    rm "$CH/AGENTS.md"
+    run "$name-again"; ok 'plain install'
+  fi
+  has "$name: names the older file" "your older file stays at $CH/hooks.json.pre-mnemosyne:" "$OUT"
+  run "$name-restore2" --restore-generated; ok 'second restore'
+  check "$name: the newest hooks come back" test "$(cat "$CH/hooks.json")" = '{"v":2}'
+  check "$name: the older file is kept" test "$(cat "$CH/hooks.json.pre-mnemosyne")" = '{"v":1}'
+done
+
+# The links, the rendered output and the records of a restore.
+kept () { manifest; find "$ST" -type f ! -name activate.lock -exec cksum {} + | LC_ALL=C sort; }
+finish_steps () { sed -n 's/^    //p' "$OUT"; }
+
+echo '== a declined restore keeps the hooks and rules, and its steps finish it'
+new_home declined
+old_fixture
+rm "$CH/hooks.json" "$CH/rules/default.rules"
+original=$(manifest)
+run declined --replace-generated; ok 'replace'
+echo '[projects."/a"]' >>"$CH/config.toml"
+before=$(kept)
+run declined-dry --restore-generated --dry-run; ok 'restore dry run'
+has 'dry run: nothing restored' 'codex configuration: nothing restored' "$OUT"
+lacks 'dry run: names no restore' 'would restore' "$OUT"
+run declined-restore --restore-generated; ok 'restore'
+same 'declined: links and records stay' "$before" "$(kept)"
+check 'declined: the guards stay' test "$CH/hooks.json" -ef "$ST/out/hooks.json" -a "$CH/rules/mnemosyne.rules" -ef "$ST/out/rules/default.rules"
+has 'declined: says why' 'config.toml was edited since the install' "$OUT"
+has 'declined: last line' 'codex configuration: nothing restored' <(tail -1 "$OUT")
+check 'the steps run' env HOME="$H" bash -ec "$(finish_steps)"
+rm "$CH"/config.toml.edited-*
+same 'after the steps all is as before' "$original" "$(manifest)"
+
+echo '== a restore that cannot put config.toml back restores nothing'
+for name in nopy nobackup; do
+  new_home "stuck-$name"
+  old_fixture
+  run "$name" --replace-generated; ok 'replace'
+  [[ "$name" == nopy ]] || rm "$ST/backups/config-1.toml"
+  before=$(kept)
+  if [[ "$name" == nopy ]]; then
+    PATH="$TMP/nopy:$PATH" run "$name-restore" --restore-generated
+  else
+    run "$name-restore" --restore-generated
+  fi
+  ok 'restore'
+  same "$name: links and records stay" "$before" "$(kept)"
+  has "$name: last line" 'codex configuration: nothing restored' <(tail -1 "$OUT")
+done
+
+echo '== a replace that finds its own config keeps the record of the earlier one'
+new_home matches
+old_fixture
+rm "$CH/config.toml" "$CH/hooks.json" "$CH/rules/default.rules"
+run matches-first; ok 'blocked install'
+rm "$CH/AGENTS.md" "$CH/agents/old.toml" "$SK/old-only" "$SK/dead" "$SK/rex"
+run matches-plain; ok 'plain install'
+ln -s "$D/out/AGENTS.md" "$CH/agents/old.toml.link"
+run matches --replace-generated; ok 'replace'
+has 'nothing to rewrite' 'Config already matches' "$OUT"
+run matches-restore --restore-generated; ok 'restore'
+check 'the config from before the first write comes back' absent "$CH/config.toml"
+
+echo '== no Python, then Python, then none again'
 new_home nopython
 PATH="$TMP/nopy:$PATH" run nopython; ok 'no Python'
 linked 'no Python' "$CH/AGENTS.md" "$R/adapters/codex/AGENTS.md"

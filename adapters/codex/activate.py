@@ -493,7 +493,7 @@ def plan(target, out, state):
     return generated, original, current, result, rows, replaced, dropped, unchanged
 
 
-def activate(target, out, state, dry_run):
+def activate(target, out, state, dry_run, new_record=False):
     # A config that is refused must leave no state behind, so read it once before the state is made.
     planned = plan(target, out, state)
     print(f"Config: {target}")
@@ -506,7 +506,7 @@ def activate(target, out, state, dry_run):
         return
     state.prepare(RUNTIME_DIRS)
     with state.lock():
-        apply(target, state, *plan(target, out, state))
+        apply(target, state, new_record, *plan(target, out, state))
 
 
 def report_replaced(replaced):
@@ -518,7 +518,13 @@ def record(rows):
     return codexlib.toml_dumps({"keys": rows}).encode("utf-8")
 
 
-def apply(target, state, generated, original, current, result, rows, replaced, dropped, unchanged):
+def archive_name(state):
+    number = 1
+    while (path := state.root / f"first-backup.{number}").exists():
+        number += 1
+    return path
+
+def apply(target, state, new_record, generated, original, current, result, rows, replaced, dropped, unchanged):
     owned = record([{key: value for key, value in row.items() if key != "was"} for row in rows])
     if unchanged:
         commit({state.owned: owned, state.generated: generated})
@@ -530,7 +536,11 @@ def apply(target, state, generated, original, current, result, rows, replaced, d
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Renamed before the config: until the config is written, the record also says what it still holds.
     records = {state.owned: record(rows + dropped), state.generated: generated, state.written: data}
-    if not state.first.exists():
+    # A new replace record takes a config that someone else wrote as the one to bring back.
+    stale = new_record and state.first.exists() and not holds_ours(original, target, state)
+    if stale:
+        records[archive_name(state)] = state.first.read_bytes()
+    if stale or not state.first.exists():
         records[state.first] = f"{saved or 'none'}\n".encode("utf-8")
     commit(records, target, original, data)
     commit({state.owned: owned})
@@ -558,15 +568,31 @@ def matches_written(data, target, state):
 
 def restore(target, state, dry_run):
     if dry_run or not state.root.is_dir():
-        put_back(target, state, dry_run)
-        return
+        return put_back(target, state, dry_run)
     with state.lock():
-        put_back(target, state, dry_run)
+        return put_back(target, state, dry_run)
 
+
+def holds_ours(data, target, state):
+    """True while the live config still selects what this installer put there."""
+    if data is None:
+        return False
+    owned = read_owned(state)
+    if owned is None:
+        return matches_written(data, target, state)
+    live = parse(data, target)
+    return any(on_disk(path, lookup(live, path), row) is not MISSING
+               for path, row in owned.items() if path[0] in ("default_permissions", "permissions"))
 
 def put_back(target, state, dry_run):
+    """False when the restore is declined: the config was edited and stays."""
     first = read_record(state.first)
     if first is None:
+        if state.written.is_file() and holds_ours(read_live(target), target, state):
+            earlier = sorted(state.root.glob("first-backup.*"))
+            where = f"; see {', '.join(map(str, earlier))}" if earlier else ""
+            print(f"{target} holds the installed config, with no record of the one before it; left alone{where}")
+            return False
         print(f"Nothing to restore for {target}")
     else:
         original = read_live(target)
@@ -577,12 +603,12 @@ def put_back(target, state, dry_run):
             where = "there was no config before the install" if first == "none" else f"the earlier one is {first}"
             print(f"{target} changed since it was written; left alone ({where})")
             # The record stays, so the backup can still be found and a later restore can run.
-            return
+            return False
         else:
             action = "remove" if data is None else f"restore from {first}"
             if dry_run:
                 print(f"Dry run: would {action}: {target}")
-                return
+                return True
             saved = None
             if original is not None:
                 state.prepare()
@@ -593,8 +619,9 @@ def put_back(target, state, dry_run):
             print(f"Config {action}: {target}{kept}")
     if dry_run:
         print("Dry run: nothing was written")
-        return
+        return True
     state.forget()
+    return True
 
 
 def main():
@@ -606,6 +633,8 @@ def main():
     parser.add_argument("--state")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--restore", action="store_true")
+    parser.add_argument("--new-record", action="store_true", help="a replace: see that first-backup is current")
+    parser.add_argument("--decline-status", action="store_true", help="exit 3 when --restore declines")
     args = parser.parse_args()
     if not args.restore and not args.out:
         parser.error("--out is required")
@@ -614,9 +643,10 @@ def main():
     target = Path(os.path.abspath(args.codex_home)) / "config.toml"
     try:
         if args.restore:
-            restore(target, state, args.dry_run)
+            if not restore(target, state, args.dry_run) and args.decline_status:
+                sys.exit(3)
         else:
-            activate(target, Path(os.path.abspath(args.out)), state, args.dry_run)
+            activate(target, Path(os.path.abspath(args.out)), state, args.dry_run, args.new_record)
     except CodexError as error:
         sys.exit(f"activate: {error}")
     except OSError as error:

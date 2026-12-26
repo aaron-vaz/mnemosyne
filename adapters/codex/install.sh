@@ -22,8 +22,6 @@ OUT="$STATE/out"
 RECORD="$STATE/replaced-links.tsv"
 # "path<TAB>backup" of the plain files that were moved aside while a record exists.
 MOVED="$STATE/moved-aside.tsv"
-# Left by a restore that kept rows: the next replace starts a new record all the same.
-RESTORED="$STATE/restored"
 TAB=$'\t'
 # shellcheck source=/dev/null
 source "$ROOT/kb/clone.sh"
@@ -35,7 +33,7 @@ source "$CODEX_SRC/find-python.sh"
 DRY_RUN=0 LINKS_ONLY=0 REPLACE=0 RESTORE=0 RECORDING=0
 # Newline-framed lists: paths a dry run said it would change, and directory links it would replace.
 PLANNED=$'\n' REPLACED_DIRS=$'\n'
-PARTIAL=0 NOTHING=0
+PARTIAL=0 NOTHING=0 KEPT=0
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
@@ -124,12 +122,19 @@ record_move () { # path, where it goes
   grep -qxF -- "$1$TAB$2" "$MOVED" 2>/dev/null || (umask 077 && printf '%s\t%s\n' "$1" "$2" >>"$MOVED")
 }
 
-# A first-backup of an earlier record must not be what the next restore puts back.
-archive_first_backup () {
-  local first="$STATE/first-backup" n=1
-  [[ -e "$first" ]] || return 0
-  while [[ -e "$first.$n" ]]; do n=$((n + 1)); done
-  mv "$first" "$first.$n"
+# Drops the earlier rows of $1: a restore brings back $2, the latest file moved aside from there.
+retire_moves () {
+  local path backup rows="" older=0
+  while IFS="$TAB" read -r path backup; do
+    if [[ "$path" == "$1" && "$backup" != "$2" ]]; then
+      older=1
+      [[ ! -e "$backup" && ! -L "$backup" ]] \
+        || info "your older file stays at $backup: a restore brings back the later one, $2"
+      continue
+    fi
+    rows="$rows$path$TAB$backup"$'\n'
+  done <"$MOVED"
+  [[ "$older" != 1 ]] || keep_rows "$rows" "$MOVED"
 }
 
 remove_link () { # link, what it is
@@ -221,7 +226,8 @@ link_over_file () {
       info "would link $dst -> $src"
       return 0
     fi
-    [[ "$RECORDING" != 1 ]] || record_move "$dst" "$backup"
+    # Also without a replace record: rows that a restore kept are still to come back.
+    [[ "$RECORDING" != 1 && ! -s "$MOVED" ]] || record_move "$dst" "$backup"
     if ! mv "$dst" "$backup"; then
       failed "could not move $dst to $backup: ${dst##*/} not linked"
       return 1
@@ -229,6 +235,8 @@ link_over_file () {
     if [[ -n "$note" ]]; then warn "moved existing $dst to $backup$note"; else info "moved existing $dst to $backup"; fi
   fi
   link_one "$src" "$dst" "$rel" || status=1
+  # Only now: after a failed move or link, the earlier row is still the one to restore.
+  [[ "$status" != 0 || -z "$backup" || ! -s "$MOVED" ]] || retire_moves "$dst" "$backup"
   # The link failed: Codex must not lose the file it had.
   if [[ -n "$backup" && ! -e "$dst" && ! -L "$dst" ]]; then
     if mv "$backup" "$dst"; then
@@ -503,7 +511,8 @@ replace_dir_links () {
 }
 
 install_full () {
-  local old="$1" link
+  local old="$1" link fresh=()
+  [[ "$REPLACE" != 1 ]] || fresh=(--new-record)
   if ! render; then
     failed 'the Codex config was not rendered (see above): the earlier links and config.toml are kept'
     # Without an earlier render Codex still gets instructions; old links are not touched.
@@ -516,10 +525,7 @@ install_full () {
   fi
   if [[ "$REPLACE" == 1 && "$DRY_RUN" != 1 && ( -n "$old" || -f "$RECORD" ) ]]; then
     RECORDING=1
-    # A rerun of an interrupted replace keeps the first-backup; a new record does not.
-    [[ -f "$RECORD" && ! -e "$RESTORED" ]] || archive_first_backup
     [[ -z "$old" ]] || printf '%s\n' "$old" | record_rows
-    rm -f "$RESTORED"
   fi
   [[ "$REPLACE" != 1 ]] || replace_dir_links
   link_agents_md "$OUT/AGENTS.md"
@@ -546,9 +552,9 @@ install_full () {
     return 0
   fi
   if [[ "$DRY_RUN" == 1 ]]; then
-    activate --out "$BUILT" --dry-run || failed 'config.toml cannot be merged (see above)'
+    activate --out "$BUILT" --dry-run ${fresh[@]+"${fresh[@]}"} || failed 'config.toml cannot be merged (see above)'
   else
-    activate --out "$BUILT" || failed 'config.toml not written (see above)'
+    activate --out "$BUILT" ${fresh[@]+"${fresh[@]}"} || failed 'config.toml not written (see above)'
   fi
 }
 
@@ -623,16 +629,17 @@ restore_moved () { # sets MOVED_LEFT to the rows that stay
       info "would move $backup back to $path"
     elif [[ -e "$path" || -L "$path" ]]; then
       warn "$path is taken: your earlier file stays at $backup"
-      MOVED_LEFT="$MOVED_LEFT$path$TAB$backup"$'\n'
+      MOVED_LEFT="$path$TAB$backup"$'\n'"$MOVED_LEFT"
     elif [[ "$DRY_RUN" == 1 ]]; then
       info "would move $backup back to $path"
     elif mv "$backup" "$path"; then
       success "moved $backup back to $path"
     else
       failed "could not move $backup back to $path"
-      MOVED_LEFT="$MOVED_LEFT$path$TAB$backup"$'\n'
+      MOVED_LEFT="$path$TAB$backup"$'\n'"$MOVED_LEFT"
     fi
-  done <"$MOVED"
+  # Newest first: of two rows for one path, the later file takes it.
+  done < <(awk '{ row[NR] = $0 } END { for (i = NR; i; i--) print row[i] }' "$MOVED")
 }
 
 keep_rows () { # rows, file
@@ -643,6 +650,44 @@ keep_rows () { # rows, file
   fi
 }
 
+# How to finish a restore that was declined because config.toml was edited.
+print_finish_steps () {
+  local live="$CODEX_DIR/config.toml" record="$STATE/first-backup" saved="" n=1
+  if [[ ! -f "$record" ]]; then
+    while [[ -f "$STATE/first-backup.$n" ]]; do record="$STATE/first-backup.$n"; n=$((n + 1)); done
+  fi
+  [[ ! -f "$record" ]] || saved=$(head -n 1 "$record")
+  info 'to finish, run these commands, then copy the edits you want from the copy:'
+  [[ ! -e "$live" ]] || printf '    cp -p %q %q\n' "$live" "$live.edited-$(date +%Y%m%d%H%M%S)"
+  case "$saved" in
+    "") printf '    # put your config from before the install in place (backups: %q)\n' "$STATE/backups" ;;
+    none) printf '    rm %q\n' "$live" ;;
+    *) printf '    cp %q %q\n' "$saved" "$live" ;;
+  esac
+  printf '    %q --restore-generated\n' "$CODEX_SRC/install.sh"
+}
+
+# Puts config.toml back, before any link goes. Fails when it stays ours: the hooks and rules must then stay.
+restore_config () { # extra args
+  local status=0
+  if ! PY=$(codex_python); then
+    # Without a record, this installer never wrote a config.
+    [[ -e "$STATE/first-backup" || -e "$STATE/config.written.toml" ]] || return 0
+    failed 'no Python 3.11 or newer found (set CDX_PYTHON): config.toml not restored'
+    return 1
+  fi
+  activate --restore --decline-status "$@" || status=$?
+  case "$status" in
+    0) return 0 ;;
+    3)
+      warn "config.toml was edited since the install, so your links, hooks and rules stay as they are (see above)"
+      print_finish_steps
+      ;;
+    *) failed 'config.toml not restored (see above)' ;;
+  esac
+  return 1
+}
+
 restore_generated () {
   local dry=()
   if [[ ! -s "$RECORD" && ! -s "$MOVED" ]]; then
@@ -651,32 +696,22 @@ restore_generated () {
     return 0
   fi
   [[ "$DRY_RUN" != 1 ]] || dry=(--dry-run)
+  if ! restore_config ${dry[@]+"${dry[@]}"}; then
+    KEPT=1
+    return 0
+  fi
   restore_links
   restore_moved
   [[ -z "$LEFT$MOVED_LEFT" ]] || PARTIAL=1
-  # The record stays whole until config.toml is dealt with, so a rerun can finish.
-  if ! PY=$(codex_python); then
-    failed 'no Python 3.11 or newer found (set CDX_PYTHON): config.toml not restored'
-    return 0
-  fi
-  if ! activate --restore ${dry[@]+"${dry[@]}"}; then
-    failed 'config.toml not restored (see above)'
-    return 0
-  fi
   [[ "$DRY_RUN" != 1 ]] || return 0
-  # activate.py forgets first-backup when it restores; what is still there, it declined.
-  [[ ! -e "$STATE/first-backup" ]] || PARTIAL=1
   keep_rows "$LEFT" "$RECORD"
   keep_rows "$MOVED_LEFT" "$MOVED"
-  if [[ -n "$LEFT" ]]; then
-    : >"$RESTORED"
-  else
-    rm -f "$RESTORED"
-  fi
 }
 
 finish () {
-  if [[ "$INCOMPLETE" == 1 && "$RESTORE" != 1 ]]; then
+  if [[ "$KEPT" == 1 ]]; then
+    warn 'codex configuration: nothing restored (see above)'
+  elif [[ "$INCOMPLETE" == 1 && "$RESTORE" != 1 ]]; then
     warn 'codex configuration not fully installed (see above)'
   elif [[ "$INCOMPLETE" == 1 || "$PARTIAL" == 1 ]]; then
     warn 'codex configuration only partly restored (see above)'

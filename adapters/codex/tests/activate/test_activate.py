@@ -432,6 +432,67 @@ class ActivateTest(unittest.TestCase):
                 self.assertEqual(record, (self.state / "first-backup").read_text())
                 self.assertTrue((self.state / "config.written.toml").is_file())
 
+    def test_decline_status_exits_3_and_the_default_stays_0(self):
+        # Given
+        self.live("custom = 1\n")
+        self.ok()
+        self.live("custom = 2\n")
+
+        # When
+        results = [self.run_script("--restore", *extra) for extra in ((), ("--dry-run",), ("--decline-status",),
+                                                                    ("--decline-status", "--dry-run"))]
+
+        # Then
+        self.assertEqual([0, 0, 3, 3], [result.returncode for result in results])
+
+    def test_new_record_archives_the_first_backup_of_a_config_that_is_not_ours(self):
+        # Given
+        self.live("custom = 1\n")
+        self.ok()
+        self.live("custom = 2\n")
+
+        # When
+        self.ok("--new-record")
+        self.ok("--restore")
+
+        # Then
+        self.assertEqual("custom = 2\n", self.target.read_text())
+        self.assertEqual(f"{self.state / 'backups/config-1.toml'}\n", (self.state / "first-backup.1").read_text())
+
+    def test_new_record_keeps_the_first_backup_of_our_own_config(self):
+        for name, generated in (("matches", GENERATED), ("rewritten", GENERATED + "[tui]\nnotifications = true\n")):
+            with self.subTest(name):
+                # Given
+                self.generate(GENERATED)
+                self.live("custom = 1\n")
+                self.ok()
+                first = (self.state / "first-backup").read_text()
+                self.live(self.target.read_text() + '[projects."/a"]\ntrust_level = "trusted"\n')
+                self.generate(generated)
+
+                # When
+                self.ok("--new-record")
+
+                # Then
+                self.assertEqual(first, (self.state / "first-backup").read_text())
+                self.assertEqual([], list(self.state.glob("first-backup.*")))
+                self.target.unlink()
+                self.ok("--restore")
+
+    def test_restore_without_a_first_backup_declines_while_our_config_is_live(self):
+        # Given
+        self.live("custom = 1\n")
+        self.ok()
+        (self.state / "first-backup").rename(self.state / "first-backup.1")
+
+        # When
+        result = self.run_script("--restore", "--decline-status")
+
+        # Then
+        self.assertEqual(3, result.returncode, result.stderr)
+        self.assertIn("first-backup.1", result.stdout)
+        self.assertTrue((self.state / "config.written.toml").is_file())
+
     def test_restore_dry_run_touches_nothing(self):
         # Given
         self.live("custom = 1\n")
