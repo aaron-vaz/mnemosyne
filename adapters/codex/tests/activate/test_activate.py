@@ -1,5 +1,7 @@
 """activate.py against a fake HOME: merge, stale keys, state files, restore and failure handling."""
+import fcntl
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -15,6 +17,7 @@ sys.path.insert(0, str(HERE.parent / "lib"))
 sys.path.insert(0, str(CODEX))
 sys.dont_write_bytecode = True
 import activate  # noqa: E402
+import render_config  # noqa: E402
 import report  # noqa: E402
 import tempfile  # noqa: E402
 
@@ -221,6 +224,7 @@ class ActivateTest(unittest.TestCase):
         # Given
         self.ok()
         (self.state / "config.generated.toml").unlink()
+        (self.state / "config.owned.toml").unlink()
         self.generate(GENERATED.replace("gen-model", "next-model"))
 
         # When
@@ -439,6 +443,359 @@ class ActivateTest(unittest.TestCase):
 
         # Then
         self.assertEqual(before, self.snapshot())
+
+    def filesystem(self):
+        return self.config()["permissions"]["claude-parity"]["filesystem"]
+
+    def test_dropped_key_that_the_user_had_stays(self):
+        # Given
+        servers = '[mcp_servers.wiki]\nurl = "u"\n[mcp_servers.off]\nurl = "v"\nenabled = false\n'
+        self.live("custom = 1\n" + servers)
+        self.generate(GENERATED + '[mcp_servers.wiki]\nurl = "u"\n[mcp_servers.off]\nurl = "v"\n')
+        self.ok()
+        self.generate(GENERATED)
+
+        # When
+        self.ok()
+
+        # Then
+        self.assertEqual({"url": "u"}, self.config()["mcp_servers"]["wiki"])
+        self.assertEqual({"url": "v", "enabled": False}, self.config()["mcp_servers"]["off"])
+
+    def test_dropped_key_that_was_replaced_gets_the_users_value_back(self):
+        # Given
+        self.live('s = "mine"\n[mcp_servers.wiki]\ncommand = "local"\nargs = ["a"]\n')
+        overlaid = GENERATED.replace('approval_policy', 's = "ours"\napproval_policy')
+        self.generate(overlaid + '[mcp_servers.wiki]\nurl = "u"\n')
+        self.ok()
+        self.generate(overlaid.replace('"ours"', '"newer"') + '[mcp_servers.wiki]\nurl = "u2"\n')
+        self.ok()
+        self.generate(GENERATED)
+
+        # When
+        self.ok()
+
+        # Then
+        self.assertEqual("mine", self.config()["s"])
+        self.assertEqual({"command": "local", "args": ["a"]}, self.config()["mcp_servers"]["wiki"])
+        self.assertEqual(0o600, self.mode(self.state / "config.owned.toml"))
+
+    def test_server_of_the_same_name_is_taken_whole_but_keeps_enabled(self):
+        # Given
+        self.live('[mcp_servers.wiki]\ncommand = "local"\nargs = ["a"]\nenabled = false\n')
+        self.generate(GENERATED + '[mcp_servers.wiki]\nurl = "u"\n')
+
+        # When
+        self.ok()
+        self.ok()
+
+        # Then
+        self.assertEqual({"url": "u", "enabled": False}, self.config()["mcp_servers"]["wiki"])
+
+    def test_users_enabled_outlives_a_generated_value_that_matched_it(self):
+        # Given
+        self.live('[mcp_servers.wiki]\ncommand = "local"\nenabled = false\n')
+        self.generate(GENERATED + '[mcp_servers.wiki]\nurl = "u"\nenabled = false\n')
+        self.ok()
+        self.generate(GENERATED + '[mcp_servers.wiki]\nurl = "u"\nenabled = true\n')
+
+        # When
+        self.ok()
+
+        # Then
+        self.assertIs(False, self.config()["mcp_servers"]["wiki"]["enabled"])
+
+    def test_dropped_empty_table_is_removed_after_a_second_run(self):
+        # Given
+        self.generate(GENERATED + "[extra.empty]\n")
+        self.ok()
+        self.ok()
+        self.generate(GENERATED)
+
+        # When
+        self.ok()
+
+        # Then
+        self.assertNotIn("extra", self.config())
+
+    def test_generated_table_that_becomes_a_scalar_is_not_a_user_value(self):
+        # Given
+        self.generate(GENERATED + "[extra.x]\nenabled = true\n")
+        self.ok()
+        self.generate(GENERATED + "[extra]\nx = true\n")
+
+        # When
+        output = self.ok()
+
+        # Then
+        self.assertIs(True, self.config()["extra"]["x"])
+        self.assertNotIn("Replaced key", output)
+
+    def test_unreadable_ownership_record_keeps_the_users_values(self):
+        # Given
+        self.live("custom = 1\n")
+        self.ok()
+        (self.state / "config.owned.toml").write_text("keys = [")
+        self.generate(GENERATED.replace("gen-model", "next-model"))
+
+        # When
+        result = self.run_script()
+
+        # Then
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("WARNING", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual("gen-model", self.config()["model"])
+        self.assertEqual(1, self.config()["custom"])
+
+    def test_restore_with_a_missing_backup_keeps_the_records(self):
+        # Given
+        self.live("custom = 1\n")
+        self.ok()
+        (self.state / "backups/config-1.toml").unlink()
+        records = self.records()
+
+        # When
+        result = self.run_script("--restore")
+
+        # Then
+        self.assertEqual(1, result.returncode)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(records, self.records())
+
+    def test_user_deny_rows_survive_and_grants_do_not(self):
+        # Given
+        self.live('[permissions.claude-parity.filesystem]\n"/u/private" = "deny"\n"/u/write" = "write"\n'
+                  '"/u/read" = "read"\n"/u/tree" = { "**/*.env" = "deny", "sub" = "write" }\n')
+
+        # When
+        self.ok()
+        self.generate(GENERATED.replace('"/h/secrets"', '"/h/other"'))
+        self.ok()
+
+        # Then
+        self.assertEqual({":root": "read", "/h/other": "deny", "/u/private": "deny",
+                          "/u/tree": {"**/*.env": "deny"}}, self.filesystem())
+
+    def test_user_deny_added_after_the_install_survives(self):
+        # Given
+        self.ok()
+        self.target.write_text(self.target.read_text().replace('"/h/secrets" = "deny"',
+                                                              '"/h/secrets" = "deny"\n"/u/late" = "deny"'))
+        self.ok()
+        self.generate(GENERATED.replace('"/h/secrets" = "deny"', '"/u/late" = "deny"'))
+        self.ok()
+        self.generate(GENERATED)
+
+        # When
+        self.ok()
+
+        # Then
+        self.assertEqual("deny", self.filesystem()["/u/late"])
+
+    def test_replaced_keys_are_named_without_values(self):
+        # Given
+        self.live('approval_policy = "untrusted"\napprovals_reviewer = "s3cret-reviewer"\n'
+                  'default_permissions = "s3cret-profile"\n')
+        self.generate(GENERATED.replace('approval_policy', 'approvals_reviewer = "auto_review"\napproval_policy'))
+
+        # When
+        output = self.ok()
+
+        # Then
+        for key in ("approval_policy", "approvals_reviewer", "default_permissions"):
+            self.assertIn(f"Replaced key: {key}\n", output)
+        self.assertNotIn("s3cret", output)
+        self.assertNotIn("untrusted", output)
+        self.assertNotIn("Replaced key", self.ok())
+
+    def test_restore_without_a_config_puts_the_first_backup_back(self):
+        # Given
+        self.live("custom = 1\n")
+        self.ok()
+        shutil.rmtree(self.ch)
+
+        # When
+        self.ok("--restore")
+
+        # Then
+        self.assertEqual("custom = 1\n", self.target.read_text())
+        self.assertFalse((self.state / "first-backup").exists())
+
+    def records(self):
+        return {p.name: p.read_bytes() for p in self.state.glob("*") if p.is_file() and p.name != "activate.lock"}
+
+    def failing(self, name, number):
+        """A patch of activate.<name> that raises on call <number>."""
+        owner = activate.os if name == "replace" else activate
+        real = getattr(owner, name)
+        calls = []
+
+        def fail(*args):
+            calls.append(args)
+            if len(calls) == number:
+                raise OSError(5, "injected")
+            return real(*args)
+
+        return mock.patch.object(owner, name, fail)
+
+    def test_failed_write_leaves_records_that_match_the_config(self):
+        for name in ("stage", "replace", "sync_dir"):
+            for number in range(1, 9):
+                with self.subTest(f"{name} {number}"):
+                    # Given
+                    shutil.rmtree(self.home)
+                    self.home.mkdir()
+                    self.live("custom = 1\n")
+                    state = activate.State(self.state)
+
+                    # When
+                    with self.failing(name, number):
+                        try:
+                            activate.activate(self.target, self.out, state, False)
+                        except OSError:
+                            pass
+                    written = "gen-model" in self.target.read_text()
+                    recorded = [state.first.exists(), state.written.exists()]
+                    owned = (self.state / "config.owned.toml").exists()
+                    self.ok()
+                    self.ok("--restore")
+
+                    # Then
+                    self.assertEqual([written] * 2, recorded)
+                    self.assertEqual(written, owned)
+                    self.assertEqual("custom = 1\n", self.target.read_text())
+
+    def test_failed_later_write_keeps_the_earlier_records(self):
+        # Given
+        self.live("custom = 1\n")
+        self.ok()
+        records = self.records()
+        self.generate(GENERATED.replace("gen-model", "next-model"))
+        real = os.replace
+
+        def fail(source, path):
+            if path == self.target:
+                raise OSError(28, "injected")
+            real(source, path)
+
+        # When
+        with mock.patch.object(activate.os, "replace", fail):
+            with self.assertRaises(OSError):
+                activate.activate(self.target, self.out, activate.State(self.state), False)
+
+        # Then
+        self.assertEqual(records, self.records())
+        self.assertEqual(["config.toml"], [p.name for p in self.ch.iterdir()])
+
+    def test_second_install_is_refused_while_the_lock_is_held(self):
+        for extra in ((), ("--restore",)):
+            with self.subTest(extra):
+                # Given
+                self.live("custom = 1\n")
+                self.state.mkdir(parents=True, exist_ok=True)
+                with open(self.state / "activate.lock", "w") as held:
+                    fcntl.flock(held, fcntl.LOCK_EX)
+
+                    # When
+                    result = self.run_script(*extra)
+
+                # Then
+                self.assertEqual(1, result.returncode)
+                self.assertIn("another install holds", result.stderr)
+                self.assertEqual("custom = 1\n", self.target.read_text())
+                self.assertEqual({}, self.records())
+
+
+@unittest.skipUnless(shutil.which("codex"), "codex is not on PATH")
+class CodexLoadTest(unittest.TestCase):
+    """Codex itself reads the merged config that render_config.py and activate.py produce."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.tmp = Path(temp.name).resolve()
+        self.home = self.tmp / "home"
+        self.ch = self.home / ".codex"
+        self.out = self.tmp / "out"
+        self.ch.mkdir(parents=True)
+        self.env = {"PATH": os.environ["PATH"], "HOME": str(self.home), "CODEX_HOME": str(self.ch),
+                    "TMPDIR": str(self.tmp)}
+
+    def features_list(self):
+        return subprocess.run(["codex", "features", "list"], env=self.env, cwd=self.tmp, capture_output=True,
+                              text=True, timeout=60, stdin=subprocess.DEVNULL)
+
+    def install(self, live=None, overlay=None):
+        if live:
+            (self.ch / "config.toml").write_text(live)
+        if overlay:
+            directory = self.home / ".config/mnemosyne/overlays/work/adapters/codex"
+            directory.mkdir(parents=True)
+            (directory / "config.toml").write_text(overlay)
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+            text = render_config.render(str(CODEX.parents[1]), str(self.home), str(self.out), str(self.ch))
+        activate.codexlib.write_text(self.out / "config.toml", text)
+        state = activate.State(self.home / ".config/mnemosyne/state/codex")
+        activate.activate(self.ch / "config.toml", self.out, state, False)
+        result = self.features_list()
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_control_codex_refuses_an_unknown_access_value(self):
+        # Given
+        (self.ch / "config.toml").write_text(
+            'default_permissions = "p"\n[permissions.p]\nextends = ":workspace"\n'
+            '[permissions.p.filesystem]\n"/tmp/x" = { "." = "bogus" }\n')
+
+        # When
+        result = self.features_list()
+
+        # Then
+        self.assertNotEqual(0, result.returncode)
+
+    def test_control_codex_refuses_a_server_with_two_transports(self):
+        # Given
+        (self.ch / "config.toml").write_text('[mcp_servers.wiki]\ncommand = "local"\nurl = "https://example.com/mcp"\n')
+
+        # When
+        result = self.features_list()
+
+        # Then
+        self.assertNotEqual(0, result.returncode)
+
+    def test_fresh_config_loads(self):
+        # Given
+        # no config and no overlay
+
+        # When
+        # Then
+        self.install()
+
+    def test_merged_config_of_an_existing_user_loads(self):
+        # Given
+        # a nested deny under a path that the base already grants
+        docs = CODEX.parents[1] / "docs"
+        live = (f'[permissions.claude-parity.filesystem."{docs}"]\n"**/*.env" = "deny"\n',
+                'model = "mine"\nsandbox_mode = "danger-full-access"\n[projects."/p"]\ntrust_level = "trusted"\n'
+                '[permissions.claude-parity.filesystem]\n"~/private" = "deny"\n"~/tree" = { "**/*.env" = "deny" }\n'
+                '[mcp_servers.mine]\ncommand = "mine"\n')
+
+        # When
+        self.install(live=live[1] + live[0])
+
+        # Then
+        merged = tomllib.loads((self.ch / "config.toml").read_text())
+        self.assertEqual({".": "read", "**/*.env": "deny"},
+                         merged["permissions"]["claude-parity"]["filesystem"][str(docs)])
+
+    def test_transport_conflict_loads(self):
+        # Given
+        live = '[mcp_servers.wiki]\ncommand = "local"\nargs = ["a"]\n'
+        overlay = '[mcp_servers.wiki]\nurl = "https://example.com/mcp"\n'
+
+        # When
+        # Then
+        self.install(live=live, overlay=overlay)
 
 
 if __name__ == "__main__":

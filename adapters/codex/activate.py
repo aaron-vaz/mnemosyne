@@ -4,6 +4,7 @@ The live file can hold secrets: messages name paths and keys, never values.
 """
 import argparse
 import copy
+import fcntl
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import stat
 import sys
 import tempfile
 import tomllib
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -19,6 +21,8 @@ from codexlib import CodexError
 
 # Codex keeps its own answers here.
 USER_KEYS = ("projects",)
+SERVERS = "mcp_servers"
+MISSING = object()
 MODEL_KEYS = ("model", "model_reasoning_effort")
 # Either one overrides named permission profiles.
 SANDBOX_KEYS = ("sandbox_mode", "sandbox_workspace_write")
@@ -36,6 +40,8 @@ class State:
         self.generated = self.root / "config.generated.toml"
         self.written = self.root / "config.written.toml"
         self.first = self.root / "first-backup"
+        # The keys this installer added or changed, with the value of the user that each one replaced.
+        self.owned = self.root / "config.owned.toml"
 
     def prepare(self, names=()):
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -44,8 +50,22 @@ class State:
             directory.mkdir(mode=0o700, exist_ok=True)
             directory.chmod(0o700)
 
+    @contextmanager
+    def lock(self):
+        # The lock file stays: a second process could lock a new file while the old one is still held.
+        handle = os.open(self.root / "activate.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+        try:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise CodexError(f"another install holds {self.root / 'activate.lock'}; run again when it ends") from None
+            yield
+        finally:
+            os.close(handle)
+
     def forget(self):
-        for path in (self.first, self.written, self.generated):
+        # The order matters when a removal fails: without the ownership record every key counts as the user's.
+        for path in (self.owned, self.generated, self.written, self.first):
             path.unlink(missing_ok=True)
 
 
@@ -76,67 +96,203 @@ def previous_generated(state):
     try:
         return parse(state.generated.read_bytes(), state.generated)
     except CodexError:
-        print(f"activate: WARNING {state.generated} is unreadable; stale keys are kept", file=sys.stderr)
+        print(f"activate: WARNING {state.generated} is unreadable", file=sys.stderr)
         return {}
 
 
-def prune_stale(current, previous, new, keep=()):
-    """Drops from current what an earlier generation put there, the user left alone and the new one lacks."""
-    for key, old in previous.items():
-        if key in keep or key not in current:
+def read_owned(state):
+    """{key path: row}, or None when there is no readable record."""
+    if not state.owned.is_file():
+        return None
+    try:
+        return {tuple(row["path"]): row for row in parse(state.owned.read_bytes(), state.owned)["keys"]}
+    except (CodexError, KeyError, TypeError):
+        print(f"activate: WARNING {state.owned} is unreadable; every key in the config now counts as yours",
+              file=sys.stderr)
+        return None
+
+
+def is_server(path):
+    return len(path) == 2 and path[0] == SERVERS
+
+
+def units(config, profile, prefix=()):
+    """(key path, value) of everything that has one owner: a server, the profile or a single key."""
+    for key, value in config.items():
+        path = (*prefix, key)
+        whole = is_server(path) or path == ("permissions", profile)
+        if isinstance(value, dict) and value and not whole:
+            yield from units(value, profile, path)
             continue
-        value = current[key]
-        if isinstance(old, dict) and isinstance(value, dict):
-            wanted = new.get(key)
-            before = len(value)
-            prune_stale(value, old, wanted if isinstance(wanted, dict) else {})
-            if key not in new and not value and (before or not old):
-                del current[key]
-        elif key not in new and codexlib._equivalent(value, old):
-            del current[key]
+        yield path, value
 
 
-def merge(current, new):
-    result = dict(current)
-    for key, value in new.items():
-        both_tables = isinstance(value, dict) and isinstance(result.get(key), dict)
-        result[key] = merge(result[key], value) if both_tables else copy.deepcopy(value)
+def lookup(config, path):
+    for key in path:
+        if not isinstance(config, dict) or key not in config:
+            return MISSING
+        config = config[key]
+    return config
+
+
+def assign(config, path, value):
+    """Sets path, and returns the key paths of the values that had to become tables."""
+    clobbered = []
+    for depth, key in enumerate(path[:-1], 1):
+        if not isinstance(config.get(key, {}), dict):
+            clobbered.append(path[:depth])
+            del config[key]
+        config = config.setdefault(key, {})
+    config[path[-1]] = copy.deepcopy(value)
+    return clobbered
+
+
+def remove(config, path, keep):
+    """Deletes path and each table that this empties, unless the new config has that table."""
+    parents = [config]
+    for key in path[:-1]:
+        parents.append(parents[-1][key])
+    del parents[-1][path[-1]]
+    for depth in range(len(path) - 1, 0, -1):
+        if parents[depth] or isinstance(lookup(keep, path[:depth]), dict):
+            return
+        del parents[depth - 1][path[depth - 1]]
+
+
+def deny_rows(profile):
+    """The deny rows of a permissions profile, as (path,) or (path, pattern)."""
+    table = lookup(profile, ("filesystem",))
+    rows = set()
+    for key, access in (table.items() if isinstance(table, dict) else ()):
+        if access == "deny":
+            rows.add((key,))
+        elif isinstance(access, dict):
+            rows.update((key, pattern) for pattern, value in access.items() if value == "deny")
+    return rows
+
+
+def users_denies(live, row):
+    """The deny rows of the live profile that this installer did not put there."""
+    if row is None:
+        return deny_rows(live)
+    kept = {tuple(entry) for entry in row.get("denies", [])}
+    return {entry for entry in deny_rows(live) if entry in kept or entry not in deny_rows(row["ours"])}
+
+
+def add_denies(profile, live, denies):
+    result = copy.deepcopy(profile)
+    for entry in sorted(denies):
+        table = result.setdefault("filesystem", {})
+        key = entry[0]
+        if len(entry) == 1:
+            table[key] = "deny"
+            continue
+        access = table.get(key, {})
+        if access == "deny":
+            continue
+        # "." is the access of the path itself once it has a table of patterns.
+        table[key] = access if isinstance(access, dict) else {".": access}
+        table[key][entry[1]] = "deny"
+        depth = lookup(live, ("filesystem", "glob_scan_max_depth"))
+        if depth is not MISSING:
+            table.setdefault("glob_scan_max_depth", depth)
     return result
 
 
-def drop_transportless(config, previous, new):
-    """Removes a server we no longer supply once pruning left it no transport; Codex can reject such a table."""
-    servers = config.get("mcp_servers")
-    supplied = previous.get("mcp_servers")
-    if not isinstance(servers, dict) or not isinstance(supplied, dict):
-        return
-    wanted = new.get("mcp_servers", {})
-    gone = [name for name, table in servers.items()
-            if name in supplied and name not in wanted
-            and isinstance(table, dict) and not table.keys() & {"command", "url"}]
-    for name in gone:
-        del servers[name]
-    if gone and not servers and "mcp_servers" not in new:
-        del config["mcp_servers"]
+def with_users_parts(path, value, live, row):
+    """value plus what stays the user's inside a unit: the "enabled" of a server, the denies of the profile."""
+    if not isinstance(live, dict) or not isinstance(value, dict):
+        return value
+    if is_server(path):
+        enabled = live.get("enabled")
+        if not isinstance(enabled, bool):
+            return value
+        previous = {} if row is None else row.get("previous")
+        had = isinstance(previous, dict) and previous.get("enabled") is enabled
+        if had or row is None or enabled != row["ours"].get("enabled"):
+            return {**value, "enabled": enabled}
+        return value
+    if path[0] != "permissions" or len(path) != 2:
+        return value
+    return add_denies(value, live, users_denies(live, row))
 
-def is_users(key, current, previous):
-    return key not in previous or not codexlib._equivalent(current[key], previous[key])
 
-def compose(current, previous, new):
-    base = copy.deepcopy(current)
-    prune_stale(base, previous, new, USER_KEYS)
-    drop_transportless(base, previous, new)
-    result = merge(base, new)
+def same_server(path, left, right):
+    if not (is_server(path) and isinstance(left, dict) and isinstance(right, dict)):
+        return False
+    return all(left.get(key) == right.get(key) for key in ("command", "url"))
+
+
+def drop_stale(result, owned, wanted, new):
+    """Undoes what an earlier run owns and the new config lacks, where the user left it alone."""
+    for path, row in owned.items():
+        live = lookup(result, path)
+        if path in wanted or live is MISSING:
+            continue
+        ours = row["ours"]
+        if is_server(path) and isinstance(live, dict) and isinstance(ours, dict):
+            ours = {**ours, "enabled": None}
+            untouched = codexlib._equivalent({**live, "enabled": None}, ours)
+        else:
+            untouched = codexlib._equivalent(live, with_users_parts(path, ours, live, row))
+        if not untouched:
+            continue
+        if "previous" not in row:
+            remove(result, path, new)
+            continue
+        assign(result, path, with_users_parts(path, row["previous"], live, row))
+
+
+def compose(current, previous, owned, new):
+    """(merged config, new ownership rows, key paths where a value of the user was replaced)."""
+    result = copy.deepcopy(current)
     profile = new.get("default_permissions")
-    if isinstance(profile, str) and profile in new.get("permissions", {}):
-        # A retained grant below a generated deny would override it.
-        result["permissions"][profile] = copy.deepcopy(new["permissions"][profile])
-    for key in MODEL_KEYS:
-        if key in current and is_users(key, current, previous):
-            result[key] = current[key]
+    wanted = dict(units(new, profile if isinstance(profile, str) else None))
+    drop_stale(result, owned or {}, wanted, new)
+    rows, replaced = [], []
+    for path, value in wanted.items():
+        row = (owned or {}).get(path)
+        live = lookup(result, path)
+        if value == {} and isinstance(live, dict) and not is_server(path):
+            rows.extend([row] if row else [])
+            continue
+        if path[0] in USER_KEYS:
+            if live is not MISSING and not codexlib._equivalent(live, value):
+                replaced.append(path)
+            replaced += assign(result, path, value)
+            continue
+        merged = with_users_parts(path, value, live, row)
+        ours = live is not MISSING and row is not None and codexlib._equivalent(
+            live, with_users_parts(path, row["ours"], live, row))
+        if path[0] in MODEL_KEYS and live is not MISSING and not ours:
+            continue
+        entry = {"path": list(path), "ours": value}
+        if path == ("permissions", profile):
+            entry["denies"] = sorted(map(list, users_denies(live, row))) if isinstance(live, dict) else []
+        if live is MISSING:
+            replaced += assign(result, path, merged)
+        elif ours:
+            assign(result, path, merged)
+            if "previous" in row:
+                entry["previous"] = row["previous"]
+        elif codexlib._equivalent(live, merged):
+            continue
+        elif owned is None and codexlib._equivalent(live, lookup(previous, path)):
+            # Without the record, a value equal to the last generated one is not one to give back.
+            assign(result, path, merged)
+        else:
+            assign(result, path, merged)
+            replaced.append(path)
+            if row is None or not (same_server(path, live, row["ours"]) or "denies" in entry):
+                entry["previous"] = live
+            elif "previous" in row:
+                entry["previous"] = row["previous"]
+        rows.append(entry)
     for key in SANDBOX_KEYS:
-        result.pop(key, None)
-    return result
+        if key in result:
+            del result[key]
+            replaced.append((key,))
+    return result, rows, replaced
 
 
 def dotted(path):
@@ -219,15 +375,62 @@ def backup(state, data):
             handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
             continue
-        with os.fdopen(handle, "wb") as out:
-            out.write(data)
-            out.flush()
-            os.fsync(out.fileno())
+        try:
+            with os.fdopen(handle, "wb") as out:
+                out.write(data)
+                out.flush()
+                os.fsync(out.fileno())
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
         sync_dir(state.backups)
         return path
 
 
-def activate(target, out, state, dry_run):
+def holds(target, data):
+    try:
+        return read_live(target) == data
+    except (CodexError, OSError):
+        return False
+
+
+def commit(records, target=None, original=None, data=None):
+    """Writes the records, then the target. After a failure the records still describe what the target holds."""
+    before = {path: path.read_bytes() if path.is_file() else None for path in records}
+    staged = []
+    try:
+        # Everything is on disk before the first rename, so a full disk changes nothing.
+        for path, content in records.items():
+            staged.append((stage(path, content, 0o600), path))
+        temp = None
+        if target is not None:
+            mode = 0o600 if original is None else stat.S_IMODE(target.stat().st_mode) & 0o600
+            temp = stage(target, data, mode)
+            staged.append((temp, target))
+        try:
+            for source, path in staged:
+                if path == target:
+                    check_unchanged(target, original)
+                os.replace(source, path)
+                sync_dir(path.parent)
+        except BaseException:
+            if target is None or not holds(target, data):
+                roll_back(before)
+            raise
+    finally:
+        for source, _ in staged:
+            source.unlink(missing_ok=True)
+
+
+def roll_back(before):
+    for path, content in before.items():
+        if content is None:
+            path.unlink(missing_ok=True)
+        elif path.read_bytes() != content:
+            put(path, content)
+
+
+def plan(target, out, state):
     source = out / "config.toml"
     if not source.is_file():
         raise CodexError(f"{source} is missing; run build.sh first")
@@ -235,35 +438,47 @@ def activate(target, out, state, dry_run):
     new = parse(generated, source)
     original = read_live(target)
     current = {} if original is None else parse(original, target)
-    result = compose(current, previous_generated(state), new)
+    result, rows, replaced = compose(current, previous_generated(state), read_owned(state), new)
     unchanged = original is not None and codexlib._equivalent(current, result)
+    return generated, original, current, result, rows, replaced, unchanged
 
+
+def activate(target, out, state, dry_run):
+    # A config that is refused must leave no state behind, so read it once before the state is made.
+    planned = plan(target, out, state)
     print(f"Config: {target}")
     if dry_run:
+        _, _, current, result, _, replaced, _ = planned
         for key in changed_keys(current, result):
             print(f"Change key: {key}")
+        report_replaced(replaced)
         print("Dry run: nothing was written")
         return
     state.prepare(RUNTIME_DIRS)
+    with state.lock():
+        apply(target, state, *plan(target, out, state))
+
+
+def report_replaced(replaced):
+    for path in replaced:
+        print(f"Replaced key: {dotted(path)}")
+
+
+def apply(target, state, generated, original, current, result, rows, replaced, unchanged):
+    owned = codexlib.toml_dumps({"keys": rows}).encode("utf-8")
     if unchanged:
-        put(state.generated, generated)
+        commit({state.owned: owned, state.generated: generated})
         print("Config already matches")
         return
 
     data = generated if original is None else codexlib.toml_dumps(result).encode("utf-8")
     saved = None if original is None else backup(state, original)
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    first_write = not state.first.exists()
-    if first_write:
-        put(state.first, f"{saved or 'none'}\n".encode("utf-8"))
-    try:
-        swap(target, original, data)
-    except BaseException:
-        if first_write:
-            state.first.unlink(missing_ok=True)
-        raise
-    put(state.written, data)
-    put(state.generated, generated)
+    records = {state.owned: owned, state.generated: generated, state.written: data}
+    if not state.first.exists():
+        records[state.first] = f"{saved or 'none'}\n".encode("utf-8")
+    commit(records, target, original, data)
+    report_replaced(replaced)
     if saved is None:
         print("Config written")
         return
@@ -286,25 +501,40 @@ def matches_written(data, target, state):
         return False
 
 def restore(target, state, dry_run):
-    first = read_record(state.first)
-    original = None if first is None else read_live(target)
-    if original is None:
-        print(f"Nothing to restore for {target}")
-    elif not matches_written(original, target, state):
-        where = "there was no config before the install" if first == "none" else f"the earlier one is {first}"
-        print(f"{target} changed since it was written; left alone ({where})")
-        # The record stays, so the backup can still be found and a later restore can run.
+    if dry_run or not state.root.is_dir():
+        put_back(target, state, dry_run)
         return
+    with state.lock():
+        put_back(target, state, dry_run)
+
+
+def put_back(target, state, dry_run):
+    first = read_record(state.first)
+    if first is None:
+        print(f"Nothing to restore for {target}")
     else:
+        original = read_live(target)
         data = None if first == "none" else Path(first).read_bytes()
-        action = "remove" if data is None else f"restore from {first}"
-        if dry_run:
-            print(f"Dry run: would {action}: {target}")
+        if original == data:
+            print(f"Nothing to restore for {target}: it is as it was before the install")
+        elif original is not None and not matches_written(original, target, state):
+            where = "there was no config before the install" if first == "none" else f"the earlier one is {first}"
+            print(f"{target} changed since it was written; left alone ({where})")
+            # The record stays, so the backup can still be found and a later restore can run.
             return
-        state.prepare()
-        saved = backup(state, original)
-        swap(target, original, data)
-        print(f"Config {action}: {target} (replaced file backed up to {saved})")
+        else:
+            action = "remove" if data is None else f"restore from {first}"
+            if dry_run:
+                print(f"Dry run: would {action}: {target}")
+                return
+            saved = None
+            if original is not None:
+                state.prepare()
+                saved = backup(state, original)
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            swap(target, original, data)
+            kept = "" if saved is None else f" (replaced file backed up to {saved})"
+            print(f"Config {action}: {target}{kept}")
     if dry_run:
         print("Dry run: nothing was written")
         return
