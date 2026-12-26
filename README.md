@@ -16,7 +16,7 @@ The home for AI coding agent configuration: harness-neutral instructions, a know
 | `skills/` | Repo-owned skills (`<name>/SKILL.md`) |
 | `adapters/claude/` | Claude Code config: settings, hooks, agents, rules, references, tests |
 | `adapters/opencode/` | OpenCode config and extra skills |
-| `adapters/codex/` | Codex CLI adapter: instruction file and skill links |
+| `adapters/codex/` | Codex CLI adapter: instructions, sandbox profile, rules, hooks, agents, skills, the `cdx` launcher |
 | `install.sh` | Links the harness configs and the KB to this repo |
 | `cutover.sh`, `rollback.sh` | Move an old-layout machine onto this repo, and undo it |
 | `docs/runbooks.md` | One runbook per repeatable task |

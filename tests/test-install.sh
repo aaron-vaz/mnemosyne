@@ -936,6 +936,14 @@ run_install "$HR" "$TMP/realskills.out"
 CR=$(cd "$HR/Code/shell/mnemosyne" && pwd -P)
 expect_link "$HR/.claude/skills/$BASE_SKILL" "$CR/skills/$BASE_SKILL"
 
+# The whole codex section runs twice: with a Python (the full install) and without one (the AGENTS.md fallback).
+cx_agents () { # clone, home
+  if [[ "$CXMODE" == full ]]; then echo "$2/.config/mnemosyne/state/codex/out/AGENTS.md"; else echo "$1/adapters/codex/AGENTS.md"; fi
+}
+codex_sections () {
+local TMP="$TMP/codex-$CXMODE"
+mkdir -p "$TMP/codexbin"
+echo "== codex mode: $CXMODE"
 echo '== codex: dry run, install, second run'
 DOT=.agents
 codex_home () { # home: a copy of the repo and an empty Codex home; sets CX to the clone
@@ -959,9 +967,9 @@ codex_home "$HX"
 before=$(snapshot "$HX")
 codex_run "$HX" "$TMP/cx-dry.out" --dry-run || fail 'codex dry run failed'
 if [[ "$before" == "$(snapshot "$HX")" ]]; then pass 'codex: dry run changes nothing'; else fail 'codex: dry run changed the filesystem'; fi
-check 'codex: dry run prints would link' grep -qF "would link $HX/.codex/AGENTS.md" "$TMP/cx-dry.out"
+check 'codex: dry run prints would link' grep -qF "would link $HX/.codex/AGENTS.md -> $(cx_agents "$CX" "$HX")" "$TMP/cx-dry.out"
 HOME="$HX" "$CX/install.sh" > "$TMP/cx-run1.out" 2>&1 || fail 'install.sh failed with a Codex home'
-expect_link "$HX/.codex/AGENTS.md" "$CX/adapters/codex/AGENTS.md"
+expect_link "$HX/.codex/AGENTS.md" "$(cx_agents "$CX" "$HX")"
 for skill in "$CX"/skills/*/SKILL.md; do
   skill="${skill%/SKILL.md}"
   expect_link "$HX/$DOT/skills/$(basename "$skill")" "$skill"
@@ -969,7 +977,18 @@ done
 before=$(snapshot "$HX/$DOT"; snapshot "$HX/.codex")
 codex_run "$HX" "$TMP/cx-run2.out" || fail 'codex second run failed'
 check 'codex: second run changes nothing' test "$before" = "$(snapshot "$HX/$DOT"; snapshot "$HX/.codex")"
-check 'codex: second run has no WARN' bash -c '! grep -q WARN "$1"' _ "$TMP/cx-run2.out"
+check 'codex: second run has no WARN but the no-Python one' bash -c '! grep -v "no Python 3.11" "$1" | grep -q WARN' _ "$TMP/cx-run2.out"
+if [[ "$CXMODE" == full ]]; then
+  CXO="$HX/.config/mnemosyne/state/codex/out"
+  expect_link "$HX/.codex/hooks.json" "$CXO/hooks.json"
+  expect_link "$HX/.codex/rules/mnemosyne.rules" "$CXO/rules/default.rules"
+  expect_link "$HX/.codex/agents/implementer.toml" "$CXO/agents/implementer.toml"
+  expect_link "$HX/$DOT/skills/lang-python" "$CXO/agents-skills/lang-python"
+  check 'codex: config.toml is a real file' test -f "$HX/.codex/config.toml" -a ! -L "$HX/.codex/config.toml"
+else
+  check 'codex: no Python: no hooks, rules or config' test ! -e "$HX/.codex/hooks.json" -a ! -e "$HX/.codex/rules" -a ! -e "$HX/.codex/config.toml"
+  check 'codex: no Python: says what is missing' grep -q 'WARN.*hooks, rules, agents and config.toml are not installed' "$TMP/cx-run2.out"
+fi
 check 'codex: adapter AGENTS.md is far below the 32 KiB cap' test "$(wc -c < "$ROOT/adapters/codex/AGENTS.md")" -lt 4096
 
 echo '== codex: files and links that are already there'
@@ -986,7 +1005,7 @@ ln -s "$CX/skills/removed-skill" "$HY/$DOT/skills/removed-skill"
 codex_run "$HY" "$TMP/cx-keep.out" || fail 'codex install failed beside foreign entries'
 codex_ends_installed 'skipped foreign entries' "$TMP/cx-keep.out"
 check 'codex: a plain AGENTS.md is moved aside with its content' test "$(cat "$HY/.codex/AGENTS.md.pre-mnemosyne")" = mine
-expect_link "$HY/.codex/AGENTS.md" "$CX/adapters/codex/AGENTS.md"
+expect_link "$HY/.codex/AGENTS.md" "$(cx_agents "$CX" "$HY")"
 check 'codex: warns of AGENTS.override.md' grep -q 'WARN.*AGENTS.override.md exists' "$TMP/cx-keep.out"
 check 'codex: a foreign skill dir stays' test "$(cat "$HY/$DOT/skills/deslop/SKILL.md")" = theirs -a ! -L "$HY/$DOT/skills/deslop"
 check 'codex: a foreign skill dir warns' grep -qF "$HY/$DOT/skills/deslop exists and is not a symlink" "$TMP/cx-keep.out"
@@ -1021,13 +1040,13 @@ before=$(snapshot "$HZ")
 PATH="$TMP/codexbin:$PATH" codex_run "$HZ" "$TMP/cx-cmd-dry.out" --dry-run || fail 'codex dry run failed with a command'
 check 'codex: dry run with a command creates nothing' test "$before" = "$(snapshot "$HZ")"
 PATH="$TMP/codexbin:$PATH" codex_run "$HZ" "$TMP/cx-cmd.out" || fail 'codex install failed with a command'
-expect_link "$HZ/.codex/AGENTS.md" "$CZ/adapters/codex/AGENTS.md"
+expect_link "$HZ/.codex/AGENTS.md" "$(cx_agents "$CZ" "$HZ")"
 HW="$TMP/codex4"
 make_home "$HW"
 CW=$(cd "$HW/Code/shell/mnemosyne" && pwd -P)
 mkdir -p "$TMP/codex-elsewhere"
 CODEX_HOME="$TMP/codex-elsewhere" codex_run "$HW" "$TMP/cx-env.out" || fail 'codex install failed with CODEX_HOME'
-expect_link "$TMP/codex-elsewhere/AGENTS.md" "$CW/adapters/codex/AGENTS.md"
+expect_link "$TMP/codex-elsewhere/AGENTS.md" "$(cx_agents "$CW" "$HW")"
 check 'codex: CODEX_HOME leaves the default home alone' test ! -e "$HW/.codex"
 
 echo '== codex: a git clone links only its tracked skills'
@@ -1057,7 +1076,7 @@ rc=0; HOME="$HB" "$CX/install.sh" > "$TMP/cx-bad.out" 2>&1 || rc=$?
 check 'codex: the root install still succeeds' test "$rc" -eq 0
 check 'codex: warns that the skills path is not a directory' grep -q 'WARN.*is not a directory: skills not linked' "$TMP/cx-bad.out"
 check 'codex: the file stays' test "$(cat "$HB/$DOT/skills")" = x
-expect_link "$HB/.codex/AGENTS.md" "$CX/adapters/codex/AGENTS.md"
+expect_link "$HB/.codex/AGENTS.md" "$(cx_agents "$CX" "$HB")"
 rm -rf "$HB/$DOT"
 ln -s /gone/nowhere "$HB/$DOT"
 rc=0; codex_run "$HB" "$TMP/cx-dangling.out" || rc=$?
@@ -1090,10 +1109,14 @@ check 'codex: not the owner, no Codex home is created' test ! -e "$HA/.codex" -a
 mkdir "$HA/.codex"
 HOME="$HA" "$CA/install.sh" > "$TMP/cx-first.out" 2>&1 || fail 'install.sh failed for the first clone'
 HOME="$HA" "$CB/install.sh" > "$TMP/cx-second.out" 2>&1 || fail 'install.sh failed for the second clone'
-expect_link "$HA/.codex/AGENTS.md" "$CA/adapters/codex/AGENTS.md"
+expect_link "$HA/.codex/AGENTS.md" "$(cx_agents "$CA" "$HA")"
 expect_link "$HA/$DOT/skills/deslop" "$CA/skills/deslop"
 HOME="$HA" "$CB/install.sh" --adopt > "$TMP/cx-adopt.out" 2>&1 || fail 'install.sh --adopt failed'
-expect_link "$HA/.codex/AGENTS.md" "$CB/adapters/codex/AGENTS.md"
+expect_link "$HA/.codex/AGENTS.md" "$(cx_agents "$CB" "$HA")"
+if [[ "$CXMODE" == full ]]; then
+  check 'codex: adopted: the config names the new clone' grep -qF "$CB/" "$HA/.codex/config.toml"
+  check 'codex: adopted: the config names nothing of the old clone' bash -c '! grep -qF "$1/" "$2"' _ "$CA" "$HA/.codex/config.toml"
+fi
 expect_link "$HA/$DOT/skills/deslop" "$CB/skills/deslop"
 
 echo '== codex: a directory that cannot be written does not stop the root install'
@@ -1129,7 +1152,7 @@ else
   codex_root_done 'read-only skills' "$HS1" "$TMP/cx-ro-skills.out"
   check 'codex: read-only skills: one warning' test "$(grep -c 'WARN.*is not writable: skills not linked' "$TMP/cx-ro-skills.out")" = 1
   check 'codex: read-only skills: no per-skill line' bash -c '! grep -qF "$1/" "$2"' _ "$HS1/$DOT/skills" "$TMP/cx-ro-skills.out"
-  expect_link "$HS1/.codex/AGENTS.md" "$CX/adapters/codex/AGENTS.md"
+  expect_link "$HS1/.codex/AGENTS.md" "$(cx_agents "$CX" "$HS1")"
   codex_not_installed 'read-only skills' "$TMP/cx-ro-skills.out"
 
   ln -s "$CX/skills/deslop" "$HS1/$DOT/skills/deslop"
@@ -1246,6 +1269,49 @@ codex_run "$HV1" "$TMP/cx-private.out" || fail 'codex install failed beside a pr
 # Then
 check 'codex: private repo: its AGENTS.md link stays' test "$(readlink "$HV1/.codex/AGENTS.md")" = "$HV1/dots/adapters/codex/AGENTS.md"
 expect_link "$HV1/$DOT/skills/deslop" "$CX/skills/deslop"
+}
+CXMODE=full
+codex_sections
+# A python that cannot import tomllib and is otherwise the real one.
+mkdir -p "$TMP/nopy"
+REAL_PYTHON=$(python3 -c 'import sys; print(sys.executable)')
+for name in python3 python3.11 python3.12 python3.13 python3.14; do
+  printf '#!/bin/sh\ncase "$*" in *"import tomllib"*) exit 1 ;; esac\nexec "%s" "$@"\n' "$REAL_PYTHON" > "$TMP/nopy/$name"
+  chmod +x "$TMP/nopy/$name"
+done
+FULL_PATH="$PATH"
+export PATH="$TMP/nopy:$PATH"
+CXMODE=nopython
+CDX_PYTHON='' codex_sections
+export PATH="$FULL_PATH"
+
+echo '== codex: the private store arrives later in the same install, then moves with --adopt'
+CXMODE=full
+HK1="$TMP/codex-store"
+make_home "$HK1"
+mkdir -p "$HK1/.codex" "$HK1/.config/mnemosyne" "$HK1/Code/b"
+echo "$TMP/private.git" > "$HK1/.config/mnemosyne/private-url"
+KA=$(cd "$HK1/Code/shell/mnemosyne" && pwd -P)
+git -C "$ROOT" ls-files -co --exclude-standard -z | (cd "$ROOT" && cpio -pdm0 "$HK1/Code/b" 2>/dev/null)
+KB2=$(cd "$HK1/Code/b" && pwd -P)
+# Given
+# setup above: the store is absent until kb/install.sh, which runs after the Codex adapter, clones it
+# When
+HOME="$HK1" "$KA/install.sh" > "$TMP/store1.out" 2>&1 || fail 'install.sh failed with a private-url and a Codex home'
+cp "$HK1/.codex/config.toml" "$TMP/store1.toml" || fail 'no config.toml after the fresh install'
+HOME="$HK1" "$KA/install.sh" > "$TMP/store2.out" 2>&1 || fail 'second install.sh failed with a private store'
+# Then
+check 'codex: store: kb/private was cloned' test -f "$KA/kb/private/note.md"
+check 'codex: store: the config names the store' grep -qF "$KA/kb/private" "$TMP/store1.toml"
+check 'codex: store: a rerun leaves config.toml' cmp "$TMP/store1.toml" "$HK1/.codex/config.toml"
+# When
+HOME="$HK1" "$KB2/install.sh" --adopt > "$TMP/store3.out" 2>&1 || fail 'install.sh --adopt failed with a private store'
+cp "$HK1/.codex/config.toml" "$TMP/store3.toml"
+HOME="$HK1" "$KB2/install.sh" > "$TMP/store4.out" 2>&1 || fail 'install.sh failed after --adopt'
+# Then
+check 'codex: store: moved to the new clone' test -f "$KB2/kb/private/note.md"
+check 'codex: store: the config names the new store' grep -qF "$KB2/kb/private" "$TMP/store3.toml"
+check 'codex: store: a rerun after --adopt leaves config.toml' cmp "$TMP/store3.toml" "$HK1/.codex/config.toml"
 
 echo '== codex and opencode: a missing overlay stops the root install before either'
 HV2="$TMP/codex-no-overlay"

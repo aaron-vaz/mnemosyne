@@ -27,6 +27,11 @@ Home of the AI agent setup: harness-neutral instructions (`global/`), a knowledg
 | Change global instructions | [docs/runbooks.md#edit-global-instructions](docs/runbooks.md#edit-global-instructions) |
 | Add a workspace root to the repo index (`~/.claude/_index/`, per machine) | [docs/runbooks.md#add-a-workspace-root-to-the-repo-index](docs/runbooks.md#add-a-workspace-root-to-the-repo-index) |
 | Add a private overlay (extra skills, rules, settings, excludes) | [docs/runbooks.md#add-a-private-overlay](docs/runbooks.md#add-a-private-overlay) |
+| Add a Codex overlay delta | [docs/runbooks.md#add-a-codex-overlay-delta](docs/runbooks.md#add-a-codex-overlay-delta) |
+| Install or update the Codex config | [docs/runbooks.md#install-or-update-the-codex-config](docs/runbooks.md#install-or-update-the-codex-config) |
+| Check the Codex setup | [docs/runbooks.md#check-the-codex-setup](docs/runbooks.md#check-the-codex-setup) |
+| Switch from an old generated Codex install, and back | [docs/runbooks.md#switch-from-an-old-generated-install](docs/runbooks.md#switch-from-an-old-generated-install) |
+| Add an agent | [docs/runbooks.md#add-an-agent](docs/runbooks.md#add-an-agent) |
 | Add or change a Claude Code hook | [docs/runbooks.md#add-or-change-a-claude-code-hook](docs/runbooks.md#add-or-change-a-claude-code-hook) |
 | Change Claude Code config, agents or rules | [adapters/claude/AGENTS.md](adapters/claude/AGENTS.md) |
 | Change a Claude Code mod (subagent rows, the health row and `/mnemosyne` pane) | [docs/runbooks.md#change-a-claude-code-mod](docs/runbooks.md#change-a-claude-code-mod) |

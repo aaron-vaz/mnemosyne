@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 #
-# Codex CLI links. Usage: install.sh [--dry-run]
+# Codex CLI install. Usage: install.sh [--dry-run] [--links-only] [--replace-generated | --restore-generated]
 # Run by the repo-root install.sh; safe to run on its own.
+#   --links-only          render and link, leave config.toml alone; exit 1 unless the hooks and the rules are in place
+#   --replace-generated   record the links of the old generated layout, then replace them
+#   --restore-generated   put the recorded links and config.toml back
 
 set -euo pipefail
 
@@ -13,12 +16,27 @@ CODEX_SRC="$ROOT/adapters/codex"
 CODEX_DIR="${CODEX_HOME:-$HOME/.codex}"
 # Codex's user skills dir. Other tools share it, so each skill gets its own link.
 SKILLS_DIR="$HOME/.agents/skills"
+export MNEMOSYNE_CODEX_STATE="${MNEMOSYNE_CODEX_STATE:-$CONFIG_DIR/state/codex}"
+STATE="${MNEMOSYNE_CODEX_STATE%/}"
+OUT="$STATE/out"
+RECORD="$STATE/replaced-links.tsv"
+TAB=$'\t'
 # shellcheck source=/dev/null
 source "$ROOT/kb/clone.sh"
+# shellcheck source=/dev/null
+source "$ROOT/adapters/claude/overlay-lib.sh"
+# shellcheck source=/dev/null
+source "$CODEX_SRC/find-python.sh"
 
-DRY_RUN=0
+DRY_RUN=0 LINKS_ONLY=0 REPLACE=0 RESTORE=0 RECORDING=0
 for arg in "$@"; do
-  [[ "$arg" == --dry-run ]] && DRY_RUN=1
+  case "$arg" in
+    --dry-run) DRY_RUN=1 ;;
+    --links-only) LINKS_ONLY=1 ;;
+    --replace-generated) REPLACE=1 ;;
+    --restore-generated) RESTORE=1 ;;
+    *) echo "install.sh: unknown argument: $arg" >&2; exit 2 ;;
+  esac
 done
 [[ -n "${MNEMOSYNE_DRY_RUN:-}" && "${MNEMOSYNE_DRY_RUN}" != 0 ]] && DRY_RUN=1
 
@@ -31,75 +49,161 @@ failed () { INCOMPLETE=1; warn "$1"; }
 # The repo-root install.sh already warned once that another root owns the install; its children only report.
 other_root_note () { if [[ -n "${MNEMOSYNE_OWNER_ROOT+set}" ]]; then info "$1"; else warn "$1"; fi; }
 
-# Link $2 -> $1. Never replaces anything it did not create: a regular file or
-# directory, or a symlink to another target, is skipped with a warning.
 # True when $1 is another mnemosyne clone's link for the item $2 is (same path below the root).
 other_root_link () {
   local current="$1" src="$2" rel="${2#"$ROOT"/}"
   [[ "$current" != "$src" && "$current" == */"$rel" ]] && is_mnemosyne_root "${current%/"$rel"}"
 }
 
-# True when $1, the text of a dangling link, names a clone that is gone: this item's path below some root. No
-# old-default-dir rule: the skills dir is shared with other tools, so that rule would claim their dangling links.
-stale_clone_link () {
-  local current="$1" rel="${2#"$ROOT"/}"
-  [[ "$current" == */"$rel" ]]
+# True when $1, a link target, is below STATE/out, under any spelling of STATE.
+in_state_out () {
+  [[ "$1" == */out/* ]] || return 1
+  local state="${1%/out/*}"
+  [[ "$state/out" == "$OUT" || "$state" -ef "$STATE" ]]
 }
 
+# True when $1 is a link target of the old generated layout: <dir>/out/<item>, made by another generator.
+old_generated () {
+  [[ "$1" == /*/out/* ]] || return 1
+  ! in_state_out "$1" || return 1
+  local dir="${1%/out/*}"
+  [[ -f "$dir/out/.cdx-generated" || ( ! -e "$dir/out" && "$dir" == */codex ) ]]
+}
+
+# True when the link target $1 is ours to repoint. $2 is the item's path below a clone, empty when it has none.
+ours () {
+  ! in_state_out "$1" || return 0
+  [[ "$REPLACE" != 1 ]] || ! old_generated "$1" || return 0
+  [[ -n "$2" ]] || return 1
+  [[ "$1" == "$ROOT/$2" ]] || other_root_link "$1" "$ROOT/$2"
+}
+
+# Every link in the places this installer writes to.
+codex_links () {
+  local link
+  for link in "$CODEX_DIR"/* "$CODEX_DIR"/rules/* "$CODEX_DIR"/agents/* "$SKILLS_DIR"/*; do
+    [[ ! -L "$link" ]] || printf '%s\n' "$link"
+  done
+}
+
+# "path<TAB>target" of every link of the old generated layout.
+old_links () {
+  local link target
+  while IFS= read -r link; do
+    target=$(readlink "$link")
+    ! old_generated "$target" || printf '%s\t%s\n' "$link" "$target"
+  done < <(codex_links)
+}
+
+# Adds "path<TAB>target" rows from stdin to the record. The first row of a path wins, so a rerun keeps the original.
+record_rows () {
+  local tmp
+  (umask 077 && mkdir -p "$STATE")
+  tmp=$(mktemp "$RECORD.XXXXXX")
+  { [[ ! -f "$RECORD" ]] || cat "$RECORD"; cat; } | awk -F '\t' '!seen[$1]++' >"$tmp"
+  mv "$tmp" "$RECORD"
+}
+
+remove_link () { # link, what it is
+  if [[ "$DRY_RUN" == 1 ]]; then
+    info "would remove $2 $1"
+    return 0
+  fi
+  if ! rm "$1"; then
+    failed "could not remove $2 $1"
+    return 0
+  fi
+  info "removed $2 $1"
+}
+
+# Link $2 -> $1; $3 as in ours. Never replaces anything that is not ours: such an entry is skipped with a warning.
+# Fails when the link is not in place afterwards (in a dry run: would not be).
 link_one () {
-  local src="$1" dst="$2" current
+  local src="$1" dst="$2" rel="$3" current
   if [[ -L "$dst" ]]; then
     current=$(readlink "$dst")
     if [[ "$current" == "$src" ]]; then
       success "$dst: ok, already linked"
-    elif other_root_link "$current" "$src"; then
-      # Only the clone that owns the links may take them over from another clone.
-      if [[ "$OWNER_ROOT" != "$ROOT" ]]; then
-        other_root_note "$dst is a symlink to $current, another mnemosyne root, not $src; skipped"
-      elif [[ "$DRY_RUN" == 1 ]]; then
+    elif ours "$current" "$rel"; then
+      if [[ "$DRY_RUN" == 1 ]]; then
         info "would relink $dst -> $src (was $current)"
-      else
-        if ! ln -sfn "$src" "$dst"; then
-          failed "could not relink $dst -> $src (was $current)"
-          return 0
-        fi
-        success "$dst -> $src relinked (was $current)"
+        return 0
       fi
-    elif [[ ! -e "$dst" && ( -z "$OWNER_ROOT" || "$OWNER_ROOT" == "$ROOT" ) ]] && stale_clone_link "$current" "$src"; then
+      if ! ln -sfn "$src" "$dst"; then
+        failed "could not relink $dst -> $src (was $current)"
+        return 1
+      fi
+      success "$dst -> $src relinked (was $current)"
+    elif [[ -e "$dst" && "$dst" -ef "$src" ]]; then
+      success "$dst: ok, already the same file"
+    elif [[ ! -e "$dst" && -n "$rel" && -e "$ROOT/$rel" && "$current" == */"$rel" ]]; then
+      # A clone that is gone. The item's path must match: other tools share these dirs.
       if [[ "$DRY_RUN" == 1 ]]; then
         info "would replace dangling link $dst (was -> $current)"
-      else
-        if ! ln -sfn "$src" "$dst"; then
-          failed "could not replace dangling link $dst (was -> $current)"
-          return 0
-        fi
-        info "replaced dangling link $dst (was -> $current)"
+        return 0
       fi
+      if ! ln -sfn "$src" "$dst"; then
+        failed "could not replace dangling link $dst (was -> $current)"
+        return 1
+      fi
+      info "replaced dangling link $dst (was -> $current)"
     else
       warn "$dst is a symlink to $current, not $src; skipped"
+      return 1
     fi
     return 0
   fi
   if [[ -e "$dst" ]]; then
+    if [[ "$dst" -ef "$src" ]]; then
+      success "$dst: ok, already the same file"
+      return 0
+    fi
     warn "$dst exists and is not a symlink; skipped"
-    return 0
-  fi
-  if [[ -n "$OWNER_ROOT" && "$OWNER_ROOT" != "$ROOT" ]]; then
-    info "$dst is not linked: mnemosyne is installed from $OWNER_ROOT, not $ROOT"
-    return 0
+    return 1
   fi
   if [[ "$DRY_RUN" == 1 ]]; then
     info "would link $dst -> $src"
     return 0
   fi
+  # Before the link: a restore removes what a replace run added.
+  [[ "$RECORDING" != 1 ]] || printf '%s\t-\n' "$dst" | record_rows
   if ! ln -s "$src" "$dst"; then
     failed "could not link $dst -> $src"
-    return 0
+    return 1
   fi
   success "$dst -> $src linked"
 }
 
-owns_install () { [[ -z "$OWNER_ROOT" || "$OWNER_ROOT" == "$ROOT" ]]; }
+# link_one, after moving a plain file at $2 aside. $4 is added to the message about the move.
+link_over_file () {
+  local src="$1" dst="$2" rel="$3" note="${4:-}" backup="" status=0
+  if [[ -f "$dst" && ! -L "$dst" ]]; then
+    backup="$dst.pre-mnemosyne"
+    if [[ -e "$backup" || -L "$backup" ]]; then
+      backup="$backup.$(date +%Y%m%d%H%M%S)"
+    fi
+    if [[ "$DRY_RUN" == 1 ]]; then
+      info "would move existing $dst to $backup$note"
+      info "would link $dst -> $src"
+      return 0
+    fi
+    if ! mv "$dst" "$backup"; then
+      failed "could not move $dst to $backup: ${dst##*/} not linked"
+      return 1
+    fi
+    if [[ -n "$note" ]]; then warn "moved existing $dst to $backup$note"; else info "moved existing $dst to $backup"; fi
+  fi
+  link_one "$src" "$dst" "$rel" || status=1
+  # The link failed: Codex must not lose the file it had.
+  if [[ -n "$backup" && ! -e "$dst" && ! -L "$dst" ]]; then
+    if mv "$backup" "$dst"; then
+      info "moved $backup back to $dst"
+    else
+      failed "could not move $dst back: your file is at $backup"
+    fi
+  fi
+  return "$status"
+}
 
 # True when $1 exists (a dangling link included) and is not a directory.
 not_a_dir () { [[ ( -e "$1" || -L "$1" ) && ! -d "$1" ]]; }
@@ -114,48 +218,6 @@ inside_clone () {
     dir=$(dirname "$dir")
   done
   return 1
-}
-
-link_agents_md () {
-  local target="$CODEX_DIR/AGENTS.md" backup=""
-  if not_a_dir "$CODEX_DIR"; then
-    warn "$CODEX_DIR is not a directory: AGENTS.md not linked"
-    return 0
-  fi
-  if [[ ! -d "$CODEX_DIR" && "$DRY_RUN" != 1 ]] && owns_install; then
-    if ! mkdir -p "$CODEX_DIR"; then
-      failed "could not create $CODEX_DIR: AGENTS.md not linked"
-      return 0
-    fi
-  fi
-  if [[ -e "$CODEX_DIR/AGENTS.override.md" || -L "$CODEX_DIR/AGENTS.override.md" ]]; then
-    warn "$CODEX_DIR/AGENTS.override.md exists: Codex reads it instead of AGENTS.md"
-  fi
-  if [[ -f "$target" && ! -L "$target" ]] && owns_install; then
-    backup="$target.pre-mnemosyne"
-    if [[ -e "$backup" || -L "$backup" ]]; then
-      backup="$backup.$(date +%Y%m%d%H%M%S)"
-    fi
-    if [[ "$DRY_RUN" == 1 ]]; then
-      info "would move existing $target to $backup"
-      info "would link $target -> $CODEX_SRC/AGENTS.md"
-      return 0
-    fi
-    if ! mv "$target" "$backup"; then
-      failed "could not move $target to $backup: AGENTS.md not linked"
-      return 0
-    fi
-    info "moved existing $target to $backup"
-  fi
-  link_one "$CODEX_SRC/AGENTS.md" "$target"
-  # The link failed: Codex must not be left with no instruction file.
-  if [[ -n "$backup" && ! -e "$target" && ! -L "$target" ]]; then
-    if mv "$backup" "$target"; then
-      info "moved $backup back to $target"
-    else
-      failed "could not move $target back: your file is at $backup"
-    fi
-  fi
 }
 
 # The names of this repo's own skills: the tracked ones in a git clone, so a local or ignored skill stays out.
@@ -177,26 +239,127 @@ own_skills () {
   done
 }
 
-# One warning for the whole directory instead of one failed link per skill.
-report_unwritable () {
-  local name src dst pending=0
+# Makes $1 for links of kind $2; fails when it cannot hold them.
+usable_dir () {
+  if not_a_dir "$1"; then
+    warn "$1 is not a directory: $2 not linked"
+    return 1
+  fi
+  if [[ ! -d "$1" && "$DRY_RUN" != 1 ]] && ! mkdir -p "$1"; then
+    failed "could not create $1: $2 not linked"
+    return 1
+  fi
+}
+
+link_agents_md () { # source
+  usable_dir "$CODEX_DIR" AGENTS.md || return 0
+  if [[ -e "$CODEX_DIR/AGENTS.override.md" || -L "$CODEX_DIR/AGENTS.override.md" ]]; then
+    warn "$CODEX_DIR/AGENTS.override.md exists: Codex reads it instead of AGENTS.md"
+  fi
+  # A foreign link is the user's choice: warned, not counted against the install.
+  link_over_file "$1" "$CODEX_DIR/AGENTS.md" adapters/codex/AGENTS.md || true
+}
+
+# Sets HOOKS_OK and RULES_OK to 1 when the link is in place.
+link_hooks_and_rules () {
+  usable_dir "$CODEX_DIR" 'hooks and rules' || return 0
+  if link_over_file "$OUT/hooks.json" "$CODEX_DIR/hooks.json" "" ': its hooks no longer run'; then
+    HOOKS_OK=1
+  else
+    INCOMPLETE=1
+  fi
+  usable_dir "$CODEX_DIR/rules" rules || return 0
+  if inside_clone_dir "$CODEX_DIR/rules" rules; then return 0; fi
+  if link_one "$OUT/rules/default.rules" "$CODEX_DIR/rules/mnemosyne.rules" ""; then
+    RULES_OK=1
+  else
+    INCOMPLETE=1
+  fi
+}
+
+# True, with a note, when the directory $1 is inside a clone, so nothing is written there.
+inside_clone_dir () {
+  [[ -d "$1" ]] || return 1
+  inside_clone "$1" || return 1
+  info "$1 is inside a mnemosyne clone: $2 not linked"
+}
+
+link_agents () {
+  local agent
+  [[ -n "$(find "$BUILT/agents" -name '*.toml' 2>/dev/null)" ]] || return 0
+  usable_dir "$CODEX_DIR/agents" agents || return 0
+  if inside_clone_dir "$CODEX_DIR/agents" agents; then return 0; fi
+  for agent in "$BUILT"/agents/*.toml; do
+    link_one "$OUT/agents/${agent##*/}" "$CODEX_DIR/agents/${agent##*/}" "" || true
+  done
+}
+
+# The "skills/<name>" style entries of every overlay's exclude files.
+codex_excludes () {
+  local overlay harness line
+  while IFS= read -r overlay; do
+    for harness in claude codex; do
+      [[ -f "$overlay/adapters/$harness/exclude" ]] || continue
+      while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%%#*}"
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line%"${line##*[![:space:]]}"}"
+        [[ -z "$line" ]] || printf '%s\n' "$line"
+      done < "$overlay/adapters/$harness/exclude"
+    done
+  done < <(overlay_list)
+}
+
+# "name<TAB>source" of every skill to link: this repo's own, then the rendered ones when BUILT is set.
+skill_rows () {
+  local name excluded linked=$'\n' entry
+  excluded=$'\n'$(codex_excludes)$'\n'
   while IFS= read -r name; do
     [[ -n "$name" && -d "$ROOT/skills/$name" ]] || continue
-    src="$ROOT/skills/$name" dst="$SKILLS_DIR/$name"
+    [[ "$excluded" != *$'\n'"skills/$name"$'\n'* ]] || continue
+    linked="$linked$name"$'\n'
+    printf '%s\t%s\n' "$name" "$ROOT/skills/$name"
+  done < <(own_skills)
+  [[ -n "$BUILT" ]] || return 0
+  for entry in "$BUILT"/agents-skills/*; do
+    name="${entry##*/}"
+    [[ ( -e "$entry" || -L "$entry" ) && "$linked" != *$'\n'"$name"$'\n'* ]] || continue
+    printf '%s\t%s\n' "$name" "$OUT/agents-skills/$name"
+  done
+}
+
+# Removes our direct link to an own skill that an overlay now excludes and that no rendered skill replaces.
+remove_excluded_skills () { # the rows that are linked
+  local entry name link
+  while IFS= read -r entry; do
+    [[ "$entry" == skills/?* ]] || continue
+    name="${entry#skills/}"
+    link="$SKILLS_DIR/$name"
+    [[ -L "$link" && $'\n'"$1" != *$'\n'"$name$TAB"* ]] || continue
+    ! in_state_out "$(readlink "$link")" || continue
+    ! ours "$(readlink "$link")" "skills/$name" || remove_link "$link" 'link to the excluded skill'
+  done < <(codex_excludes)
+}
+
+# One warning for the whole directory instead of one failed link per skill.
+report_unwritable () { # rows
+  local name src pending=0
+  while IFS="$TAB" read -r name src; do
+    [[ -n "$name" ]] || continue
     # A dry probe first: link_one must not try to write here, and only an entry it would write is pending.
-    if [[ "$(DRY_RUN=1; link_one "$src" "$dst" 2>&1)" == *' ] would '* ]]; then
+    if [[ "$(DRY_RUN=1; link_one "$src" "$SKILLS_DIR/$name" "skills/$name" 2>&1)" == *' ] would '* ]]; then
       pending=1
     else
-      link_one "$src" "$dst"
+      link_one "$src" "$SKILLS_DIR/$name" "skills/$name" || true
     fi
-  done < <(own_skills)
+  done <<<"$1"
   if [[ "$pending" == 1 ]]; then
     failed "$SKILLS_DIR is not writable: skills not linked"
   fi
 }
 
 link_skills () {
-  local agents_dir link name target unwritable=0
+  local agents_dir rows name src unwritable=0 link target
   agents_dir=$(dirname "$SKILLS_DIR")
   if is_mnemosyne_root "$agents_dir"; then
     info "$agents_dir is a mnemosyne clone: skills not linked; rerun install.sh once that clone is gone"
@@ -210,59 +373,232 @@ link_skills () {
     info "$SKILLS_DIR is inside a mnemosyne clone: skills not linked"
     return 0
   fi
-  if [[ ! -d "$SKILLS_DIR" && "$DRY_RUN" != 1 ]] && owns_install; then
+  if [[ ! -d "$SKILLS_DIR" && "$DRY_RUN" != 1 ]]; then
     if ! mkdir -p "$SKILLS_DIR"; then
       failed "could not create $SKILLS_DIR: skills not linked"
       return 0
     fi
   fi
-
-  if [[ -d "$SKILLS_DIR" && ( ! -w "$SKILLS_DIR" || ! -x "$SKILLS_DIR" ) ]] && owns_install; then
+  if [[ -d "$SKILLS_DIR" && ( ! -w "$SKILLS_DIR" || ! -x "$SKILLS_DIR" ) ]]; then
     unwritable=1
   fi
+  rows=$(skill_rows)
 
   # links to our skills that no longer exist
-  if owns_install; then
-    for link in "$SKILLS_DIR"/*; do
-      [[ -L "$link" && ! -e "$link" ]] || continue
-      target=$(readlink "$link")
-      [[ "$target" == "$ROOT/skills/"* && "${target#"$ROOT/skills/"}" != */* ]] || continue
-      if [[ "$unwritable" == 1 ]]; then
-        failed "could not remove dangling link $link: $SKILLS_DIR is not writable"
-      elif [[ "$DRY_RUN" == 1 ]]; then
-        info "would remove dangling link $link"
-      else
-        if ! rm "$link"; then
-          failed "could not remove dangling link $link"
-          continue
-        fi
-        info "removed dangling link $link"
-      fi
-    done
-  fi
+  for link in "$SKILLS_DIR"/*; do
+    [[ -L "$link" && ! -e "$link" ]] || continue
+    target=$(readlink "$link")
+    [[ "$target" == "$ROOT/skills/"* && "${target#"$ROOT/skills/"}" != */* ]] || continue
+    # A rendered skill of the same name takes the link over.
+    [[ $'\n'"$rows" != *$'\n'"${link##*/}$TAB"* ]] || continue
+    if [[ "$unwritable" == 1 ]]; then
+      failed "could not remove dangling link $link: $SKILLS_DIR is not writable"
+    else
+      remove_link "$link" 'dangling link'
+    fi
+  done
 
   if [[ "$unwritable" == 1 ]]; then
-    report_unwritable
+    report_unwritable "$rows"
     return 0
   fi
-
-  while IFS= read -r name; do
-    [[ -n "$name" && -d "$ROOT/skills/$name" ]] || continue
-    link_one "$ROOT/skills/$name" "$SKILLS_DIR/$name"
-  done < <(own_skills)
+  remove_excluded_skills "$rows"
+  while IFS="$TAB" read -r name src; do
+    [[ -n "$name" ]] || continue
+    link_one "$src" "$SKILLS_DIR/$name" "skills/$name" || true
+  done <<<"$rows"
 }
 
+# Drops links into STATE/out to items that the render no longer has.
+prune_rendered () {
+  local link target
+  while IFS= read -r link; do
+    target=$(readlink "$link")
+    in_state_out "$target" || continue
+    [[ ! -e "$BUILT/${target##*/out/}" && ! -L "$BUILT/${target##*/out/}" ]] || continue
+    remove_link "$link" 'dangling link'
+  done < <(codex_links)
+}
+
+# The hooks and the rules link resolve to the rendered files.
+guards_in_place () {
+  [[ "$CODEX_DIR/hooks.json" -ef "$OUT/hooks.json" && "$CODEX_DIR/rules/mnemosyne.rules" -ef "$OUT/rules/default.rules" ]]
+}
+
+activate () { # extra args
+  "$PY" -I -B "$CODEX_SRC/activate.py" --root "$ROOT" --home "$HOME" --codex-home "$CODEX_DIR" --state "$STATE" "$@"
+}
+
+# Renders into $BUILT: STATE/out, or a temporary directory in a dry run.
+render () {
+  BUILT="$OUT"
+  if [[ "$DRY_RUN" == 1 ]]; then
+    SCRATCH=$(mktemp -d)
+    BUILT="$SCRATCH/out"
+  fi
+  "$CODEX_SRC/build.sh" --out "$BUILT" >/dev/null
+}
+
+install_fallback () {
+  local kept=""
+  link_agents_md "$CODEX_SRC/AGENTS.md"
+  link_skills
+  # An earlier full install keeps its guards: a Python that is not found must not remove them.
+  if [[ -L "$CODEX_DIR/hooks.json" ]] && in_state_out "$(readlink "$CODEX_DIR/hooks.json")"; then
+    kept='; those of an earlier install stay as they are'
+  fi
+  warn "no Python 3.11 or newer found (set CDX_PYTHON): hooks, rules, agents and config.toml are not installed$kept"
+}
+
+install_full () {
+  local old="$1" link
+  if ! render; then
+    failed 'the Codex config was not rendered (see above): the earlier links and config.toml are kept'
+    # Without an earlier render Codex still gets instructions; old links are not touched.
+    BUILT=""
+    if [[ -z "$old" && ! -f "$OUT/AGENTS.md" ]]; then
+      link_agents_md "$CODEX_SRC/AGENTS.md"
+      link_skills
+    fi
+    return 0
+  fi
+  if [[ "$REPLACE" == 1 && "$DRY_RUN" != 1 && ( -n "$old" || -f "$RECORD" ) ]]; then
+    RECORDING=1
+    [[ -z "$old" ]] || printf '%s\n' "$old" | record_rows
+  fi
+  link_agents_md "$OUT/AGENTS.md"
+  # Without the Codex home, a mkdir of a directory below it would create the home after all.
+  if [[ -d "$CODEX_DIR" || "$DRY_RUN" == 1 ]]; then
+    link_hooks_and_rules
+    link_agents
+  fi
+  link_skills
+  if [[ "$REPLACE" == 1 ]]; then
+    # What was not relinked above has no successor at the same path.
+    while IFS="$TAB" read -r link _; do
+      [[ -z "$link" ]] || [[ "$DRY_RUN" == 1 ]] || ! old_generated "$(readlink "$link" 2>/dev/null)" \
+        || remove_link "$link" 'old generated link'
+    done <<<"$old"
+  fi
+  prune_rendered
+  [[ "$LINKS_ONLY" != 1 ]] || return 0
+  if [[ "$DRY_RUN" != 1 ]] && ! guards_in_place; then
+    HOOKS_OK=0
+  fi
+  if [[ "$HOOKS_OK" != 1 || "$RULES_OK" != 1 ]]; then
+    failed 'config.toml not written: it needs both the hooks and the rules link'
+    return 0
+  fi
+  if [[ "$DRY_RUN" == 1 ]]; then
+    activate --out "$BUILT" --dry-run || failed 'config.toml cannot be merged (see above)'
+  else
+    activate --out "$BUILT" || failed 'config.toml not written (see above)'
+  fi
+}
+
+# Puts back what --replace-generated recorded. A real file that has appeared since is never overwritten.
+restore_links () { # sets LEFT to the rows that stay in the record
+  local path target current link
+  LEFT=""
+  while IFS="$TAB" read -r path target; do
+    current=""
+    [[ ! -L "$path" ]] || current=$(readlink "$path")
+    if [[ "$target" == - ]]; then
+      [[ -n "$current" ]] || continue
+      if in_state_out "$current" || [[ "$current" == "$ROOT/"* ]]; then
+        remove_link "$path" 'added link'
+      fi
+    elif [[ "$current" == "$target" ]]; then
+      continue
+    elif [[ ( -n "$current" && "$current" != "$ROOT/"* ) && ! $(in_state_out "$current" && echo y) ]] \
+      || [[ -z "$current" && -e "$path" ]]; then
+      warn "$path is not ours any more; left alone (it pointed at $target)"
+      LEFT="$LEFT$path$TAB$target"$'\n'
+    elif [[ "$DRY_RUN" == 1 ]]; then
+      info "would restore $path -> $target"
+    elif mkdir -p "$(dirname "$path")" && ln -sfn "$target" "$path"; then
+      success "$path -> $target restored"
+    else
+      failed "could not restore $path -> $target"
+      LEFT="$LEFT$path$TAB$target"$'\n'
+    fi
+  done <"$RECORD"
+  # Our other links would leave two sets of rules and hooks active.
+  while IFS= read -r link; do
+    ! in_state_out "$(readlink "$link")" || remove_link "$link" 'added link'
+  done < <(codex_links)
+}
+
+restore_generated () {
+  local dry=()
+  if [[ ! -s "$RECORD" ]]; then
+    info "no replaced links are recorded in $RECORD: nothing to restore"
+    return 0
+  fi
+  [[ "$DRY_RUN" != 1 ]] || dry=(--dry-run)
+  restore_links
+  # The record stays whole until config.toml is dealt with, so a rerun can finish.
+  if ! PY=$(codex_python); then
+    failed 'no Python 3.11 or newer found (set CDX_PYTHON): config.toml not restored'
+    return 0
+  fi
+  if ! activate --restore ${dry[@]+"${dry[@]}"}; then
+    failed 'config.toml not restored (see above)'
+    return 0
+  fi
+  [[ "$DRY_RUN" != 1 ]] || return 0
+  if [[ -n "$LEFT" ]]; then
+    printf '%s' "$LEFT" >"$RECORD"
+  else
+    rm -f "$RECORD"
+  fi
+}
+
+finish () {
+  if [[ "$INCOMPLETE" == 1 ]]; then
+    warn 'codex configuration not fully installed (see above)'
+  else
+    success "codex configuration ${1:-installed}"
+  fi
+  # The launcher relies on this status.
+  if [[ "$LINKS_ONLY" == 1 && "$DRY_RUN" != 1 ]] && ! guards_in_place; then
+    exit 1
+  fi
+  exit 0
+}
+
+HOOKS_OK=0 RULES_OK=0 BUILT="" SCRATCH="" PY=""
+trap '[[ -z "$SCRATCH" ]] || rm -rf "$SCRATCH"' EXIT
+
 echo ''
-if [[ ! -d "$CODEX_DIR" ]] && ! command -v codex >/dev/null 2>&1; then
+if [[ "$RESTORE" != 1 && ! -d "$CODEX_DIR" ]] && ! command -v codex >/dev/null 2>&1; then
   info 'codex not set up, skipped'
+  # The launcher takes status 0 to mean the hooks and rules are in place.
+  [[ "$LINKS_ONLY" != 1 ]] || exit 1
+  exit 0
+fi
+if [[ -n "$OWNER_ROOT" && "$OWNER_ROOT" != "$ROOT" ]]; then
+  other_root_note "codex left alone: mnemosyne is installed from $OWNER_ROOT, not $ROOT"
+  [[ "$LINKS_ONLY" != 1 ]] || guards_in_place || exit 1
   exit 0
 fi
 info 'setting up codex'
-link_agents_md
-link_skills
-
-if [[ "$INCOMPLETE" == 1 ]]; then
-  warn 'codex configuration not fully installed (see above)'
-else
-  success 'codex configuration installed'
+if [[ "$RESTORE" == 1 ]]; then
+  restore_generated
+  finish restored
 fi
+
+# Before anything is linked: beside old generated links a run changes nothing.
+old=$(old_links)
+if [[ -n "$old" && "$REPLACE" != 1 ]]; then
+  failed "links of an older generated Codex config are in place (${old%%$'\n'*}): all left alone, config.toml not written. To switch: $CODEX_SRC/install.sh --replace-generated"
+  finish
+fi
+if PY=$(codex_python); then
+  install_full "$old"
+elif [[ -n "$old" ]]; then
+  failed 'no Python 3.11 or newer found (set CDX_PYTHON): the old generated links are left in place'
+else
+  install_fallback
+fi
+finish

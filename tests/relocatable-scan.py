@@ -54,12 +54,15 @@ THROWAWAY_HOME = re.compile(r'\$HOME/\.agents|~/\.agents')
 CODEX_SKILLS_FILES = (
     "adapters/codex/install.sh",
     "adapters/codex/AGENTS.md",
+    "adapters/codex/doctor.sh",
+    "adapters/codex/tests/doctor/run.sh",
+    "adapters/codex/preamble.md",
     "adapters/codex/README.md",
     "adapters/opencode/README.md",
     "README.md",
     "docs/runbooks.md",
 )
-CODEX_SKILLS = re.compile(r'(?:\$HOME"?|~)/\%sagents/skills(?![-\w]|\.\w)' % DOT)
+CODEX_SKILLS = re.compile(r'(?:\$H(?:OME)?"?|~)/\%sagents/skills(?![-\w]|\.\w)' % DOT)
 
 
 def exempt_spans(path, raw):

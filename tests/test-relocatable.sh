@@ -133,6 +133,9 @@ expect_hit 'AGENTS.md' "Skills go to ~/$DOT/skills."
 expect_hit 'adapters/codex/install.sh' "ls ~/$DOT/kb"
 expect_hit 'adapters/codex/install.sh' "cp ~/$DOT/skills/a ~/$DOT/kb/"
 expect_hit 'adapters/codex/install.sh' "d=\"\$HOME/$DOT/skills-x\""
+mkdir -p "$SCAN_DIR/adapters/codex/tests/doctor"
+expect_clean 'adapters/codex/tests/doctor/run.sh' "d=\"\$H/$DOT/skills\""
+expect_hit 'adapters/codex/tests/doctor/run.sh' "d=\"\$H/$DOT/kb\""
 SCAN_CRASH_RC=0
 (cd "$SCAN_DIR" && printf 'dir with space\0' | python3 -I "$ROOT/tests/relocatable-scan.py") > /dev/null 2>&1 || SCAN_CRASH_RC=$?
 check 'a scanner that crashes exits non-zero (the suite would fail)' test "$SCAN_CRASH_RC" -ne 0
@@ -286,9 +289,11 @@ check 'codex: nothing is removed' test -z "$(comm -23 <(printf '%s\n' "$ENTRIES_
 check 'codex: skill links are added' test -n "$ADDED"
 BAD_ADDED=""
 while IFS= read -r entry; do
-  [[ "$entry" == "$DOT/skills/"* && -L "$H7/$entry" && "$(readlink "$H7/$entry")" == "$REAL7/skills/${entry##*/}" ]] || BAD_ADDED="$BAD_ADDED $entry"
+  target=""
+  [[ "$entry" != "$DOT/skills/"* || ! -L "$H7/$entry" ]] || target=$(readlink "$H7/$entry")
+  [[ "$target" == "$REAL7/skills/${entry##*/}" || "$target" == "$H7/.config/mnemosyne/state/codex/out/agents-skills/${entry##*/}" ]] || BAD_ADDED="$BAD_ADDED $entry"
 done <<< "$ADDED"
-check 'codex: every addition is a link to a skill of the clone' test -z "$BAD_ADDED"
+check 'codex: every addition is a link to a skill of the clone or to a rendered one' test -z "$BAD_ADDED"
 
 echo '== a Codex home on a machine whose clone is still at the default dir: its skills dir gets nothing'
 H8="$BASE/codex-old-clone"
@@ -302,7 +307,8 @@ check 'old clone: its skills dir is unchanged' test "$SKILLS_BEFORE" = "$(skills
 check 'old clone: the install says why' grep -q 'is a mnemosyne clone: skills not linked' "$BASE/install-8.out"
 in_home "$H8" "$H8/Code/new/install.sh" --adopt > "$BASE/install-8b.out" 2>&1 || fail 'install.sh --adopt failed for the old clone with a Codex home'
 check 'old clone, adopted: its skills dir is unchanged' test "$SKILLS_BEFORE" = "$(skills8)"
-check 'old clone, adopted: AGENTS.md links into the new clone' test "$(readlink "$H8/.codex/AGENTS.md")" = "$(cd "$H8/Code/new" && pwd -P)/adapters/codex/AGENTS.md"
+check 'old clone, adopted: AGENTS.md links into the render' test "$(readlink "$H8/.codex/AGENTS.md")" = "$H8/.config/mnemosyne/state/codex/out/AGENTS.md"
+check 'old clone, adopted: the render names the new clone' grep -qF "$(cd "$H8/Code/new" && pwd -P)/" "$H8/.codex/config.toml"
 
 echo '== the default layout (a clone next to the dotfiles repo)'
 H2="$BASE/mac"

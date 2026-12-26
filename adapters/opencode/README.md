@@ -108,7 +108,7 @@ ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --tag <tag> --br
 
 Each shared skill is a relative link to `../../../skills/<name>`, the source that every harness shares. Edit it there. `tests/test-install.sh` fails when a tracked shared skill has no link.
 
-OpenCode also scans `~/.agents/skills`, where the [Codex adapter](../codex/README.md) links the shared skills. OpenCode keys skills by ID, so it lists each one once, and the copy in `~/.config/opencode/skills` wins.
+OpenCode also scans `~/.agents/skills`, where the [Codex adapter](../codex/README.md) links the shared skills and its overlay, language and plugin skills. OpenCode keys skills by ID, so it lists each one once, and the copy in `~/.config/opencode/skills` wins.
 
 `extra-skills/` holds `jvm` and `react-best-practices`. No installer links it. `jvm` also exists in `skills/` with different content, so linking it would collide. To use one, copy or link it by hand, for example:
 

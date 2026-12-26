@@ -26,11 +26,11 @@ What the installer links, for each harness that is present:
 - Claude Code (`~/.claude`): `CLAUDE.md`, `persona.md`, `settings.json`, `mcp.json`, `README.md`, `agents`, `hooks`, `rules`, `references`, `scripts`, `startup`, `tests`, `workflows`, `skills` and `kb`, plus `~/.mcp.json`. It also creates the empty `sessions`, `learnings`, `logs`, `ideas` and `costs` directories, and installs the hooks plugin `mnemosyne@mnemosyne` with the `claude` CLI (a warning when `claude` is not on `PATH`; `MNEMOSYNE_CLAUDE_BIN` names another binary). After the hooks plugin it installs the mods `mnemosyne-agents` and `mnemosyne-health` (a failure only warns) and deletes the cache of the removed subagent tracker, `${CLAUDE_CONFIG_DIR:-~/.claude}/state/subagents`. A clone that does not own the install installs neither and deletes nothing: it only reports.
 - The unattended reviewer job, for the owning clone: a launchd agent on macOS or a systemd user timer on Linux, both running `kb-learn run --if-due` through the stable symlink. It does nothing without the reviewer token file. See [Schedule the reviewer](#schedule-the-reviewer).
 - OpenCode (`~/.config/opencode`): `AGENTS.md`, `settings.json`, `opencode.jsonc`, `plugins/mnemosyne`, `skills`, `snippet` and `learnings`. A real `skills` directory gets one link per skill. `agents.d` and `extra-skills` are not linked. The plugin and `opencode.jsonc` need OpenCode 2 (tested with 2.6.7); update OpenCode before you rerun `install.sh`. OpenCode reads the KB through `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh`; `kb/install.sh` also links it to `~/.opencode/kb` when that directory exists.
-- Codex (`${CODEX_HOME:-$HOME/.codex}`): `AGENTS.md` in the Codex home, and one link per tracked skill in `~/.agents/skills`. See [adapters/codex/README.md](../adapters/codex/README.md).
+- Codex (`${CODEX_HOME:-$HOME/.codex}`): `AGENTS.md`, `hooks.json`, the rules file and the agents in the Codex home, one link per skill in `~/.agents/skills`, and a merged `config.toml`. See [adapters/codex/README.md](../adapters/codex/README.md).
 
 Pitfalls:
 
-- It is idempotent. It never overwrites or deletes a foreign file or link: a conflict is skipped with a warning. An existing OpenCode `AGENTS.md` or `settings.json` that is a plain file is moved aside as `<name>.pre-mnemosyne` first. An existing OpenCode `opencode.jsonc` or regular `opencode.json` is never moved (see [adapters/opencode/README.md](../adapters/opencode/README.md)). A plain Codex `AGENTS.md` is moved aside too, with a timestamp suffix when that name is taken.
+- It is idempotent. It never overwrites or deletes a foreign file or link: a conflict is skipped with a warning. An existing OpenCode `AGENTS.md` or `settings.json` that is a plain file is moved aside as `<name>.pre-mnemosyne` first. An existing OpenCode `opencode.jsonc` or regular `opencode.json` is never moved (see [adapters/opencode/README.md](../adapters/opencode/README.md)). A plain Codex `AGENTS.md` or `hooks.json` is moved aside too, with a timestamp suffix when that name is taken.
 - There is no `~/.claude/AGENTS.md` link on purpose. Claude Code also loads `.claude/AGENTS.md` from every ancestor directory including `~`, and `CLAUDE.md` already imports the global file, so the link made it load twice. The installer warns when one exists and leaves it.
 - Claude Code is skipped when `~/.claude` does not exist, and OpenCode when neither `~/.config/opencode` nor the `opencode` command exists, and Codex when neither the Codex home nor the `codex` command exists. Start the harness once, then rerun the installer.
 - Without `~/.config/mnemosyne/private-url` the private store is skipped with a warning.
@@ -112,6 +112,7 @@ The session-start sync already fast-forwards the clone and the private store, so
    ```
 
 4. Verify: `install.sh` ends with `mnemosyne installed` and no `WARN`. `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/audit-kb.sh` ends with a summary; exit 1 means `MISSING METADATA` or `DUPLICATE SLUG` to fix.
+5. With Codex: run `/hooks` and trust the hooks again when `hooks.json` changed.
 
 Pitfalls:
 
@@ -129,7 +130,7 @@ What runs when:
 
 - The SessionStart hook `adapters/claude/hooks/kb-sync-poke.sh` fires on `startup` and `resume` and starts `kb/mnemosyne sync` detached. It prints nothing and never blocks.
 - A run happens at most every 30 minutes per machine. A run inside the interval, or while another run holds the lock, prints `sync: throttled` or `sync: busy` and writes nothing.
-- OpenCode and Codex have no session-start hook here. On them, run `kb/mnemosyne sync` by hand or from a shell profile.
+- OpenCode has no session-start hook here, and the Codex hooks leave out the sync. On both, run `kb/mnemosyne sync` by hand or from a shell profile.
 
 What a run does to each repo:
 
@@ -228,6 +229,7 @@ For a machine on the old layout: `~/.agents` a plain directory and the configs l
 
 Pitfalls:
 
+- On a machine with Codex, the cutover also records the Codex links and `config.toml`. `rollback.sh` removes the links it made and puts `config.toml` back, unless the file changed since the install.
 - Nothing is deleted. The old `~/.agents` moves to `~/.agents.pre-move-<timestamp>`, per-machine state is copied into the clone, and the retargeted links are recorded in the meta directory. <!-- legacy ~/.agents -->
 - On a verify failure the script prints the rollback command and exits non-zero. It does not roll back by itself.
 - `rollback.sh` moves the new `~/.agents` to `~/.agents.failed-<timestamp>` and restores the backup. It refuses if the backup is gone. <!-- legacy ~/.agents -->
@@ -274,8 +276,15 @@ Pitfalls:
 2. Installer-managed skills (`aws-*`, `amazon-bedrock`, `launch-with-aws`, `signing-in-to-aws`, `synced/`, `.trash/`) share `skills/` but are ignored by name in `.gitignore`. Add any new installer-written skill name there.
 3. On Linux, run `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/install.sh` so `adapters/claude/link-skills.sh` links it. On macOS the whole `skills` directory is one link, so Claude Code needs nothing more, unless `~/.claude/skills` is a real directory (an [overlay](#add-a-private-overlay) makes it one): then rerun `install.sh` there too.
 4. The OpenCode installer links `adapters/opencode/skills/`. Every tracked skill in `skills/` needs a relative link there, or `tests/test-install.sh` fails: `ln -s ../../../skills/<name> adapters/opencode/skills/<name>`. Do not copy it: copies drift. OpenCode-only skills are real directories there. On a machine where `~/.config/opencode/skills` is a real directory, rerun `install.sh` to link a new skill. Nothing links `adapters/opencode/extra-skills/`: its `jvm` shares a name with one in `adapters/opencode/skills/`, so link one by hand if you need it (see `adapters/opencode/README.md`).
-5. Codex: after the skill is tracked, rerun `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/install.sh` on every OS. It links `~/.agents/skills/<name>`.
+5. Codex: after the skill is tracked, rerun `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/install.sh` on every OS (the `cdx` launcher also relinks on start). It links `~/.agents/skills/<name>`.
 6. Verify: `bash tests/test-gitignore.sh`, `bash tests/test-install.sh`, `ls ~/.claude/skills/<name>/SKILL.md` and, with Codex set up, `ls ~/.agents/skills/<name>/SKILL.md`.
+
+## Add an agent
+
+1. Create `adapters/claude/agents/<name>.md` with `name` (same as the file name), `description` and `model` in the frontmatter. Follow a neighbouring agent.
+2. Codex converts the same file. The model tier picks the Codex model; to override it for this agent, add an `agent.<name>` row to `adapters/codex/models.map`.
+3. Run `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/install.sh`.
+4. Verify: `ls "${CODEX_HOME:-$HOME/.codex}/agents/<name>.toml"` on a machine with Codex, and `bash adapters/codex/tests/agents/run.sh`.
 
 ## Add a KB entry
 
@@ -345,8 +354,8 @@ Overrides, paths and removal: [kb/README.md](../kb/README.md) ("Semantic search"
 
 1. `global/AGENTS.md` and `global/persona.md` are the always-loaded text for Claude Code. Edit them there.
 2. `global/` stays harness-neutral. Claude-only text (the delegation rules) lives in `adapters/claude/CLAUDE.md`, which imports the global files with the relative `@../../global/AGENTS.md` and `@../../global/persona.md`. Keep the imports relative: they resolve against the symlink target.
-3. OpenCode does not import `global/`. `~/.config/opencode/AGENTS.md` links to `adapters/opencode/AGENTS.md`, a separate file. Edit it too when a rule applies to OpenCode.
-4. Codex does not import `global/` either. `AGENTS.md` in the Codex home links to `adapters/codex/AGENTS.md`. Edit it too when a rule applies to Codex.
+3. Codex gets a rendered `AGENTS.md` with `global/` and the always-on rules inlined. Run `install.sh` again after an edit (the `cdx` launcher also renders on start). `adapters/codex/AGENTS.md` is only the fallback for a machine without Python 3.11.
+4. OpenCode does not import `global/`. `~/.config/opencode/AGENTS.md` links to `adapters/opencode/AGENTS.md`, a separate file. Edit it too when a rule applies to OpenCode.
 5. Verify: `bash tests/test-install.sh` (it checks that the `CLAUDE.md` imports resolve).
 
 ## Add a workspace root to the repo index
@@ -373,7 +382,7 @@ Pitfalls:
 
 ## Add a private overlay
 
-An overlay is a directory, usually a symlink into another repo, that adds private instructions, skills and Claude Code config to mnemosyne. Mnemosyne stays primary: an overlay only adds. Every part is optional.
+An overlay is a directory, usually a symlink into another repo, that adds private instructions, skills and agent config to mnemosyne. Mnemosyne stays primary: an overlay only adds. Every part is optional.
 
 ```text
 ~/.config/mnemosyne/overlays/<name>/
@@ -384,6 +393,7 @@ An overlay is a directory, usually a symlink into another repo, that adds privat
   adapters/claude/settings.json        deltas only
   adapters/claude/mcp.json             deltas only
   adapters/claude/exclude              base parts this machine must not install
+  adapters/codex/                      Codex deltas, see "Add a Codex overlay delta"
 ```
 
 1. Link it: `mkdir -p ~/.config/mnemosyne/overlays && ln -s <absolute path> ~/.config/mnemosyne/overlays/<name>`
@@ -403,7 +413,7 @@ Settings and MCP: when an overlay ships `settings.json` or `mcp.json`, the insta
 
 The last output is kept in `~/.config/mnemosyne/state/`. Claude Code edits `settings.json` itself (`/model`, `/config`), and a file that differs from that copy is left alone with a warning. To recover, move what you want to keep into an overlay, delete the file and rerun the installer.
 
-Exclude: one entry per line in the file `exclude` in the overlay's `adapters/claude/`; `#` starts a comment; all overlays' files are unioned. Claude Code only; OpenCode ignores it.
+Exclude: one entry per line in the file `exclude` in the overlay's `adapters/claude/`; `#` starts a comment; all overlays' files are unioned. Claude Code and Codex read it; OpenCode ignores it. Codex also reads an `exclude` file in the overlay's `adapters/codex/`, and applies the entries [its own way](../adapters/codex/README.md#overlays).
 
 - `plugins`: no marketplace add and no plugin install. Uninstall plugins installed earlier (`claude plugin uninstall mnemosyne@mnemosyne`, then the two mods) before you add the overlay; afterwards the uninstall edits the generated `settings.json`, so delete that file and rerun.
 - `mcp/<name>`: that MCP server is left out of the generated `mcp.json` files, whether the base or an overlay declares it. The installer then generates both files even when no overlay ships `mcp.json`.
@@ -446,6 +456,47 @@ For a machine where parts of `~/.claude` are links into a private repo. The inst
 10. Run `install.sh --dry-run`, read the warnings, then run it without the flag.
 11. Verify: `ls -l ~/.claude ~/.claude/skills ~/.mcp.json` shows no unexpected link into `$P`, and `~/.claude/kb/search-kb.sh --all --include-plans --brief` lists the private entries.
 
+## Install or update the Codex config
+
+1. Check that `codex` is on `PATH` (or the Codex home exists), with Python 3.11 or newer and `jq`.
+2. Preview, then install (`${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/install.sh` runs the same script):
+
+   ```bash
+   ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/codex/install.sh --dry-run
+   ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/codex/install.sh
+   ```
+
+3. Verify: the output ends with `codex configuration installed`. Read each `WARN` line and each `Replaced key` line.
+4. In Codex, run `/hooks` and trust the hooks. Do it again each time `hooks.json` changes.
+5. Optional: source the [cdx launcher](../adapters/codex/README.md#the-cdx-launcher) from your shell rc.
+6. Check the setup: [Check the Codex setup](#check-the-codex-setup).
+
+To put `config.toml` back, see [The config merge](../adapters/codex/README.md#the-config-merge).
+
+## Check the Codex setup
+
+1. Run `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/codex/doctor.sh` (or `cdx doctor`).
+2. Fix each `FAIL` line; it names the command. Read the `WARN` lines. `SKIPPED` means a check needs `codex` or an earlier step.
+3. A stale render: run `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/codex/install.sh`.
+
+## Switch from an old generated install
+
+For a machine whose Codex links point into the `out` directory of another generator.
+
+1. Close every Codex session.
+2. Preview: `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/codex/install.sh --replace-generated --dry-run`.
+3. Run it without `--dry-run`. It records the old links, then installs.
+4. Verify with [Check the Codex setup](#check-the-codex-setup), and trust the hooks with `/hooks`.
+5. To go back: `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/codex/install.sh --restore-generated`. It puts the recorded links back. It restores `config.toml` only when that file is unchanged since the install; else it names the backup. Keep the old generator's `out` directory until you no longer need this.
+
+## Add a Codex overlay delta
+
+1. In the overlay, add the file under `adapters/codex/`. The file names and merge rules are in [Overlays](../adapters/codex/README.md#overlays).
+2. Preview: `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/codex/install.sh --dry-run`. An error names the overlay file.
+3. Run it without the flag. A `config.toml` delta needs this run: `cdx` does not merge the config.
+4. A new overlay hook also needs an entry in the overlay's `hook-map.json`, or it is dropped with a warning. Trust the hooks again when `hooks.json` changed.
+5. Verify: `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/codex/doctor.sh`.
+
 ## Add or change a Claude Code hook
 
 Details: [adapters/claude/README.md](../adapters/claude/README.md) (hook table) and `adapters/claude/references/hooks.md` ("Hook Input Contract").
@@ -453,6 +504,7 @@ Details: [adapters/claude/README.md](../adapters/claude/README.md) (hook table) 
 1. Put the script in `adapters/claude/hooks/<name>.sh`. It reads the tool payload as JSON on stdin; it does not read `CLAUDE_*` variables. 2. Wire it in the plugin, `adapters/claude/plugin/hooks/hooks.json`, under its event and matcher, with the command `"${CLAUDE_PLUGIN_ROOT}"/../hooks/<name>.sh`.
 3. Add a mechanical test `adapters/claude/tests/<name>-mechanical.sh` and a row in the README hook table.
 4. Verify: `python3 -m json.tool adapters/claude/plugin/hooks/hooks.json > /dev/null`, then `bash adapters/claude/tests/<name>-mechanical.sh`. A running session picks the change up on `/reload-plugins` or at its next start.
+5. Codex: add an entry to `adapters/codex/hooks/hook-map.json` (its `_doc` key defines the fields), or the build drops the new plugin hook with a warning. Then run `bash adapters/codex/tests/hooks/run.sh`.
 
 Pitfalls:
 
@@ -918,6 +970,7 @@ bash tests/test-install.sh
 bash tests/test-cutover.sh
 bash tests/test-leakcheck.sh
 bash tests/test-docs.sh
+bash adapters/codex/tests/run.sh                      # every Codex suite; can take more than 10 minutes
 bash tests/test-relocatable.sh                      # install from a clone at its own path, the stable symlink, the delegation hook, --adopt and the private store move
 (cd kb && bash test-search-kb.sh && bash test-audit-kb.sh && bash test-kbentry.sh)
 bash kb/test-learn.sh                                 # kb-learn, once per interpreter

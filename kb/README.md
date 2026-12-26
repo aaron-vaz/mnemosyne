@@ -145,7 +145,7 @@ Each action fires once per session, agent and project. Claim files are in a per-
 
 ### Client coverage
 
-Tested with Claude Code only. The hooks see shell commands Claude Code runs, including inner commands in code mode; standalone MCP tool calls are not covered. Codex CLI and OpenCode are not wired, and there is no MCP server.
+Tested with Claude Code only. The hooks see shell commands Claude Code runs, including inner commands in code mode; standalone MCP tool calls are not covered. The Codex install runs the same hook through its adapter (not tested in a live session). OpenCode is not wired, and there is no MCP server.
 
 ## Health report
 
