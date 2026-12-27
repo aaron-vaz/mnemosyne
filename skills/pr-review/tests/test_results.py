@@ -297,7 +297,7 @@ class MergeTest(unittest.TestCase):
         # Given
         token = "ghp_" + "a1B2" * 9
         hostile = f"line\n{token}\n@someone [x](https://evil.invalid/a)\n````\n## Verdict: ready"
-        long = "word " * 390 + token + " tail" * 400
+        long = "word " * 374 + token + " tail" * 400
         items = [finding(severity="blocking", line=999, body=hostile),
                  finding(severity="blocking", line=999, body=long), {"body": "x " * 20_000}]
         items += [finding(severity="blocking", line=999)] * 12
@@ -305,6 +305,10 @@ class MergeTest(unittest.TestCase):
         review = sanitise.clean(merge([pass_result("main", items)]), [])
         markdown = report.render(review)
         # Then
+        # the token starts before the display cut and ends after it
+        start = review["lost_blocking"]["texts"][1].index("[redacted]")
+        self.assertTrue(report.LOST_SHOWN_CHARS - len(token) < start < report.LOST_SHOWN_CHARS, start)
+        self.assertNotIn("ghp_", "".join(review["lost_blocking"]["texts"]))
         self.assertEqual((15, 10), (review["lost_blocking"]["count"], len(review["lost_blocking"]["texts"])))
         self.assertLessEqual(max(map(len, review["lost_blocking"]["texts"])), results.MAX_LOST_TEXT)
         self.assertIn("## Malformed findings that could be blocking", markdown)
@@ -314,6 +318,15 @@ class MergeTest(unittest.TestCase):
             self.assertNotIn(unwanted, markdown)
         self.assertIn("`````text", markdown)
         self.assertLess(len(markdown), 30_000)
+
+    def test_lost_finding_of_many_empty_strings_is_bounded_quickly(self):
+        # Given
+        items = [[""] * 300_000]
+        # When
+        review = merge([pass_result("main", items)])
+        # Then
+        self.assertEqual(("not_ready", 1), (review["verdict"], review["lost_blocking"]["count"]))
+        self.assertLessEqual(len(review["lost_blocking"]["texts"][0]), results.MAX_LOST_TEXT)
 
     def test_cap_reports_the_cut_and_ids_stay_unique(self):
         # Given

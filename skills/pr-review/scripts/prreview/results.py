@@ -106,8 +106,8 @@ def _could_block(item) -> bool:
 
 def _lost_text(item) -> str:
     """Raw strings on real lines: JSON escapes would hide tokens and mentions from the sanitiser."""
-    parts, stack = [], [("", item)]
-    while stack and sum(map(len, parts)) <= MAX_LOST_TEXT:
+    parts, size, stack = [], 0, [("", item)]
+    while stack and size <= MAX_LOST_TEXT:
         label, value = stack.pop()
         if isinstance(value, dict):
             stack.extend(reversed([(str(key), entry) for key, entry in value.items()]))
@@ -116,13 +116,18 @@ def _lost_text(item) -> str:
         else:
             shown = value if isinstance(value, str) else json.dumps(value)
             parts.append(f"{label}: {shown}" if label else shown)
+            # the newline counts, else empty strings never reach the bound
+            size += len(parts[-1]) + 1
     text = "\n".join(parts)
     # a surrogate from the model would fail at the first encode
     text = text.encode("utf-8", "replace").decode("utf-8")
     if len(text) <= MAX_LOST_TEXT:
         return text
-    # no half token at the cut
-    return re.sub(r"\S+\Z", "", text[:MAX_LOST_TEXT])
+    # no half token at the cut; a regex for the trailing run would be quadratic
+    end = MAX_LOST_TEXT
+    while end and not text[end - 1].isspace() and not text[end].isspace():
+        end -= 1
+    return text[:end]
 
 
 def parse_output(text: str, marker: str, pass_name: str, line_text) -> dict:
