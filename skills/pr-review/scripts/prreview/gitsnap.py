@@ -1,0 +1,349 @@
+"""Read-only snapshot of a working tree, built in a throwaway GIT_DIR.
+
+The repository's own config never applies to a command that could execute something.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+
+GIT_TIMEOUT_S = 600
+INERT_SETTINGS = ("core.autocrlf", "core.filemode", "core.ignorecase", "core.symlinks")
+SAFE_OVERRIDES = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
+
+
+class Refused(Exception):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def base_env() -> dict[str, str]:
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(
+        GIT_NO_LAZY_FETCH="1",
+        GIT_NO_REPLACE_OBJECTS="1",
+        GIT_OPTIONAL_LOCKS="0",
+        GIT_TERMINAL_PROMPT="0",
+        LC_ALL="C",
+    )
+    return env
+
+
+def run_git(
+    args: list[str], env: dict[str, str], cwd: Path, data: bytes | None = None, check: bool = True
+) -> subprocess.CompletedProcess:
+    done = subprocess.run(
+        ["git", *SAFE_OVERRIDES, *args],
+        cwd=cwd,
+        env=env,
+        input=data if data is not None else b"",
+        capture_output=True,
+        timeout=GIT_TIMEOUT_S,
+    )
+    if check and done.returncode != 0:
+        message = done.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise Refused(f"git {args[0]} failed: {message[-1] if message else done.returncode}")
+    return done
+
+
+def split_z(output: bytes) -> list[bytes]:
+    return [item for item in output.split(b"\0") if item]
+
+
+@dataclass
+class RealRepo:
+    top: Path
+    git_dir: Path
+    common_dir: Path
+    object_format: str
+    settings: dict[str, str]
+    excludes_file: Path | None
+
+    def query(self, *args: str, check: bool = True) -> str:
+        done = run_git(list(args), base_env(), self.top, check=check)
+        if done.returncode != 0:
+            return ""
+        return os.fsdecode(done.stdout).rstrip("\n")
+
+    def commit_of(self, ref: str) -> str:
+        return self.query("rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}", check=False)
+
+
+def open_repo(path: Path) -> RealRepo:
+    """Only rev-parse, symbolic-ref and config reads: none of them executes anything."""
+    if not path.is_dir():
+        raise Refused(f"not a directory: {path}")
+
+    def query(cwd: Path, *args: str, check: bool = True) -> str:
+        done = run_git(list(args), base_env(), cwd, check=check)
+        return os.fsdecode(done.stdout).rstrip("\n") if done.returncode == 0 else ""
+
+    top_text = query(path, "rev-parse", "--show-toplevel", check=False)
+    if not top_text:
+        raise Refused(f"not a git working tree: {path}")
+    top = Path(top_text).resolve()
+    git_dir = Path(query(top, "rev-parse", "--absolute-git-dir"))
+    common_dir = Path(query(top, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    object_format = query(top, "rev-parse", "--show-object-format")
+    settings = {}
+    for key in INERT_SETTINGS:
+        value = query(top, "config", "--get", key, check=False)
+        if value:
+            settings[key] = value
+    return RealRepo(top, git_dir, common_dir, object_format, settings, _excludes_file(top, query))
+
+
+def _excludes_file(top: Path, query) -> Path | None:
+    configured = query(top, "config", "--type=path", "--get", "core.excludesFile", check=False)
+    if configured:
+        return top / configured
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    if xdg:
+        return Path(xdg) / "git" / "ignore"
+    home = os.environ.get("HOME")
+    return Path(home) / ".config" / "git" / "ignore" if home else None
+
+
+def _config_quote(value: str) -> str:
+    if "\n" in value:
+        raise Refused("a configured path contains a newline")
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _object_dirs(objects: Path) -> list[Path]:
+    """The real object store and every alternate it chains to, as absolute paths."""
+    found: list[Path] = []
+    queue = [objects]
+    while queue:
+        current = queue.pop(0).resolve()
+        if current in found or not current.is_dir():
+            continue
+        found.append(current)
+        listing = current / "info" / "alternates"
+        if not listing.is_file():
+            continue
+        for line in listing.read_bytes().split(b"\n"):
+            if line and not line.startswith(b"#"):
+                queue.append(current / os.fsdecode(line))
+    return found
+
+
+@dataclass
+class Shadow:
+    """The throwaway GIT_DIR, with a clean config and its own index and objects."""
+
+    git_dir: Path
+    work_tree: Path
+    env: dict[str, str] = field(default_factory=dict)
+
+    def git(self, *args: str, data: bytes | None = None, check: bool = True, literal: bool = False):
+        env = dict(self.env, GIT_LITERAL_PATHSPECS="1") if literal else self.env
+        return run_git(list(args), env, self.work_tree, data=data, check=check)
+
+    def out(self, *args: str, **kwargs) -> bytes:
+        return self.git(*args, **kwargs).stdout
+
+
+def shadow_env(git_dir: Path, work_tree: Path) -> dict[str, str]:
+    env = base_env()
+    env.update(
+        GIT_DIR=str(git_dir),
+        GIT_WORK_TREE=str(work_tree),
+        GIT_INDEX_FILE=str(git_dir / "index"),
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_GLOBAL="/dev/null",
+        GIT_ATTR_NOSYSTEM="1",
+        HOME=str(git_dir),
+        XDG_CONFIG_HOME=str(git_dir),
+    )
+    return env
+
+
+def make_shadow(real: RealRepo, git_dir: Path) -> Shadow:
+    git_dir.mkdir(mode=0o700)
+    (git_dir / "refs").mkdir()
+    (git_dir / "info").mkdir()
+    (git_dir / "objects" / "info").mkdir(parents=True)
+    (git_dir / "HEAD").write_text("ref: refs/heads/snapshot\n")
+    alternates = b"".join(os.fsencode(path) + b"\n" for path in _object_dirs(real.common_dir / "objects"))
+    (git_dir / "objects" / "info" / "alternates").write_bytes(alternates)
+
+    core = {
+        "repositoryformatversion": "0" if real.object_format == "sha1" else "1",
+        "bare": "false",
+        "fsmonitor": "false",
+        "untrackedcache": "false",
+        "hookspath": "/dev/null",
+        "attributesfile": "/dev/null",
+    }
+    core.update({key.split(".", 1)[1]: value for key, value in real.settings.items()})
+    if real.excludes_file is not None:
+        core["excludesfile"] = str(real.excludes_file)
+    lines = ["[core]"] + [f"\t{key} = {_config_quote(value)}" for key, value in core.items()]
+    if real.object_format != "sha1":
+        lines += ["[extensions]", f"\tobjectformat = {real.object_format}"]
+    (git_dir / "config").write_bytes(os.fsencode("\n".join(lines) + "\n"))
+
+    for source, target in ((real.common_dir / "info" / "exclude", git_dir / "info" / "exclude"),
+                           (real.common_dir / "info" / "attributes", git_dir / "info" / "attributes"),
+                           (real.common_dir / "shallow", git_dir / "shallow")):
+        if source.is_file():
+            shutil.copyfile(source, target)
+    return Shadow(git_dir, real.top, shadow_env(git_dir, real.top))
+
+
+@dataclass
+class Snapshot:
+    head_tree: str
+    untracked: list[bytes]
+    submodules: list[bytes]
+    embedded: list[bytes]
+    filtered: list[bytes]
+    warnings: list[str]
+
+
+def _nul(paths: list[bytes]) -> bytes:
+    return b"".join(path + b"\0" for path in paths)
+
+
+def _seed_index(real: RealRepo, shadow: Shadow, head_sha: str) -> None:
+    index = real.git_dir / "index"
+    if not index.is_file():
+        shadow.git("read-tree", head_sha)
+        return
+    # copy2 keeps the mtime: a newer index would defeat git's racy-clean check.
+    shutil.copy2(index, shadow.git_dir / "index")
+    for shared in real.git_dir.glob("sharedindex.*"):
+        shutil.copy2(shared, shadow.git_dir / shared.name)
+
+
+def _clear_hiding_bits(shadow: Shadow) -> None:
+    assumed: list[bytes] = []
+    skipped: list[bytes] = []
+    for entry in split_z(shadow.out("ls-files", "-v", "-z")):
+        tag, path = entry[:1], entry[2:]
+        if tag.islower():
+            assumed.append(path)
+        # An absent sparse file keeps its bit, else it would show as deleted.
+        if tag in (b"S", b"s") and os.path.lexists(os.path.join(os.fsencode(shadow.work_tree), path)):
+            skipped.append(path)
+    if assumed:
+        shadow.git("update-index", "--no-assume-unchanged", "-z", "--stdin", data=_nul(assumed))
+    if skipped:
+        shadow.git("update-index", "--no-skip-worktree", "-z", "--stdin", data=_nul(skipped))
+
+
+def _take_gitlinks(shadow: Shadow) -> list[tuple[bytes, bytes]]:
+    """git add would run git status inside a submodule, under the submodule's own config."""
+    links = []
+    for entry in split_z(shadow.out("ls-files", "-s", "-z")):
+        meta, path = entry.split(b"\t", 1)
+        mode, oid = meta.split()[:2]
+        if mode == b"160000":
+            links.append((oid, path))
+    if links:
+        shadow.git("update-index", "--force-remove", "-z", "--stdin", data=_nul([path for _, path in links]))
+    return links
+
+
+def snapshot(real: RealRepo, shadow: Shadow, head_sha: str) -> Snapshot:
+    _seed_index(real, shadow, head_sha)
+    if shadow.out("ls-files", "-u", "-z"):
+        raise Refused("the index has unmerged entries: finish or abort the merge first")
+
+    links = _take_gitlinks(shadow)
+    root = os.fsencode(real.top)
+    present = [
+        (oid, path)
+        for oid, path in links
+        if os.path.isdir(os.path.join(root, path)) and not os.path.islink(os.path.join(root, path))
+    ]
+    _clear_hiding_bits(shadow)
+    # Exits non-zero whenever a file is dirty.
+    shadow.git("update-index", "-q", "--really-refresh", check=False)
+
+    excluded = [path for _, path in present]
+    others = split_z(shadow.out("ls-files", "-o", "--exclude-standard", "-z"))
+    others = [path for path in others if not any(path.startswith(link + b"/") or path == link for link in excluded)]
+    embedded = [path.rstrip(b"/") for path in others if path.endswith(b"/")]
+    untracked = [path for path in others if not path.endswith(b"/")]
+
+    pathspecs = [b"."] + [b":(exclude,literal)" + path for path in excluded + embedded]
+    added = shadow.git("add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul", data=_nul(pathspecs))
+    warnings = [
+        line
+        for line in added.stderr.decode("utf-8", "replace").splitlines()
+        if "could not open directory" in line
+    ]
+    if present:
+        info = b"".join(b"160000 " + oid + b"\t" + path + b"\0" for oid, path in present)
+        shadow.git("update-index", "--add", "-z", "--index-info", data=info)
+
+    head_tree = shadow.out("write-tree").decode().strip()
+    return Snapshot(
+        head_tree=head_tree,
+        untracked=untracked,
+        submodules=[path for _, path in present],
+        embedded=embedded,
+        filtered=_filtered_paths(shadow),
+        warnings=warnings,
+    )
+
+
+def _filtered_paths(shadow: Shadow) -> list[bytes]:
+    paths = shadow.out("ls-files", "-z")
+    if not paths:
+        return []
+    fields = shadow.out("check-attr", "-z", "--stdin", "filter", data=paths).split(b"\0")
+    triples = zip(fields[0::3], fields[1::3], fields[2::3])
+    return [path for path, _, value in triples if value not in (b"unspecified", b"unset", b"set")]
+
+
+class Blobs:
+    """One cat-file --batch process; each request is written and read in turn."""
+
+    def __init__(self, shadow: Shadow) -> None:
+        self.process = subprocess.Popen(
+            ["git", *SAFE_OVERRIDES, "cat-file", "--batch"],
+            cwd=shadow.work_tree,
+            env=shadow.env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        )
+
+    def __enter__(self) -> Blobs:
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.process.stdin.close()
+        self.process.stdout.close()
+        self.process.wait(timeout=GIT_TIMEOUT_S)
+
+    def read(self, oid: str, limit: int | None = None) -> bytes | None:
+        """None when the blob is larger than limit."""
+        self.process.stdin.write(oid.encode() + b"\n")
+        self.process.stdin.flush()
+        header = self.process.stdout.readline().split()
+        if len(header) != 3:
+            raise Refused(f"object {oid} is missing from the repository")
+        remaining = int(header[2]) + 1
+        if limit is not None and remaining - 1 > limit:
+            while remaining:
+                remaining -= len(self.process.stdout.read(min(remaining, 1 << 20)))
+            return None
+        return self.process.stdout.read(remaining)[:-1]
+
+
+def list_tree(shadow: Shadow, tree: str) -> dict[bytes, tuple[str, str]]:
+    """path -> (mode, oid) for every non-directory entry."""
+    entries = {}
+    for entry in split_z(shadow.out("ls-tree", "-r", "-z", "--full-tree", tree)):
+        meta, path = entry.split(b"\t", 1)
+        mode, _, oid = meta.decode().split()
+        entries[path] = (mode, oid)
+    return entries

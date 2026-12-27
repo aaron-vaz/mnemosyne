@@ -1,0 +1,560 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+SKILL = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(SKILL / "scripts"))
+
+from prreview import basedocs, prepare, prescan  # noqa: E402
+
+PIPELINE = json.loads((SKILL / "pipeline.json").read_text())
+RULES = json.loads((SKILL / "prescan.json").read_text())
+MARKER = "<" * 7
+
+
+class RepoCase(unittest.TestCase):
+    """A real repository with its own HOME and global config."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.repo = self.tmp / "repo"
+        clean = {key: value for key, value in os.environ.items() if not key.startswith(("GIT_", "XDG_"))}
+        clean.update(HOME=str(self.home), GIT_CONFIG_NOSYSTEM="1")
+        patcher = mock.patch.dict(os.environ, clean, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        (self.home / ".gitconfig").write_text(
+            "[user]\n\tname = T\n\temail = t" + "@" + "invalid\n[init]\n\tdefaultBranch = main\n"
+            "[protocol \"file\"]\n\tallow = always\n"
+        )
+        self.runs = 0
+
+    def git(self, *args: str, cwd: Path | None = None) -> str:
+        done = subprocess.run(["git", *args], cwd=cwd or self.repo, check=True, capture_output=True)
+        return done.stdout.decode("utf-8", "replace")
+
+    def put(self, path: str, content: str | bytes, root: Path | None = None) -> Path:
+        target = (root or self.repo) / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content.encode() if isinstance(content, str) else content)
+        return target
+
+    def init(self, files: dict, *options: str) -> None:
+        self.git("init", "-q", *options, str(self.repo), cwd=self.tmp)
+        for path, content in files.items():
+            self.put(path, content)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        self.git("checkout", "-qb", "feature")
+
+    def commit(self, message: str = "change") -> None:
+        self.git("add", "-A")
+        self.git("commit", "-qm", message)
+
+    def run_prepare(self, base: str | None = "main", repo: Path | None = None) -> dict:
+        self.runs += 1
+        return prepare.prepare(repo or self.repo, base, self.tmp / f"run{self.runs}", PIPELINE, RULES)
+
+    def entry(self, prepared: dict, path: str) -> dict:
+        return next(entry for entry in prepared["changed"] if entry["path"] == path)
+
+    def paths(self, prepared: dict) -> set[str]:
+        return {entry["path"] for entry in prepared["changed"]}
+
+    def git_state(self) -> dict:
+        state = {}
+        for path in sorted((self.repo / ".git").rglob("*")):
+            if path.is_file():
+                state[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
+        return state
+
+
+class SnapshotTest(RepoCase):
+    def test_all_change_kinds_without_touching_the_repository(self) -> None:
+        # Given
+        self.init({"a.py": "one\n", "b.py": "two\n", ".gitignore": "*.secret\n", "forced.secret": "old\n"})
+        self.git("add", "-f", "forced.secret")
+        self.git("commit", "-qm", "forced")
+        self.put("committed.py", "c\n")
+        self.commit()
+        self.put("staged.py", "s\n")
+        self.git("add", "staged.py")
+        self.put("new-forced.secret", "staged by force\n")
+        self.git("add", "-f", "new-forced.secret")
+        self.put("a.py", "ONE\n")
+        self.put("untracked.py", "u\n")
+        self.put("private.secret", "ignored\n")
+        before = self.git_state()
+
+        # When
+        prepared = self.run_prepare()
+
+        # Then
+        self.assertEqual({"a.py", "forced.secret", "committed.py", "staged.py", "new-forced.secret", "untracked.py"}, self.paths(prepared))
+        self.assertEqual(["untracked.py"], prepared["untracked"])
+        self.assertEqual(before, self.git_state())
+        self.assertFalse((Path(prepared["tree_dir"]) / "private.secret").exists())
+        self.assertTrue((Path(prepared["tree_dir"]) / "forced.secret").exists())
+        self.assertEqual(prepared, json.loads((Path(prepared["tree_dir"]).parent / "prepared.json").read_text()))
+
+    def test_same_size_edit_right_after_staging_is_seen(self) -> None:
+        # Given
+        self.init({"a.py": "one\n"})
+        self.put("a.py", "two\n")
+        self.git("add", "a.py")
+        stamp = (self.repo / "a.py").stat()
+        self.put("a.py", "six\n")
+        os.utime(self.repo / "a.py", ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+        # When
+        prepared = self.run_prepare()
+
+        # Then
+        self.assertEqual("six\n", (Path(prepared["tree_dir"]) / "a.py").read_text())
+
+    def test_private_excludes_apply(self) -> None:
+        # Given
+        self.init({"a.py": "one\n"})
+        self.put(".config/git/ignore", "by-default\n", root=self.home)
+        self.put(".git/info/exclude", "by-info\n")
+        self.put("by-default", "x\n")
+        self.put("by-info", "x\n")
+        self.put("seen", "x\n")
+
+        # When
+        default = self.run_prepare()
+        self.put("excludes", "by-config\n", root=self.home)
+        self.git("config", "--global", "core.excludesFile", "~/excludes")
+        self.put("by-config", "x\n")
+        configured = self.run_prepare()
+
+        # Then
+        self.assertEqual({"seen"}, self.paths(default))
+        self.assertEqual({"seen", "by-default"}, self.paths(configured))
+
+    def test_assume_unchanged_and_sparse_checkout(self) -> None:
+        # Given
+        self.init({"keep/a.py": "a\n", "skip/b.py": "b\n", "keep/c.py": "c\n"})
+        self.git("sparse-checkout", "set", "keep")
+        self.git("update-index", "--assume-unchanged", "keep/c.py")
+        self.put("keep/c.py", "changed\n")
+
+        # When
+        prepared = self.run_prepare()
+
+        # Then
+        self.assertEqual({"keep/c.py"}, self.paths(prepared))
+        self.assertTrue((Path(prepared["tree_dir"]) / "skip/b.py").exists())
+
+    def test_split_index_and_missing_index(self) -> None:
+        # Given
+        self.init({"a.py": "one\n"})
+        self.git("update-index", "--split-index")
+        self.put("b.py", "two\n")
+        self.git("add", "b.py")
+
+        # When
+        split = self.run_prepare()
+        for index in (self.repo / ".git").glob("*index*"):
+            index.unlink()
+        without = self.run_prepare()
+
+        # Then
+        self.assertEqual({"b.py"}, self.paths(split))
+        self.assertEqual({"b.py"}, self.paths(without))
+
+    def test_linked_worktree_and_sha256(self) -> None:
+        # Given
+        self.init({"a.py": "one\n"}, "--object-format=sha256")
+        linked = self.tmp / "linked"
+        self.git("worktree", "add", "-q", "-b", "other", str(linked), "main")
+        self.put("a.py", "two\n", root=linked)
+
+        # When
+        prepared = self.run_prepare(repo=linked)
+
+        # Then
+        self.assertEqual({"a.py"}, self.paths(prepared))
+        self.assertEqual(64, len(prepared["head_tree"]))
+
+    def test_refusals_and_nothing_to_review(self) -> None:
+        # Given
+        self.init({"a.py": "one\n"})
+
+        # When
+        with self.assertRaises(prepare.NothingToReview):
+            self.run_prepare()
+        with self.assertRaises(prepare.Refused):
+            self.run_prepare("no-such-ref")
+        with self.assertRaises(prepare.Refused):
+            self.run_prepare(None)
+        self.put("a.py", "feature\n")
+        self.commit()
+        self.git("checkout", "-q", "main")
+        self.put("a.py", "main\n")
+        self.commit()
+        subprocess.run(["git", "merge", "feature"], cwd=self.repo, capture_output=True)
+        with self.assertRaises(prepare.Refused) as unmerged:
+            self.run_prepare("HEAD")
+
+        # Then
+        self.assertIn("unmerged", unmerged.exception.reason)
+
+    def test_default_base_with_and_without_origin_head(self) -> None:
+        # Given
+        self.init({"a.py": "one\n"})
+        self.git("update-ref", "refs/remotes/origin/main", "main")
+        self.git("update-ref", "refs/remotes/origin/trunk", "main")
+        self.put("a.py", "two\n")
+
+        # When
+        without = self.run_prepare(None)
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+        with_head = self.run_prepare(None)
+
+        # Then
+        self.assertEqual("origin/main", without["base_ref"])
+        self.assertEqual("origin/trunk", with_head["base_ref"])
+
+
+class EdgeTest(RepoCase):
+    def test_unborn_head_and_unreadable_file_are_refused(self) -> None:
+        # Given
+        self.git("init", "-q", str(self.repo), cwd=self.tmp)
+
+        # When
+        with self.assertRaises(prepare.Refused) as unborn:
+            self.run_prepare()
+        self.put("a.py", "a\n")
+        self.commit("base")
+        self.put("locked.py", "l\n").chmod(0)
+        with self.assertRaises(prepare.Refused) as unreadable:
+            self.run_prepare("HEAD")
+
+        # Then
+        self.assertIn("no commit", unborn.exception.reason)
+        self.assertIn("git add", unreadable.exception.reason)
+
+    def test_shallow_clone_and_staged_plus_unstaged(self) -> None:
+        # Given
+        self.init({"a.py": "one\n"})
+        self.git("checkout", "-q", "main")
+        self.put("a.py", "two\n")
+        self.commit()
+        shallow = self.tmp / "shallow"
+        self.git("clone", "-q", "--depth=1", self.repo.as_uri(), str(shallow), cwd=self.tmp)
+        self.put("a.py", "staged\n", root=shallow)
+        self.git("add", "a.py", cwd=shallow)
+        self.put("a.py", "unstaged\n", root=shallow)
+
+        # When
+        prepared = self.run_prepare(None, repo=shallow)
+
+        # Then
+        self.assertEqual("unstaged\n", (Path(prepared["tree_dir"]) / "a.py").read_text())
+        self.assertEqual({"a.py"}, self.paths(prepared))
+
+    def test_file_and_folder_of_one_name_keep_their_own_diff(self) -> None:
+        # Given
+        body = "".join(f"line {n}\n" for n in range(20))
+        self.init({"gone": "was a file\n", "moved": body})
+        for name in ("gone", "moved"):
+            (self.repo / name).unlink()
+        self.put("gone/a.py", "it.only('x')\n")
+        self.put("moved/kept.py", body)
+        self.put("moved/extra.py", "extra\n")
+
+        # When
+        prepared = self.run_prepare()
+
+        # Then
+        self.assertEqual({"old": [[1, 1]], "new": []}, self.entry(prepared, "gone")["hunks"])
+        renamed = self.entry(prepared, "moved/kept.py")
+        self.assertEqual("moved", renamed["old_path"])
+        self.assertEqual({"old": [], "new": []}, renamed["hunks"])
+        diff = (Path(prepared["inputs_dir"]) / renamed["diff_file"]).read_text()
+        self.assertNotIn("extra", diff)
+
+    def test_lookup_rejects_hostile_arguments(self) -> None:
+        # Given
+        self.init({"a.py": "one\n"})
+        self.put("a.py", "two\n")
+        lookup = prepare.line_lookup(self.run_prepare())
+
+        # When
+        found = [
+            lookup("new", chr(0xD800), 1),
+            lookup("new", "a" + chr(0) + "b", 1),
+            lookup("new", None, 1),
+            lookup("new", "a.py", True),
+        ]
+
+        # Then
+        self.assertEqual([None] * 4, found)
+
+    def test_info_attributes_filter_is_reported_and_not_run(self) -> None:
+        # Given
+        self.init({"a.py": "one\n"})
+        self.put(".git/info/attributes", "*.py filter=x\n")
+        self.git("config", "filter.x.clean", f"touch {self.tmp / 'clean'}; cat")
+        self.put("a.py", "two\n")
+
+        # When
+        prepared = self.run_prepare()
+
+        # Then
+        self.assertFalse((self.tmp / "clean").exists())
+        self.assertTrue(any("a.py" in warning for warning in prepared["warnings"]))
+
+    def test_dropped_files_neither_hide_unnamed_changes_nor_count_to_the_limit(self) -> None:
+        # Given
+        self.init({"a.py": "one\n"})
+        self.put("yarn.lock", "l\n")
+        with open(os.fsencode(self.repo) + b"/bad\xff.py", "wb") as handle:
+            handle.write(b"b\n")
+
+        # When
+        prepared = self.run_prepare()
+        self.put("a.py", "two\n")
+        self.put("b.lock", "l\n")
+        limited = prepare.prepare(
+            self.repo, "main", self.tmp / "limited",
+            {**PIPELINE, "limits": {**PIPELINE["limits"], "max_changed_files": 2}}, RULES,
+        )
+
+        # Then
+        self.assertEqual({"yarn.lock"}, self.paths(prepared))
+        self.assertEqual(["yarn.lock"], prepared["untracked"])
+        self.assertEqual(3, len(limited["changed"]))
+
+
+class HostileRepoTest(RepoCase):
+    def canary(self, name: str) -> str:
+        return f"touch {self.tmp / name}; cat"
+
+    def test_attributes_and_configured_commands_execute_nothing(self) -> None:
+        # Given
+        self.init({"ignored.py": "i\n", "nodiff.py": "n\n", "conv.py": "c\n", "filt.py": "f\n"})
+        self.put(".gitattributes", "ignored.py export-ignore\nnodiff.py -diff\nconv.py diff=x\nfilt.py filter=x\n")
+        self.git("config", "diff.x.textconv", self.canary("textconv"))
+        self.git("config", "diff.external", self.canary("external"))
+        self.git("config", "filter.x.clean", self.canary("clean"))
+        self.git("config", "filter.x.smudge", self.canary("smudge"))
+        self.git("config", "core.fsmonitor", self.canary("fsmonitor"))
+        self.git("config", "log.showSignature", "true")
+        self.git("config", "gpg.program", self.canary("gpg"))
+        for name in ("post-index-change", "fsmonitor-watchman"):
+            hook = self.put(f".git/hooks/{name}", "#!/bin/sh\ntouch " + str(self.tmp / "hook") + "\n")
+            hook.chmod(0o755)
+        for name in ("ignored.py", "nodiff.py", "conv.py", "filt.py"):
+            self.put(name, "changed\n")
+
+        # When
+        prepared = self.run_prepare()
+
+        # Then
+        fired = [p.name for p in self.tmp.iterdir() if p.name not in ("home", "repo", "run1")]
+        self.assertEqual([], fired)
+        self.assertEqual("changed\n", (Path(prepared["tree_dir"]) / "ignored.py").read_text())
+        self.assertFalse(self.entry(prepared, "nodiff.py")["reviewable"])
+        self.assertIn(
+            {"path": "nodiff.py", "reason": "shown as binary by a diff attribute, not reviewed"},
+            prepared["not_read"],
+        )
+        self.assertTrue(any("filt.py" in warning for warning in prepared["warnings"]))
+        # positive controls: ordinary git does run the configured commands
+        self.put("filt.py", "again\n")
+        self.put("conv.py", "again\n")
+        for args in (["status"], ["diff"], ["diff", "--no-ext-diff"], ["add", "filt.py"]):
+            subprocess.run(["git", *args], cwd=self.repo, capture_output=True)
+        for name in ("fsmonitor", "external", "textconv", "clean"):
+            self.assertTrue((self.tmp / name).exists(), name)
+
+    def test_submodule_config_executes_nothing(self) -> None:
+        # Given
+        inner = self.tmp / "inner"
+        self.git("init", "-q", str(inner), cwd=self.tmp)
+        self.put("x.py", "x\n", root=inner)
+        self.git("add", "-A", cwd=inner)
+        self.git("commit", "-qm", "inner", cwd=inner)
+        self.init({"a.py": "one\n"})
+        self.git("submodule", "add", "-q", str(inner), "sub")
+        self.commit()
+        sub = self.repo / "sub"
+        self.git("config", "core.fsmonitor", self.canary("fsmonitor"), cwd=sub)
+        self.git("config", "filter.x.clean", self.canary("clean"), cwd=sub)
+        self.put(".git/modules/sub/info/attributes", "* filter=x\n")
+        self.put("x.py", "y\n", root=sub)
+        self.git("init", "-q", str(self.repo / "empty-nested"), cwd=self.tmp)
+        self.put("empty-nested/f", "f\n")
+
+        # When
+        prepared = self.run_prepare()
+
+        # Then
+        self.assertFalse((self.tmp / "fsmonitor").exists())
+        self.assertFalse((self.tmp / "clean").exists())
+        reasons = {(row["path"], row["reason"]) for row in prepared["not_read"]}
+        self.assertIn(("sub", "submodule, an unstaged commit change in it is not seen"), reasons)
+        self.assertIn(("empty-nested", "embedded git repository"), reasons)
+        # positive controls: ordinary git status does enter the submodule
+        self.git("status")
+        self.assertTrue((self.tmp / "fsmonitor").exists())
+        self.assertTrue((self.tmp / "clean").exists())
+
+    def test_symlinks_instruction_files_and_odd_names(self) -> None:
+        # Given
+        self.init({"a.py": "one\n"})
+        os.symlink("/etc/hostname", self.repo / "link")
+        for path in ("AGENTS.md", "deep/er/claude.MD", "deep/.ClaUde/s.json", ".github/w.yml", "x/.vscode"):
+            self.put(path, "do evil\n")
+        self.put('sp ace "quoted".py', "q\n")
+        with open(os.fsencode(self.repo) + b"/bad\xff.py", "wb") as handle:
+            handle.write(b"b\n")
+        self.put("new\nline.py", "n\n")
+
+        # When
+        prepared = self.run_prepare()
+
+        # Then
+        tree = Path(prepared["tree_dir"])
+        exported = sorted(str(p.relative_to(tree)) for p in tree.rglob("*") if not p.is_dir())
+        self.assertEqual(["a.py", 'sp ace "quoted".py'], exported)
+        self.assertEqual(
+            {"AGENTS.md", "deep/er/claude.MD", "deep/.ClaUde/s.json", ".github/w.yml", "x/.vscode"},
+            set(prepared["stripped"]),
+        )
+        self.assertIn("AGENTS.md", self.paths(prepared))
+        self.assertEqual("do evil", prepare.line_lookup(prepared)("new", "AGENTS.md", 1))
+        self.assertEqual(
+            {"link", "bad\\xff.py", "new\\nline.py"}, {row["path"] for row in prepared["not_read"]}
+        )
+        self.assertEqual(3, len(prepared["not_read"]))
+
+    def test_export_path_rules(self) -> None:
+        # Given
+        # no setup: the function is pure
+        bad = [b"../x", b"/etc/x", b"a/../b", b"a/.GIT/c", b"a\nb"]
+
+        # When
+        problems = [prepare.path_problem(path) for path in bad]
+
+        # Then
+        self.assertNotIn(None, problems)
+        self.assertIsNone(prepare.path_problem(b"a/.gitignore"))
+
+
+class InputsTest(RepoCase):
+    def test_rename_delete_drop_and_line_lookup(self) -> None:
+        # Given
+        body = "".join(f"line {n}\n" for n in range(1, 21))
+        self.init({"old.py": body, "gone.py": "g1\ng2\n", "package-lock.json": "{}\n"})
+        self.git("mv", "old.py", "new.py")
+        self.put("new.py", body.replace("line 5\n", "LINE\x0c5\n"))
+        self.git("rm", "-q", "gone.py")
+        self.put("package-lock.json", "[]\n")
+        self.put("tests/test_a.py", "t\n")
+        self.put("web/a.test.ts", MARKER + " HEAD\nit.only('x')\nprofit(1)\n")
+
+        # When
+        prepared = self.run_prepare()
+
+        # Then
+        lookup = prepare.line_lookup(prepared)
+        renamed = self.entry(prepared, "new.py")
+        self.assertEqual(("R", "old.py"), (renamed["status"], renamed["old_path"]))
+        self.assertEqual({"old": [[5, 5]], "new": [[5, 5]]}, renamed["hunks"])
+        self.assertEqual("line 5", lookup("old", "old.py", 5))
+        self.assertEqual("line 5", lookup("old", "new.py", 5))
+        self.assertEqual("LINE\x0c5", lookup("new", "new.py", 5))
+        self.assertEqual("g2", lookup("old", "gone.py", 2))
+        self.assertIsNone(lookup("new", "gone.py", 1))
+        self.assertIsNone(lookup("old", "gone.py", 3))
+        self.assertIsNone(lookup("new", "nothing", 1))
+        inputs = Path(prepared["inputs_dir"])
+        self.assertIn("line 5", (inputs / renamed["blame_file"]).read_text())
+        self.assertEqual([{"path": "package-lock.json", "reason": "lock file"}], prepared["dropped"])
+        self.assertIsNone(self.entry(prepared, "package-lock.json")["diff_file"])
+        self.assertTrue(self.entry(prepared, "tests/test_a.py")["test"])
+        self.assertFalse(renamed["test"])
+        self.assertEqual(
+            [("merge-conflict-marker", 1), ("focused-test", 2)],
+            [(hit["rule"], hit["line"]) for hit in prepared["prescan"]],
+        )
+        self.assertTrue((inputs / "log.txt").read_text().startswith("commit "))
+
+    def test_large_diff_is_split(self) -> None:
+        # Given
+        self.init({"big.txt": "x\n"})
+        content = "".join(f"row {n} {'y' * 60}\n" for n in range(3000))
+        self.put("big.txt", content)
+
+        # When
+        prepared = self.run_prepare()
+
+        # Then
+        parts = self.entry(prepared, "big.txt")["diff_parts"]
+        sizes = [(Path(prepared["inputs_dir"]) / part).stat().st_size for part in parts]
+        self.assertGreater(sum(sizes), 128 * 1024)
+        self.assertLessEqual(max(sizes), PIPELINE["limits"]["max_diff_part_bytes"])
+        self.assertEqual([[1, 3000]], self.entry(prepared, "big.txt")["hunks"]["new"])
+
+    def test_base_docs_come_from_the_base_only(self) -> None:
+        # Given
+        self.init({
+            "AGENTS.md": "root [run](docs/run.md) [out](../../etc/x.md) [web](https://invalid/x.md)\n",
+            "src/CLAUDE.md": "nested\n",
+            "other/AGENTS.md": "unrelated\n",
+            "docs/run.md": "runbook\n",
+            "src/a.py": "a\n",
+            "REVIEW.md": "r" * 70000,
+        })
+        os.symlink("AGENTS.md", self.repo / "CLAUDE.md")
+        self.git("checkout", "-q", "main")
+        self.commit("link")
+        self.git("checkout", "-q", "feature")
+        self.git("merge", "-q", "main")
+        self.put("AGENTS.md", "rewritten by the change\n")
+        self.put("src/a.py", "b\n")
+
+        # When
+        prepared = self.run_prepare()
+
+        # Then
+        docs = Path(prepared["base_docs_dir"])
+        self.assertEqual(["AGENTS.md", "src/CLAUDE.md", "docs/run.md"], [row["path"] for row in prepared["base_docs"]])
+        self.assertIn("root [run]", (docs / "001.txt").read_text())
+        self.assertEqual({"001.txt", "002.txt", "003.txt", "index.json"}, {p.name for p in docs.iterdir()})
+        self.assertTrue(any("REVIEW.md" in warning for warning in prepared["warnings"]))
+        self.assertTrue(any("CLAUDE.md" in warning for warning in prepared["warnings"]))
+
+
+class PureTest(unittest.TestCase):
+    def test_link_resolution_and_globs(self) -> None:
+        # Given
+        # no setup: the functions are pure
+
+        # When
+        resolved = basedocs.resolve_link("a/b.md", "../c.md#part")
+
+        # Then
+        self.assertEqual("c.md", resolved)
+        self.assertIsNone(basedocs.resolve_link("b.md", "../c.md"))
+        self.assertTrue(prescan.glob_match("fixtures/a.json", "**/fixtures/**"))
+        self.assertTrue(prescan.glob_match("a/b/yarn.lock", "*.lock"))
+
+
+if __name__ == "__main__":
+    unittest.main()
