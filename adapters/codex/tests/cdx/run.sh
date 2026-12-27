@@ -359,6 +359,11 @@ S
   fi
 
   new_case
+  check "a replaced cd function does not break the paths" test "$(HOME="$H" PATH="$(path_for)" "$SHELL_BIN" $SHELL_FLAGS -c \
+    "cd() { echo 'cd: no match found' >&2; return 1; }; source '$CODEX_SRC/cdx-lib.sh'; _cdx_dir; echo; _cdx_root" 2>&1)" = \
+    "$(printf '%s\n%s' "$CODEX_SRC" "$(cd -P "$CODEX_SRC/../.." && pwd -P)")"
+
+  new_case
   mkdir -p "$STATE/session"; echo secret >"$LOGD/secret"
   STUB_TMUX_HAS=cdx-w1 in_shell '_cdx_start_rename_watcher cdx-w1'
   sleep 1; echo "my slug" >"$STATE/session/.rename-request"

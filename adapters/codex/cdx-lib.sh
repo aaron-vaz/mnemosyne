@@ -9,7 +9,8 @@ else
     eval '_CDX_SRC_DIR=${(%):-%x}'
 fi
 # cd output is discarded: a chpwd hook or CDPATH can print into the substitution.
-_CDX_SRC_DIR=$(cd -P "$(dirname "$_CDX_SRC_DIR")" >/dev/null && pwd -P)
+# builtin: the user's shell can replace cd with a function, and this file is sourced into it.
+_CDX_SRC_DIR=$(builtin cd -P "$(dirname "$_CDX_SRC_DIR")" >/dev/null && pwd -P)
 # shellcheck source=find-python.sh
 source "$_CDX_SRC_DIR/find-python.sh"
 
@@ -17,7 +18,7 @@ cdx() { _cdx_main "$@"; }
 
 _cdx_dir() { printf '%s' "${CDX_CODEX_DIR:-$_CDX_SRC_DIR}"; }
 
-_cdx_root() { (cd -P "$(_cdx_dir)/../.." >/dev/null && pwd -P); }
+_cdx_root() { (builtin cd -P "$(_cdx_dir)/../.." >/dev/null && pwd -P); }
 
 _cdx_codex_home() { printf '%s' "${CODEX_HOME:-$HOME/.codex}"; }
 
@@ -217,7 +218,7 @@ _cdx_refuse_code_dirs() {
         [[ -n "$_CDX_CD" ]] || return 1
         target="$_CDX_CD"
         [[ "$target" == /* ]] || target="$cwd/$target"
-        dir=$(cd -P -- "$target" >/dev/null 2>&1 && pwd -P) || return 1
+        dir=$(builtin cd -P -- "$target" >/dev/null 2>&1 && pwd -P) || return 1
         _cdx_dir_is_code "$dir" || return 1
     fi
     echo "not launching codex in $dir: a session here could write code that runs outside the sandbox." >&2
