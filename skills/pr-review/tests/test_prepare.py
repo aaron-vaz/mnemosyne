@@ -321,6 +321,7 @@ class EdgeTest(RepoCase):
     def test_dropped_files_neither_hide_unnamed_changes_nor_count_to_the_limit(self) -> None:
         # Given
         self.init({"a.py": "one\n"})
+        self.put("a.py", "one and a half\n")
         self.put("yarn.lock", "l\n")
         with open(os.fsencode(self.repo) + b"/bad\xff.py", "wb") as handle:
             handle.write(b"b\n")
@@ -335,7 +336,7 @@ class EdgeTest(RepoCase):
         )
 
         # Then
-        self.assertEqual({"yarn.lock"}, self.paths(prepared))
+        self.assertEqual({"a.py", "yarn.lock"}, self.paths(prepared))
         self.assertEqual(["yarn.lock"], prepared["untracked"])
         self.assertEqual(3, len(limited["changed"]))
 
@@ -407,7 +408,8 @@ class HostileRepoTest(RepoCase):
         self.assertFalse((self.tmp / "fsmonitor").exists())
         self.assertFalse((self.tmp / "clean").exists())
         reasons = {(row["path"], row["reason"]) for row in prepared["not_read"]}
-        self.assertIn(("sub", "submodule, an unstaged commit change in it is not seen"), reasons)
+        self.assertIn(("sub", "submodule, its content is not read"), reasons)
+        self.assertEqual(["empty-nested"], prepared["unnamed"])
         self.assertIn(("empty-nested", "embedded git repository"), reasons)
         # positive controls: ordinary git status does enter the submodule
         self.git("status")
@@ -657,22 +659,42 @@ class CoverageGapTest(RepoCase):
         self.put("new\nline.py", "n\n")
 
         # When
-        prepared = self.run_prepare()
+        with self.assertRaises(prepare.Refused) as refused:
+            self.run_prepare()
 
         # Then
-        self.assert_gap(prepared, ["new\\nline.py"])
+        self.assertIn("nothing could be reviewed", refused.exception.reason)
+        self.assertIn("new\\nline.py", refused.exception.reason)
 
     def test_embedded_repository_is_missing_coverage(self) -> None:
         # Given
         self.init({"a.py": "one\n"})
         self.git("init", "-q", str(self.repo / "nested"), cwd=self.tmp)
         self.put("nested/f", "f\n")
+        self.put("a.py", "two\n")
 
         # When
         prepared = self.run_prepare()
 
         # Then
         self.assert_gap(prepared, ["nested"])
+
+    def test_the_list_of_unread_paths_is_bounded(self) -> None:
+        # Given
+        self.init({"a.py": "one\n"})
+        for number in range(30):
+            self.put(f"{number:02d}\r{'x' * 200}\n.py", "n\n")
+
+        # When
+        with self.assertRaises(prepare.Refused) as refused:
+            self.run_prepare()
+
+        # Then
+        reason = refused.exception.reason
+        self.assertIn("30 changed paths", reason)
+        self.assertIn("and 10 more", reason)
+        self.assertNotIn("\r", reason)
+        self.assertLess(len(reason), 3000)
 
     @unittest.skipIf(os.geteuid() == 0, "root reads every folder")
     def test_unreadable_folder_is_missing_coverage(self) -> None:
@@ -746,6 +768,119 @@ class CoverageGapTest(RepoCase):
         review = review_of(prepared, findings)
         self.assertEqual((0, len(expected)), (review["malformed"], len(review["findings"])))
         self.assertEqual([], [found["title"] for found in review["findings"] if found["outside_hunk"]])
+
+
+class SubmoduleHeadTest(RepoCase):
+    def setUp(self) -> None:
+        super().setUp()
+        inner = self.tmp / "inner"
+        self.git("init", "-q", str(inner), cwd=self.tmp)
+        self.put("x.py", "x\n", root=inner)
+        self.git("add", "-A", cwd=inner)
+        self.git("commit", "-qm", "inner", cwd=inner)
+        self.init({"a.py": "one\n"})
+        self.git("checkout", "-q", "main")
+        self.git("submodule", "add", "-q", str(inner), "sub")
+        self.commit("add sub")
+        self.git("checkout", "-qB", "feature")
+        self.put("a.py", "two\n")
+        self.sub = self.repo / "sub"
+
+    def move_submodule(self) -> None:
+        self.put("x.py", "y\n", root=self.sub)
+        self.git("commit", "-qam", "moved", cwd=self.sub)
+
+    def assert_unread(self, prepared: dict, reason: str) -> None:
+        review = review_of(prepared)
+        self.assertEqual(["sub"], review["coverage"]["missing"])
+        self.assertEqual("not_ready", review["verdict"])
+        self.assertIn(("sub", reason), {(row["path"], row["reason"]) for row in prepared["not_read"]})
+
+    def test_a_moved_submodule_is_missing_coverage(self) -> None:
+        # Given
+        self.move_submodule()
+
+        # When
+        prepared = self.run_prepare()
+
+        # Then
+        self.assert_unread(prepared, "submodule, its checked out commit is not in the reviewed tree")
+
+    def test_a_moved_submodule_with_a_git_folder_and_packed_refs_is_seen(self) -> None:
+        # Given
+        self.git("submodule", "deinit", "-q", "-f", "sub")
+        self.git("clone", "-q", str(self.tmp / "inner"), str(self.sub), cwd=self.tmp)
+        self.move_submodule()
+        self.git("pack-refs", "--all", cwd=self.sub)
+
+        # When
+        prepared = self.run_prepare()
+
+        # Then
+        self.assert_unread(prepared, "submodule, its checked out commit is not in the reviewed tree")
+
+    def test_a_staged_bump_with_a_further_move_is_counted_once(self) -> None:
+        # Given
+        self.move_submodule()
+        self.git("add", "sub")
+        self.put("x.py", "z\n", root=self.sub)
+        self.git("commit", "-qam", "again", cwd=self.sub)
+
+        # When
+        coverage = review_of(self.run_prepare())["coverage"]
+
+        # Then
+        self.assertEqual((["sub"], 1, 2), (coverage["missing"], coverage["examined"], coverage["total"]))
+
+    def test_an_unmoved_or_uninitialised_submodule_is_no_change(self) -> None:
+        # Given
+        # setUp leaves the submodule at its recorded commit
+        unmoved = review_of(self.run_prepare())
+        self.git("submodule", "deinit", "-q", "-f", "sub")
+
+        # When
+        uninitialised = review_of(self.run_prepare())
+
+        # Then
+        for review in (unmoved, uninitialised):
+            self.assertEqual(([], "ready"), (review["coverage"]["missing"], review["verdict"]))
+
+    def test_a_submodule_head_that_cannot_be_resolved_is_missing_coverage(self) -> None:
+        # Given
+        cases = {
+            "broken pointer": lambda: (self.sub / ".git").write_text("gitdir: nowhere\n"),
+            "empty git folder": lambda: ((self.sub / ".git").unlink(), (self.sub / ".git").mkdir()),
+            "fifo": lambda: ((self.sub / ".git").rmdir(), os.mkfifo(self.sub / ".git")),
+        }
+        for name, damage in cases.items():
+            with self.subTest(name):
+                damage()
+
+                # When
+                prepared = self.run_prepare()
+
+                # Then
+                self.assert_unread(prepared, "submodule, its checked out commit cannot be resolved")
+
+    def test_reading_the_head_executes_nothing_from_the_submodule_config(self) -> None:
+        # Given
+        self.move_submodule()
+        for key, name in (("core.fsmonitor", "fsmonitor"), ("filter.x.clean", "clean"), ("core.pager", "pager")):
+            script = self.put(f"{name}.sh", f"#!/bin/sh\ntouch '{self.tmp / name}'\ncat\n", root=self.tmp)
+            script.chmod(0o755)
+            self.git("config", key, str(script), cwd=self.sub)
+        self.put(".git/modules/sub/info/attributes", "* filter=x\n")
+        self.put("x.py", "dirty\n", root=self.sub)
+
+        # When
+        prepared = self.run_prepare()
+
+        # Then
+        self.assertEqual(["sub"], prepared["unnamed"])
+        self.assertEqual([], [name for name in ("fsmonitor", "clean", "pager") if (self.tmp / name).exists()])
+        # positive control: ordinary git status does enter the submodule
+        self.git("status")
+        self.assertTrue((self.tmp / "fsmonitor").exists())
 
 
 class PureTest(unittest.TestCase):

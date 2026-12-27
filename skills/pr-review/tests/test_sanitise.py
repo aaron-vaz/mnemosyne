@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 import time
 import unittest
+from html.parser import HTMLParser
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -15,6 +16,22 @@ GITHUB = "gh" + "p_" + "a1" * 20
 ANTHROPIC = "sk" + "-ant-" + "oat01-" + "b2" * 20
 AWS = "AKI" + "A" + "ABCDEFGH" * 2
 ZERO_WIDTH = chr(0x200B)
+
+
+class _Attributes(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.found = []
+
+    def handle_starttag(self, tag, attrs):
+        self.found += [(tag, name, value) for name, value in attrs if value is not None]
+
+
+def attributes_with_value(text):
+    parser = _Attributes()
+    parser.feed(text)
+    parser.close()
+    return parser.found
 
 
 def clean(text, secrets=()):
@@ -95,7 +112,7 @@ class CleanTest(unittest.TestCase):
     def test_plain_comparisons_and_generics_are_unchanged(self):
         # Given
         samples = [
-            "a < b", "x<y", "x<y && z>0", "if (i<n) {", "a<=b", "1 << 4", "List<String>", "Map<K, List<V>>",
+            "a < b", "x<y", "if (i<n) {", "a<=b", "1 << 4", "List<String>", "Map<K, List<V>>",
             "Vec<Option<u8>>", "std::vector<std::string> v", "Optional<Foo?> x", "f<T>(x)", "Array<Int>[0]",
         ]
         for text in samples:
@@ -133,10 +150,42 @@ class CleanTest(unittest.TestCase):
                 # Then
                 self.assertEqual(expected, result)
 
+    def test_no_attribute_with_a_value_survives(self):
+        # Given
+        cases = [
+            "x<foo & onclick = alert(1)>", "x<foo, onfocus = alert(1) autofocus tabindex = 1>hi",
+            "x<foo, " + "a " * 2000 + "onclick=alert(1)>", "x<foo, " + "a" * 210 + " onclick=alert(1)>",
+            "x<foo, onclick\n=\nalert(1)>", "x<foo, onclick\t=\talert(1)>", "x<foo; y onclick = f>",
+            "x<foo | onclick = 'a>b'>", "x<foo, onclick = alert(1)", "x<a<foo + onclick =1>",
+            "List<String> x<foo % onclick = 1>",
+        ]
+        for text in cases:
+            with self.subTest(text=text[:40]):
+                # When
+                result = clean(text)
+                # Then
+                self.assertEqual([], attributes_with_value(result + "</p>"), result)
+                self.assertEqual(result, clean(result))
+
+    def test_a_doubtful_comparison_gains_a_space_and_loses_nothing(self):
+        # Given
+        cases = {
+            "x<y && z = 0 > w": "x< y && z = 0 > w",
+            "x<y && z>0": "x< y && z>0",
+            "x<y && z": "x<y && z",
+            "std::vector<int> x = y": "std::vector<int> x = y",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                # When
+                result = clean(text)
+                # Then
+                self.assertEqual(expected, result)
+
     def test_long_pathological_input_is_fast(self):
         # Given
         units = ["<", "<a ", "x<y", "a<b,", "a<b<", "<!", "<!x", "<?a", "a<b, c, ", "a<b.c", "a<b ", "a",
-                 "a.", "a+", "www.", "[", "[a](", "x<y ("]
+                 "a.", "a+", "x<y, =", "x<y, >", "x<y, ", "www.", "[", "[a](", "x<y ("]
         for unit in units:
             text = (unit * 8000)[:8000]
             with self.subTest(unit=unit):

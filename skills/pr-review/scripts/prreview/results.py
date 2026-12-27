@@ -228,6 +228,8 @@ def _outside_hunk(finding: dict, changed: list) -> bool:
 def _coverage(changed: list, unnamed: list, examined: set) -> dict:
     # an unnamed file is never examined, whatever a pass claims
     total, seen, missing, missing_tests = len(unnamed), 0, list(unnamed), []
+    # a submodule can be both: a recorded bump and a further move
+    changed = [entry for entry in changed if entry["path"] not in unnamed]
     for entry in changed:
         if entry["dropped"]:
             continue

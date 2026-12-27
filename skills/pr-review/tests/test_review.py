@@ -266,6 +266,30 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(["nothing to review", "refused"],
                          [event["state"] for event in self.events() if event["event"] == "end"])
 
+    def test_a_run_with_nothing_reviewable_stops_before_anything_is_paid(self):
+        # Given
+        git(self.repo, "checkout", "-q", "--", "app.py")
+        cases = {"nested": lambda: git(self.repo, "init", "-q", "nested"),
+                 "blob.bin": lambda: (self.repo / "blob.bin").write_bytes(b"\0\1")}
+        for path, change in cases.items():
+            with self.subTest(path):
+                change()
+                if path == "nested":
+                    (self.repo / "nested" / "f").write_text("f\n")
+                (self.state / "events.jsonl").unlink(missing_ok=True)
+
+                # When
+                code, out, err = self.review()
+
+                # Then
+                self.assertEqual((2, ""), (code, out), err)
+                self.assertEqual(0, self.requested_passes())
+                reason = self.assert_one_end("refused")["reason"]
+                self.assertIn("nothing could be reviewed", reason)
+                self.assertIn(path, reason)
+                self.assertIn(path, err)
+                shutil.rmtree(self.repo / "nested", ignore_errors=True)
+
     def test_a_second_run_of_the_same_repository_is_refused_at_once(self):
         # Given
         held = record.lock_repo(self.state, record.repo_key(self.repo))

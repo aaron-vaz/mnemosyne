@@ -23,6 +23,8 @@ LIMITS = {
     "max_base_doc_bytes": 60_000,
     "max_base_docs_total_bytes": 250_000,
 }
+NAMED_PATHS = 20
+NAME_LENGTH = 100
 HUNK = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 # a .gitmodules "ignore" setting in the reviewed tree must not hide a submodule change
 DIFF_ARGS = ("diff-tree", "-r", "-M", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=none")
@@ -65,11 +67,9 @@ def prepare(repo: Path, base_ref: str | None, run_dir: Path, pipeline: dict, pre
         shadow, base_sha, snap.head_tree, inputs_dir, pipeline, limits, not_read
     )
     # unread content that "changed" cannot list still counts against coverage
-    unnamed += [_printable(path) for path in snap.embedded] + snap.unread_folders
-    if not changed and not unnamed:
-        raise NothingToReview(f"no changes against {base_ref}")
-    if changed and not unnamed and all(entry["dropped"] for entry in changed):
-        raise NothingToReview(f"all {len(changed)} changed files are dropped by the pipeline rules")
+    unnamed += [_printable(path) for path in [*snap.embedded, *snap.unread_submodules]] + snap.unread_folders
+    unnamed = list(dict.fromkeys(unnamed))
+    _require_reviewable(changed, unnamed, base_ref)
 
     hits, left_out = prescan.scan(added, prescan_rules)
     base_docs, doc_warnings = basedocs.collect(
@@ -114,6 +114,28 @@ def prepare(repo: Path, base_ref: str | None, run_dir: Path, pipeline: dict, pre
     }
     (run_dir / "prepared.json").write_text(json.dumps(prepared, indent=1) + "\n")
     return prepared
+
+
+def _require_reviewable(changed: list[dict], unnamed: list[str], base_ref: str) -> None:
+    """Before the canary and the passes, which cost money."""
+    if any(entry["reviewable"] for entry in changed):
+        return
+    unread = unnamed + [entry["path"] for entry in changed if not entry["dropped"]]
+    if unread:
+        names = ", ".join(_short_name(path) for path in unread[:NAMED_PATHS])
+        more = f" and {len(unread) - NAMED_PATHS} more" if len(unread) > NAMED_PATHS else ""
+        raise Refused(
+            f"nothing could be reviewed against {base_ref}; {len(unread)} changed paths were not read: {names}{more}"
+        )
+    if changed:
+        raise NothingToReview(f"all {len(changed)} changed files are dropped by the pipeline rules")
+    raise NothingToReview(f"no changes against {base_ref}")
+
+
+def _short_name(path: str) -> str:
+    """One line and bounded: the branch picks file names."""
+    line = "".join(char if char.isprintable() else "?" for char in path)
+    return line if len(line) <= NAME_LENGTH else line[:NAME_LENGTH] + "..."
 
 
 def _changed_paths(changed: list[dict]) -> list[str]:
@@ -192,7 +214,8 @@ def _export(
                 not_read.append({"path": path, "reason": "symlink"})
                 continue
             if mode == "160000":
-                not_read.append({"path": path, "reason": "submodule, an unstaged commit change in it is not seen"})
+                reason = snap.unread_submodules.get(raw, "submodule, its content is not read")
+                not_read.append({"path": path, "reason": reason})
                 continue
             data = blobs.read(oid, limits["max_file_bytes"])
             if data is None:

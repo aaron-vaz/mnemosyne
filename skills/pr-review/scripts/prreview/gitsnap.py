@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -236,6 +237,7 @@ class Snapshot:
     submodules: list[bytes]
     embedded: list[bytes]
     filtered: list[bytes]
+    unread_submodules: dict[bytes, str]
     warnings: list[str]
     unread_folders: list[str]
 
@@ -284,6 +286,37 @@ def _take_gitlinks(shadow: Shadow) -> list[tuple[bytes, bytes]]:
     return links
 
 
+def _unread_submodules(shadow: Shadow, links: list[tuple[bytes, bytes]]) -> dict[bytes, str]:
+    """Submodules whose checked out commit differs from the snapshot's: that content is not reviewed."""
+    unread = {}
+    for oid, path in links:
+        dot_git = os.path.join(os.fsencode(shadow.work_tree), path, b".git")
+        # not initialised: nothing is checked out
+        if not os.path.lexists(dot_git):
+            continue
+        head = _submodule_head(shadow.work_tree, dot_git)
+        if head is None:
+            unread[path] = "submodule, its checked out commit cannot be resolved"
+        elif head != oid:
+            unread[path] = "submodule, its checked out commit is not in the reviewed tree"
+    return unread
+
+
+def _submodule_head(cwd: Path, dot_git: bytes) -> bytes | None:
+    """rev-parse runs nothing from the submodule's config. The explicit GIT_DIR stops the upward
+    search, which would answer with the parent's HEAD for a broken .git."""
+    try:
+        mode = os.stat(dot_git).st_mode
+    except OSError:
+        return None
+    # git would block on a fifo
+    if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+        return None
+    env = dict(base_env(), GIT_DIR=os.fsdecode(dot_git))
+    done = run_git(["rev-parse", "--verify", "--quiet", "HEAD"], env, cwd, check=False)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
 def snapshot(real: RealRepo, shadow: Shadow, head_sha: str) -> Snapshot:
     _seed_index(real, shadow, head_sha)
     if shadow.out("ls-files", "-u", "-z"):
@@ -324,6 +357,7 @@ def snapshot(real: RealRepo, shadow: Shadow, head_sha: str) -> Snapshot:
         submodules=[path for _, path in present],
         embedded=embedded,
         filtered=_filtered_paths(shadow),
+        unread_submodules=_unread_submodules(shadow, present),
         warnings=warnings,
         unread_folders=[_folder_of(line) for line in warnings],
     )

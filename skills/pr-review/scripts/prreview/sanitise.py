@@ -156,7 +156,7 @@ def _is_type_list(rest: str) -> bool:
     return True
 
 
-def _is_code(text: str, start: int) -> bool:
+def _is_code(text: str, start: int, last_close: int, last_equals: int) -> bool:
     """Only a "<" right after a word can be code: generics or a bare comparison."""
     if not start or not (text[start - 1].isalnum() or text[start - 1] == "_"):
         return False
@@ -167,13 +167,16 @@ def _is_code(text: str, start: int) -> bool:
         return False
     if _is_type_list(rest):
         return True
-    tail = rest.partition(">")[0]
-    return bool(_COMPARISON_END.match(rest, name.end())) and not _ATTRIBUTE.search(tail)
+    # in doubt, a space: a tag needs a later ">" (the consumer may add one), an attribute value needs "="
+    return last_close < start and last_equals < start and bool(_COMPARISON_END.match(rest, name.end()))
 
 
 def _defuse(text: str) -> str:
     """A space after "<" makes a tag inert and removes nothing."""
-    return _OPENER.sub(lambda match: "<" if _is_code(text, match.start()) else "< ", text)
+    last_close, last_equals = text.rfind(">"), text.rfind("=")
+    return _OPENER.sub(
+        lambda match: "<" if _is_code(text, match.start(), last_close, last_equals) else "< ", text
+    )
 
 
 def _clean_text(text: str, secrets: list, is_path: bool) -> str:
