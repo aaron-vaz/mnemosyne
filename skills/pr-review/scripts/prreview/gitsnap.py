@@ -258,22 +258,54 @@ def _seed_index(real: RealRepo, shadow: Shadow, head_sha: str) -> None:
         shutil.copy2(shared, shadow.git_dir / shared.name)
 
 
-def _clear_hiding_bits(shadow: Shadow) -> list[bytes]:
-    """Returns the paths whose bit was cleared, so that changed ones can be found and hidden again."""
-    assumed: list[bytes] = []
-    skipped: list[bytes] = []
+def _flags(shadow: Shadow) -> dict[bytes, tuple[bool, bool]]:
+    """path -> (assume-unchanged, skip-worktree) of every flagged entry. Read before the index changes."""
+    flags = {}
     for entry in split_z(shadow.out("ls-files", "-v", "-z")):
         tag, path = entry[:1], entry[2:]
-        if tag.islower():
-            assumed.append(path)
-        # An absent sparse file keeps its bit, else it would show as deleted.
-        if tag in (b"S", b"s") and os.path.lexists(os.path.join(os.fsencode(shadow.work_tree), path)):
-            skipped.append(path)
+        assumed, skipped = tag.islower(), tag in (b"S", b"s")
+        if assumed or skipped:
+            flags[path] = (assumed, skipped)
+    return flags
+
+
+def _occupant(root: bytes, path: bytes) -> bytes | None:
+    """What sits in the work tree at a tracked path: the path itself, a parent that is no longer
+    a directory (a file or a symlink), or None."""
+    parts = path.split(b"/")
+    for depth in range(1, len(parts) + 1):
+        prefix = b"/".join(parts[:depth])
+        try:
+            mode = os.lstat(os.path.join(root, prefix)).st_mode
+        except FileNotFoundError:
+            return None
+        # unreadable: assume something is there
+        except OSError:
+            return path
+        if depth < len(parts) and not stat.S_ISDIR(mode):
+            return prefix
+    return path
+
+
+def _is_real_dir(path: bytes) -> bool:
+    return os.path.isdir(path) and not os.path.islink(path)
+
+
+def _at_or_below(path: bytes, roots: set[bytes]) -> bool:
+    parts = path.rstrip(b"/").split(b"/")
+    return any(b"/".join(parts[:depth]) in roots for depth in range(1, len(parts) + 1))
+
+
+def _clear_hiding_bits(shadow: Shadow, flags: dict, occupied: dict) -> list[bytes]:
+    """Clears the bits of the flagged files, so that changed ones can be found. Returns their paths."""
+    assumed = [path for path, (bit, _) in flags.items() if bit]
+    # An absent sparse file keeps its bit, else it would show as deleted.
+    skipped = [path for path, (_, bit) in flags.items() if bit and path in occupied]
     if assumed:
         shadow.git("update-index", "--no-assume-unchanged", "-z", "--stdin", data=_nul(assumed))
     if skipped:
         shadow.git("update-index", "--no-skip-worktree", "-z", "--stdin", data=_nul(skipped))
-    return list(dict.fromkeys(assumed + skipped))
+    return list(flags)
 
 
 def _hide_local_edits(shadow: Shadow, flagged: list[bytes]) -> list[bytes]:
@@ -331,25 +363,40 @@ def _submodule_head(cwd: Path, dot_git: bytes) -> bytes | None:
 
 
 def snapshot(real: RealRepo, shadow: Shadow, head_sha: str) -> Snapshot:
+    """The content of a flagged path, and of whatever sits there now, is never read into the tree:
+    the reviewed tree keeps its index entry."""
     _seed_index(real, shadow, head_sha)
+    flags = _flags(shadow)
     if shadow.out("ls-files", "-u", "-z"):
         raise Refused("the index has unmerged entries: finish or abort the merge first")
 
     links = _take_gitlinks(shadow)
+    link_paths = {path for _, path in links}
     root = os.fsencode(real.top)
     present = [
         (oid, path)
         for oid, path in links
-        if os.path.isdir(os.path.join(root, path)) and not os.path.islink(os.path.join(root, path))
+        if _occupant(root, path) == path and _is_real_dir(os.path.join(root, path))
     ]
-    flagged = _clear_hiding_bits(shadow)
+    occupied = {path: found for path in flags if (found := _occupant(root, path)) is not None}
+    file_flags = {path: bits for path, bits in flags.items() if path not in link_paths}
+    flagged = _clear_hiding_bits(shadow, file_flags, occupied)
     # Exits non-zero whenever a file is dirty.
     shadow.git("update-index", "-q", "--really-refresh", check=False)
     local_edits = _hide_local_edits(shadow, flagged)
+    for path, (assumed, _) in flags.items():
+        found = occupied.get(path)
+        if path in link_paths and (
+            assumed if found is None else found != path or not _is_real_dir(os.path.join(root, path))
+        ):
+            local_edits.append(path)
+    local_edits += [found for path, found in occupied.items() if found != path]
+    local_edits = list(dict.fromkeys(local_edits))
 
-    excluded = [path for _, path in present]
+    excluded = list(dict.fromkeys([path for _, path in present] + list(occupied.values())))
+    excluded_set = set(excluded)
     others = split_z(shadow.out("ls-files", "-o", "--exclude-standard", "-z"))
-    others = [path for path in others if not any(path.startswith(link + b"/") or path == link for link in excluded)]
+    others = [path for path in others if not _at_or_below(path, excluded_set)]
     embedded = [path.rstrip(b"/") for path in others if path.endswith(b"/")]
     untracked = [path for path in others if not path.endswith(b"/")]
 
@@ -360,8 +407,9 @@ def snapshot(real: RealRepo, shadow: Shadow, head_sha: str) -> Snapshot:
         for line in added.stderr.decode("utf-8", "replace").splitlines()
         if "could not open directory" in line
     ]
-    if present:
-        info = b"".join(b"160000 " + oid + b"\t" + path + b"\0" for oid, path in present)
+    kept = dict.fromkeys(present + [(oid, path) for oid, path in links if path in flags])
+    if kept:
+        info = b"".join(b"160000 " + oid + b"\t" + path + b"\0" for oid, path in kept)
         shadow.git("update-index", "--add", "-z", "--index-info", data=info)
 
     head_tree = shadow.out("write-tree").decode().strip()

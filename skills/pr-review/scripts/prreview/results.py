@@ -19,6 +19,7 @@ MINOR_SEVERITIES = ("should_fix", "note")
 # coarse bounds only: report.py truncates for display, after the sanitiser has seen whole tokens
 MAX_LOST_SHOWN = 10
 MAX_LOST_TEXT = 16_000
+CUT_MARK = " [truncated]"
 OVERLAP = 0.34
 NEAR_LINES = 3
 
@@ -121,13 +122,13 @@ def _lost_text(item) -> str:
     text = "\n".join(parts)
     # a surrogate from the model would fail at the first encode
     text = text.encode("utf-8", "replace").decode("utf-8")
-    if len(text) <= MAX_LOST_TEXT:
+    if not stack and len(text) <= MAX_LOST_TEXT:
         return text
     # no half token at the cut; a regex for the trailing run would be quadratic
-    end = MAX_LOST_TEXT
-    while end and not text[end - 1].isspace() and not text[end].isspace():
+    end = min(len(text), MAX_LOST_TEXT - len(CUT_MARK))
+    while 0 < end < len(text) and not text[end - 1].isspace() and not text[end].isspace():
         end -= 1
-    return text[:end]
+    return text[:end] + CUT_MARK
 
 
 def parse_output(text: str, marker: str, pass_name: str, line_text) -> dict:
@@ -352,8 +353,11 @@ def merge(pass_results: list, prepared: dict, pipeline: dict, line_text, proxy_r
     # a lost finding that could be blocking counts as one
     if main is None or "blocking" in severities or lost_count:
         verdict = "not_ready"
-    # checked before should_fix, so that a finding can never improve the verdict of an unfinished run
-    elif verdict == "ready" and (unfinished or coverage["missing"] or coverage["missing_tests"]):
+    # a pass without a result may have held a blocking finding
+    elif unfinished:
+        verdict = "not_ready"
+    # checked before should_fix, so that a finding can never improve the verdict of a partial run
+    elif verdict == "ready" and (coverage["missing"] or coverage["missing_tests"]):
         verdict = "not_ready"
     elif verdict == "ready" and "should_fix" in severities:
         verdict = "with_fixes"

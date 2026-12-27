@@ -186,6 +186,28 @@ class MergeTest(unittest.TestCase):
                                  (review["state"], review["verdict"], review["confidence"]))
                 self.assertIn({"cap": 60, "reason": "incomplete passes"}, review["confidence_caps"])
 
+    def test_with_fixes_and_an_unfinished_pass_is_not_ready(self):
+        for status in ("unparsable", "failed", "timeout"):
+            with self.subTest(status=status):
+                # Given
+                passes = [pass_result("main", verdict="with_fixes"), pass_result("tests", status=status)]
+                # When
+                review = merge(passes)
+                # Then
+                self.assertEqual("not_ready", review["verdict"])
+
+    def test_cut_lost_text_is_marked_without_whitespace_or_at_the_exact_bound(self):
+        exact = "x" * (results.MAX_LOST_TEXT - len("body: "))
+        for item in ({"body": "x" * 17_000}, "x" * 17_000, {"body": exact, "title": "dropped"}):
+            with self.subTest(item=str(item)[:20]):
+                # Given
+                # setup in the loop
+                # When
+                text = results._lost_text(item)
+                # Then
+                self.assertTrue(text.endswith(results.CUT_MARK), text[-40:])
+                self.assertLessEqual(len(text), results.MAX_LOST_TEXT)
+
     def test_configured_pass_without_result_is_incomplete(self):
         # Given
         passes = [pass_result("main")]

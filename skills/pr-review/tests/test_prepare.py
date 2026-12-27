@@ -185,6 +185,114 @@ class SnapshotTest(RepoCase):
                         self.assertNotIn(b"local-password", data, path)
                 self.assertEqual(before, self.git_state())
 
+    def assert_nothing_read(self, prepared: dict, secret: bytes) -> None:
+        for path in Path(prepared["tree_dir"]).parent.rglob("*"):
+            if path.is_file():
+                data = path.read_bytes()
+                if "objects" in path.parts and len(path.parent.name) == 2:
+                    data = zlib.decompress(data)
+                self.assertNotIn(secret, data, path)
+
+    def test_nothing_that_replaced_a_flagged_path_is_read(self) -> None:
+        secret = "local-password"
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            for kind in ("file-to-dir", "link-to-dir", "parent-to-file", "parent-to-link"):
+                with self.subTest(flag=flag, kind=kind):
+                    # Given
+                    shutil.rmtree(self.repo, True)
+                    outside = self.tmp / f"outside{self.runs}"
+                    self.put("prod.env", secret, root=outside)
+                    self.init({"a.py": "one\n", "conf/prod.env": "base\n"} if kind.startswith("parent")
+                              else {"a.py": "one\n"} if kind == "link-to-dir" else {"a.py": "one\n", "conf": "base\n"})
+                    if kind == "link-to-dir":
+                        (self.repo / "conf").symlink_to("shared")
+                        self.commit("link")
+                        self.git("branch", "-f", "main")
+                    flagged = "conf/prod.env" if kind.startswith("parent") else "conf"
+                    self.git("update-index", flag, flagged)
+                    conf = self.repo / "conf"
+                    if kind.startswith("parent"):
+                        shutil.rmtree(conf)
+                    else:
+                        conf.unlink()
+                    if kind == "parent-to-file":
+                        conf.write_text(secret)
+                    elif kind == "parent-to-link":
+                        # the link target text is local content too
+                        conf.symlink_to(f"../{secret}")
+                    else:
+                        self.put("conf/secret", secret)
+                    self.put("a.py", "two\n")
+                    before = self.git_state()
+
+                    # When
+                    prepared = self.run_prepare()
+
+                    # Then
+                    self.assertEqual({"a.py"}, self.paths(prepared))
+                    self.assertEqual([], prepared["untracked"])
+                    self.assertIn("conf", {row["path"] for row in prepared["not_read"]} | set(prepared["stripped"]))
+                    self.assert_nothing_read(prepared, secret.encode())
+                    self.assertEqual(before, self.git_state())
+
+    def test_a_flagged_submodule_keeps_its_commit_whatever_replaced_it(self) -> None:
+        secret = "local-password"
+        inner = self.tmp / "inner"
+        self.git("init", "-q", str(inner), cwd=self.tmp)
+        self.put("x.py", "x\n", root=inner)
+        self.git("add", "-A", cwd=inner)
+        self.git("commit", "-qm", "inner", cwd=inner)
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            for kind in ("file", "link", "dir", "nothing"):
+                with self.subTest(flag=flag, kind=kind):
+                    # Given
+                    shutil.rmtree(self.repo, True)
+                    self.init({"a.py": "one\n"})
+                    self.git("checkout", "-q", "main")
+                    self.git("submodule", "add", "-q", str(inner), "vendor/sub")
+                    self.commit("add sub")
+                    self.git("checkout", "-qB", "feature")
+                    self.git("update-index", flag, "vendor/sub")
+                    sub = self.repo / "vendor" / "sub"
+                    shutil.rmtree(sub)
+                    if kind == "file":
+                        sub.write_text(secret)
+                    elif kind == "link":
+                        sub.symlink_to(f"../{secret}")
+                    elif kind == "dir":
+                        self.put("vendor/sub/secret", secret)
+                    self.put("a.py", "two\n")
+                    before = self.git_state()
+
+                    # When
+                    prepared = self.run_prepare()
+
+                    # Then
+                    self.assertEqual({"a.py"}, self.paths(prepared))
+                    self.assertEqual([], prepared["untracked"])
+                    unread = {row["path"] for row in prepared["not_read"]}
+                    self.assertIn("vendor/sub", unread)
+                    self.assert_nothing_read(prepared, secret.encode())
+                    self.assertEqual(before, self.git_state())
+
+    def test_blame_reads_no_mailmap_from_the_work_tree(self) -> None:
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            with self.subTest(flag=flag):
+                # Given
+                shutil.rmtree(self.repo, True)
+                self.init({"a.py": "one\n", ".mailmap": "\n"})
+                self.git("update-index", flag, ".mailmap")
+                self.put(".mailmap", "local-password <t" + "@" + "invalid>\n")
+                self.put("a.py", "two\n")
+
+                # When
+                prepared = self.run_prepare()
+
+                # Then
+                blame = Path(prepared["inputs_dir"]) / self.entry(prepared, "a.py")["blame_file"]
+                self.assertIn("(T ", blame.read_text())
+                self.assert_nothing_read(prepared, b"local-password")
+
     def test_sparse_checkout_shows_no_change_outside_the_cone(self) -> None:
         for options in (["--no-sparse-index"], ["--sparse-index"]):
             with self.subTest(options=options):

@@ -356,6 +356,10 @@ def _changes(
     added_lines: list[tuple[str, int, str]] = []
     listed = {row["path"] for row in not_read}
     unnamed: list[str] = []
+    # blame maps authors through the .mailmap of its work tree: it gets an empty one
+    no_files = inputs_dir.parent / "blame-tree"
+    no_files.mkdir(mode=0o700)
+    blamer = gitsnap.Shadow(shadow.git_dir, no_files, gitsnap.shadow_env(shadow.git_dir, no_files))
     with gitsnap.Blobs(shadow) as blobs:
         for number, row in enumerate(sorted(rows, key=lambda item: item["new"]), 1):
             problem = path_problem(row["new"]) or path_problem(row["old"])
@@ -409,7 +413,7 @@ def _changes(
             spans = entry["hunks"]["old"][: limits["max_blame_ranges"]]
             if spans:
                 options = [f"-L{start},{end}" for start, end in spans]
-                blame = shadow.git("blame", "--no-textconv", "--date=short", *options, base, "--", old_path, check=False)
+                blame = blamer.git("blame", "--no-textconv", "--date=short", *options, base, "--", old_path, check=False)
                 if blame.returncode == 0:
                     entry["blame_file"] = f"blame/{number:04d}.txt"
                     (inputs_dir / entry["blame_file"]).write_bytes(blame.stdout)
