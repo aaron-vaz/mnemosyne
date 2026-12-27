@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import re
 
+LOST_SHOWN_CHARS = 2000
+
 _SPECIAL = re.compile(r"([\\`*_\[\]<>#|~!])")
 
 
@@ -98,6 +100,19 @@ def _findings(review: dict) -> list:
     return lines
 
 
+def _lost(lost: dict) -> list:
+    if not lost["count"]:
+        return []
+    lines = ["", "## Malformed findings that could be blocking", "",
+             f"{lost['count']} lost. Each counts as blocking; check it by hand."]
+    for text in lost["texts"]:
+        cut = " [truncated]" if len(text) > LOST_SHOWN_CHARS else ""
+        lines += [""] + _fenced(text[:LOST_SHOWN_CHARS] + cut)
+    if lost["count"] > len(lost["texts"]):
+        lines += ["", f"{lost['count'] - len(lost['texts'])} more not shown."]
+    return lines
+
+
 def _refusal(entry) -> str:
     if isinstance(entry, (list, tuple)):
         return " ".join(_inline(part) for part in entry)
@@ -124,7 +139,7 @@ def _named(entries: list) -> list:
 
 def render(review: dict) -> str:
     coverage, cut = review["coverage"], review["cut"]
-    lines = _headline(review) + _findings(review)
+    lines = _headline(review) + _findings(review) + _lost(review["lost_blocking"])
     lines += _section("Not read", _named(review["not_read"]))
     lines += _section("Dropped files", _named(review["dropped"]))
     lines += _section("Stripped from the exported tree", [_code(path) for path in review["stripped"]])

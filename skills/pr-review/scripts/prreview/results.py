@@ -15,6 +15,10 @@ MAX_FINDINGS_PER_PASS = 200
 MAX_EXAMINED = 20_000
 MAX_LENGTHS = {"path": 1024, "category": 100, "title": 300, "body": 8000}
 MAX_BRIEFING = 8000
+MINOR_SEVERITIES = ("should_fix", "note")
+# coarse bounds only: report.py truncates for display, after the sanitiser has seen whole tokens
+MAX_LOST_SHOWN = 10
+MAX_LOST_TEXT = 16_000
 OVERLAP = 0.34
 NEAR_LINES = 3
 
@@ -95,6 +99,32 @@ def _finding_problem(item, line_text) -> str | None:
     return None
 
 
+def _could_block(item) -> bool:
+    severity = item.get("severity") if isinstance(item, dict) else None
+    return not (isinstance(severity, str) and severity in MINOR_SEVERITIES)
+
+
+def _lost_text(item) -> str:
+    """Raw strings on real lines: JSON escapes would hide tokens and mentions from the sanitiser."""
+    parts, stack = [], [("", item)]
+    while stack and sum(map(len, parts)) <= MAX_LOST_TEXT:
+        label, value = stack.pop()
+        if isinstance(value, dict):
+            stack.extend(reversed([(str(key), entry) for key, entry in value.items()]))
+        elif isinstance(value, list):
+            stack.extend(reversed([(label, entry) for entry in value]))
+        else:
+            shown = value if isinstance(value, str) else json.dumps(value)
+            parts.append(f"{label}: {shown}" if label else shown)
+    text = "\n".join(parts)
+    # a surrogate from the model would fail at the first encode
+    text = text.encode("utf-8", "replace").decode("utf-8")
+    if len(text) <= MAX_LOST_TEXT:
+        return text
+    # no half token at the cut
+    return re.sub(r"\S+\Z", "", text[:MAX_LOST_TEXT])
+
+
 def parse_output(text: str, marker: str, pass_name: str, line_text) -> dict:
     if not isinstance(text, str):
         raise Unparsable("no output")
@@ -119,14 +149,16 @@ def parse_output(text: str, marker: str, pass_name: str, line_text) -> dict:
         if not _is_text(briefing, MAX_BRIEFING):
             raise Unparsable("main has no valid briefing")
 
-    findings, reasons = [], []
+    findings, reasons, lost = [], [], []
     for index, item in enumerate(data["findings"]):
         if index >= MAX_FINDINGS_PER_PASS:
-            reasons.extend(["finding over the per-pass limit"] * (len(data["findings"]) - index))
-            break
-        problem = _finding_problem(item, line_text)
+            problem = "over the per-pass limit"
+        else:
+            problem = _finding_problem(item, line_text)
         if problem:
             reasons.append(f"finding {index + 1}: {problem}")
+            if _could_block(item):
+                lost.append(item)
             continue
         findings.append({key: item[key] for key in FINDING_KEYS})
 
@@ -138,6 +170,7 @@ def parse_output(text: str, marker: str, pass_name: str, line_text) -> dict:
         examined.append(path)
 
     return {"findings": findings, "malformed": len(reasons), "malformed_reasons": reasons,
+            "lost_count": len(lost), "lost_texts": [_lost_text(item) for item in lost[:MAX_LOST_SHOWN]],
             "files_examined": examined, "verdict": verdict, "confidence": confidence, "briefing": briefing}
 
 
@@ -291,9 +324,12 @@ def merge(pass_results: list, prepared: dict, pipeline: dict, line_text, proxy_r
     main = next((result["parsed"] for result in finished if result["name"] == "main"), None)
 
     candidates, low_confidence, examined, malformed = [], 0, set(), 0
+    lost_count, lost_texts = 0, []
     for result in finished:
         parsed = result["parsed"]
         malformed += parsed["malformed"]
+        lost_count += parsed["lost_count"]
+        lost_texts += parsed["lost_texts"]
         examined.update(parsed["files_examined"])
         for finding in parsed["findings"]:
             if finding["confidence"] < pipeline["min_confidence"]:
@@ -308,7 +344,8 @@ def merge(pass_results: list, prepared: dict, pipeline: dict, line_text, proxy_r
     model_verdict = main["verdict"] if main else None
     model_confidence = main["confidence"] if main else None
     verdict = model_verdict or "not_ready"
-    if main is None or "blocking" in severities:
+    # a lost finding that could be blocking counts as one
+    if main is None or "blocking" in severities or lost_count:
         verdict = "not_ready"
     # checked before should_fix, so that a finding can never improve the verdict of an unfinished run
     elif verdict == "ready" and (unfinished or coverage["missing"] or coverage["missing_tests"]):
@@ -335,6 +372,7 @@ def merge(pass_results: list, prepared: dict, pipeline: dict, line_text, proxy_r
         "briefing": main["briefing"] if main else None, "findings": kept,
         "cut": {"low_confidence": low_confidence, "over_cap": over_cap},
         "passes": [{k: v for k, v in result.items() if k != "parsed"} for result in passes],
-        "malformed": malformed, "coverage": coverage, "proxy_refused": list(proxy_refused),
+        "malformed": malformed, "lost_blocking": {"count": lost_count, "texts": lost_texts[:MAX_LOST_SHOWN]},
+        "coverage": coverage, "proxy_refused": list(proxy_refused),
         **{key: prepared[key] for key in copied},
     }

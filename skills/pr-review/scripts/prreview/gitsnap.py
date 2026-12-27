@@ -240,6 +240,7 @@ class Snapshot:
     unread_submodules: dict[bytes, str]
     warnings: list[str]
     unread_folders: list[str]
+    local_edits: list[bytes]
 
 
 def _nul(paths: list[bytes]) -> bytes:
@@ -257,7 +258,8 @@ def _seed_index(real: RealRepo, shadow: Shadow, head_sha: str) -> None:
         shutil.copy2(shared, shadow.git_dir / shared.name)
 
 
-def _clear_hiding_bits(shadow: Shadow) -> None:
+def _clear_hiding_bits(shadow: Shadow) -> list[bytes]:
+    """Returns the paths whose bit was cleared, so that changed ones can be found and hidden again."""
     assumed: list[bytes] = []
     skipped: list[bytes] = []
     for entry in split_z(shadow.out("ls-files", "-v", "-z")):
@@ -271,6 +273,17 @@ def _clear_hiding_bits(shadow: Shadow) -> None:
         shadow.git("update-index", "--no-assume-unchanged", "-z", "--stdin", data=_nul(assumed))
     if skipped:
         shadow.git("update-index", "--no-skip-worktree", "-z", "--stdin", data=_nul(skipped))
+    return list(dict.fromkeys(assumed + skipped))
+
+
+def _hide_local_edits(shadow: Shadow, flagged: list[bytes]) -> list[bytes]:
+    """git status hides these paths and people keep credentials there: add must not read them.
+    Returns those that differ from the index; diff-files writes no object."""
+    if not flagged:
+        return []
+    differing = set(split_z(shadow.out("diff-files", "--name-only", "--no-renames", "-z")))
+    shadow.git("update-index", "--skip-worktree", "-z", "--stdin", data=_nul(flagged))
+    return [path for path in flagged if path in differing]
 
 
 def _take_gitlinks(shadow: Shadow) -> list[tuple[bytes, bytes]]:
@@ -329,9 +342,10 @@ def snapshot(real: RealRepo, shadow: Shadow, head_sha: str) -> Snapshot:
         for oid, path in links
         if os.path.isdir(os.path.join(root, path)) and not os.path.islink(os.path.join(root, path))
     ]
-    _clear_hiding_bits(shadow)
+    flagged = _clear_hiding_bits(shadow)
     # Exits non-zero whenever a file is dirty.
     shadow.git("update-index", "-q", "--really-refresh", check=False)
+    local_edits = _hide_local_edits(shadow, flagged)
 
     excluded = [path for _, path in present]
     others = split_z(shadow.out("ls-files", "-o", "--exclude-standard", "-z"))
@@ -360,6 +374,7 @@ def snapshot(real: RealRepo, shadow: Shadow, head_sha: str) -> Snapshot:
         unread_submodules=_unread_submodules(shadow, present),
         warnings=warnings,
         unread_folders=[_folder_of(line) for line in warnings],
+        local_edits=local_edits,
     )
 
 

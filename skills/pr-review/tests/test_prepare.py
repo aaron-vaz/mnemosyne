@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -144,19 +145,62 @@ class SnapshotTest(RepoCase):
         self.assertEqual({"seen"}, self.paths(default))
         self.assertEqual({"seen", "by-default"}, self.paths(configured))
 
-    def test_assume_unchanged_and_sparse_checkout(self) -> None:
-        # Given
-        self.init({"keep/a.py": "a\n", "skip/b.py": "b\n", "keep/c.py": "c\n"})
-        self.git("sparse-checkout", "set", "keep")
-        self.git("update-index", "--assume-unchanged", "keep/c.py")
-        self.put("keep/c.py", "changed\n")
+    def test_local_edits_hidden_from_git_status_are_not_read(self) -> None:
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            with self.subTest(flag=flag):
+                # Given
+                shutil.rmtree(self.repo, True)
+                self.init({"edited.env": "base\n", "staged.env": "base\n", "gone.env": "base\n",
+                           "same.env": "base\n", "a.py": "one\n"})
+                self.put("staged.env", "staged\n")
+                self.git("add", "staged.env")
+                self.git("update-index", flag, "edited.env", "staged.env", "gone.env", "same.env")
+                self.put("edited.env", "local-password\n")
+                self.put("staged.env", "local-password\n")
+                (self.repo / "gone.env").unlink()
+                self.put("same.env", "base\n")
+                self.put("a.py", "two\n")
+                before = self.git_state()
 
-        # When
-        prepared = self.run_prepare()
+                # When
+                prepared = self.run_prepare()
 
-        # Then
-        self.assertEqual({"keep/c.py"}, self.paths(prepared))
-        self.assertTrue((Path(prepared["tree_dir"]) / "skip/b.py").exists())
+                # Then
+                reason = "local edits not read (skip-worktree or assume-unchanged)"
+                self.assertEqual({"a.py", "staged.env"}, self.paths(prepared))
+                unread = {(row["path"], row["reason"]) for row in prepared["not_read"]}
+                # an absent skip-worktree file is what a sparse checkout looks like
+                gone = {("gone.env", reason)} if flag == "--assume-unchanged" else set()
+                self.assertEqual({("edited.env", reason), ("staged.env", reason)} | gone, unread)
+                self.assertEqual([], prepared["unnamed"])
+                tree = Path(prepared["tree_dir"])
+                self.assertEqual("base\n", (tree / "edited.env").read_text())
+                self.assertEqual("staged\n", (tree / "staged.env").read_text())
+                self.assertEqual("base\n", (tree / "gone.env").read_text())
+                for path in tree.parent.rglob("*"):
+                    if path.is_file():
+                        data = path.read_bytes()
+                        if "objects" in path.parts and len(path.parent.name) == 2:
+                            data = zlib.decompress(data)
+                        self.assertNotIn(b"local-password", data, path)
+                self.assertEqual(before, self.git_state())
+
+    def test_sparse_checkout_shows_no_change_outside_the_cone(self) -> None:
+        for options in (["--no-sparse-index"], ["--sparse-index"]):
+            with self.subTest(options=options):
+                # Given
+                shutil.rmtree(self.repo, True)
+                self.init({"keep/a.py": "a\n", "skip/b.py": "b\n", "skip/deep/c.py": "c\n"})
+                self.git("sparse-checkout", "set", "--cone", *options, "keep")
+                self.put("keep/a.py", "changed\n")
+
+                # When
+                prepared = self.run_prepare()
+
+                # Then
+                self.assertEqual({"keep/a.py"}, self.paths(prepared))
+                self.assertEqual([], prepared["not_read"])
+                self.assertEqual("b\n", (Path(prepared["tree_dir"]) / "skip/b.py").read_text())
 
     def test_split_index_and_missing_index(self) -> None:
         # Given
