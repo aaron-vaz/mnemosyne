@@ -225,23 +225,28 @@ def _outside_hunk(finding: dict, changed: list) -> bool:
     return True
 
 
-def _coverage(changed: list, examined: set) -> dict:
-    total, seen, missing = 0, 0, []
+def _coverage(changed: list, unnamed: list, examined: set) -> dict:
+    # an unnamed file is never examined, whatever a pass claims
+    total, seen, missing, missing_tests = len(unnamed), 0, list(unnamed), []
     for entry in changed:
         if entry["dropped"]:
             continue
         if not entry["reviewable"]:
             missing.append(entry["path"])
             continue
+        read = entry["path"] in examined or (entry.get("old_path") or entry["path"]) in examined
         if entry["test"]:
+            if not read:
+                missing_tests.append(entry["path"])
             continue
         total += 1
-        if entry["path"] in examined or (entry.get("old_path") or entry["path"]) in examined:
+        if read:
             seen += 1
             continue
         missing.append(entry["path"])
     percent = 100.0 if not total else round(100 * seen / total, 1)
-    return {"examined": seen, "total": total, "percent": percent, "missing": sorted(missing)}
+    return {"examined": seen, "total": total, "percent": percent, "missing": sorted(missing),
+            "missing_tests": sorted(missing_tests)}
 
 
 def _ordered_passes(pass_results: list, pipeline: dict) -> list:
@@ -295,7 +300,7 @@ def merge(pass_results: list, prepared: dict, pipeline: dict, line_text, proxy_r
             candidates.append({**finding, "pass": result["name"]})
 
     findings = sorted(_dedupe(candidates), key=_rank)
-    coverage = _coverage(prepared["changed"], examined)
+    coverage = _coverage(prepared["changed"], prepared["unnamed"], examined)
     severities = {finding["severity"] for finding in findings}
 
     model_verdict = main["verdict"] if main else None
@@ -304,7 +309,7 @@ def merge(pass_results: list, prepared: dict, pipeline: dict, line_text, proxy_r
     if main is None or "blocking" in severities:
         verdict = "not_ready"
     # checked before should_fix, so that a finding can never improve the verdict of an unfinished run
-    elif verdict == "ready" and (unfinished or coverage["missing"]):
+    elif verdict == "ready" and (unfinished or coverage["missing"] or coverage["missing_tests"]):
         verdict = "not_ready"
     elif verdict == "ready" and "should_fix" in severities:
         verdict = "with_fixes"

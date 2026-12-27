@@ -24,7 +24,8 @@ LIMITS = {
     "max_base_docs_total_bytes": 250_000,
 }
 HUNK = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-DIFF_ARGS = ("diff-tree", "-r", "-M", "--no-ext-diff", "--no-textconv", "--no-color")
+# a .gitmodules "ignore" setting in the reviewed tree must not hide a submodule change
+DIFF_ARGS = ("diff-tree", "-r", "-M", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=none")
 
 
 class NothingToReview(Exception):
@@ -63,6 +64,8 @@ def prepare(repo: Path, base_ref: str | None, run_dir: Path, pipeline: dict, pre
     changed, dropped, added, unnamed = _changes(
         shadow, base_sha, snap.head_tree, inputs_dir, pipeline, limits, not_read
     )
+    # unread content that "changed" cannot list still counts against coverage
+    unnamed += [_printable(path) for path in snap.embedded] + snap.unread_folders
     if not changed and not unnamed:
         raise NothingToReview(f"no changes against {base_ref}")
     if changed and not unnamed and all(entry["dropped"] for entry in changed):
@@ -100,6 +103,7 @@ def prepare(repo: Path, base_ref: str | None, run_dir: Path, pipeline: dict, pre
         "inputs_dir": str(inputs_dir),
         "base_docs_dir": str(docs_dir),
         "changed": changed,
+        "unnamed": unnamed,
         "untracked": untracked,
         "not_read": not_read,
         "dropped": dropped,
@@ -315,8 +319,8 @@ def _file_pathspecs(row: dict, rows: list[dict]) -> list[bytes]:
 
 def _changes(
     shadow: gitsnap.Shadow, base: str, head: str, inputs_dir: Path, pipeline: dict, limits: dict, not_read: list
-) -> tuple[list[dict], list[dict], list[tuple[str, int, str]], int]:
-    """Also returns how many changed files have a name that cannot be listed as changed."""
+) -> tuple[list[dict], list[dict], list[tuple[str, int, str]], list[str]]:
+    """Also returns the changed files whose name cannot be listed as changed, for display."""
     rows = _raw_changes(shadow, base, head)
     kept = sum(1 for row in rows if not _drop_rule(row["new"].decode("utf-8", "replace"), pipeline))
     if kept > limits["max_changed_files"]:
@@ -326,13 +330,13 @@ def _changes(
     dropped: list[dict] = []
     added_lines: list[tuple[str, int, str]] = []
     listed = {row["path"] for row in not_read}
-    unnamed = 0
+    unnamed: list[str] = []
     with gitsnap.Blobs(shadow) as blobs:
         for number, row in enumerate(sorted(rows, key=lambda item: item["new"]), 1):
             problem = path_problem(row["new"]) or path_problem(row["old"])
             if problem:
-                unnamed += 1
                 name = _printable(row["new"])
+                unnamed.append(name)
                 if name not in listed:
                     not_read.append({"path": name, "reason": problem})
                 continue
@@ -407,12 +411,16 @@ def line_lookup(prepared: dict) -> Callable[[str, str, int], str | None]:
             entry = trees[side].get(os.fsencode(path))
         except UnicodeEncodeError:
             return None
-        if entry is None or entry[0] not in basedocs.REGULAR_MODES:
+        if entry is None:
             return None
-        oid = entry[1]
+        mode, oid = entry
         if oid not in files:
-            with gitsnap.Blobs(shadow) as blobs:
-                lines = blobs.read(oid).split(b"\n")
+            # as the diff shows them: a symlink is its target text, a submodule is its commit
+            if mode == "160000":
+                lines = [b"Subproject commit " + oid.encode()]
+            else:
+                with gitsnap.Blobs(shadow) as blobs:
+                    lines = blobs.read(oid).split(b"\n")
             if lines[-1] == b"":
                 lines.pop()
             files[oid] = lines

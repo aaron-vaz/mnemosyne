@@ -37,7 +37,7 @@ def review(passes, hostile=HOSTILE):
         "not_read": [{"path": hostile, "reason": hostile}], "dropped": [{"path": hostile, "reason": hostile}],
         "stripped": [hostile], "base_docs": [{"path": hostile, "file": hostile, "reason": hostile}],
         "untracked": [hostile], "warnings": [hostile], "repo": hostile, "base_ref": hostile, "base_sha": "b",
-        "head_tree": "t",
+        "head_tree": "t", "unnamed": [],
     }
     pipeline = {"min_confidence": 50, "max_findings": 20, "passes": {p["name"]: {} for p in passes}}
     merged = results.merge(passes, prepared, pipeline, line_text, [(403, hostile)])
@@ -96,6 +96,16 @@ class RenderTest(unittest.TestCase):
         markdown = report.render(data)
         # Then
         self.assertIn("- Not covered: `my_file.py`", markdown)
+
+    def test_unread_test_file_is_reported(self):
+        # Given
+        data = review([pass_result("main")], "a.py")
+        data["coverage"].update(missing=[], missing_tests=["tests/test_a.py"])
+        # When
+        markdown = report.render(data)
+        # Then
+        self.assertIn("- Not covered (test file): `tests/test_a.py`", markdown)
+        self.assertNotIn("\nNo findings.\n", markdown)
 
     def test_failed_run_says_so(self):
         # Given

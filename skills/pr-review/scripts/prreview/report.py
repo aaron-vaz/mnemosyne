@@ -75,7 +75,7 @@ def _no_findings(review: dict) -> str:
     if review["state"] != "complete":
         return (f"No findings were retained from the passes that finished. This is NOT a clean result: "
                 f"these passes did not finish: {_unfinished(review)}.")
-    if review["coverage"]["missing"] or review["malformed"] or review["cut"]["low_confidence"]:
+    if review["coverage"]["missing"] or review["coverage"]["missing_tests"] or review["malformed"] or review["cut"]["low_confidence"]:
         return "No findings were retained. See the coverage and the cut and lost findings for the gaps."
     return "No findings."
 
@@ -143,6 +143,7 @@ def render(review: dict) -> str:
               f"{coverage['examined']} of {coverage['total']} changed non-test files examined "
               f"({coverage['percent']:g}%)."]
     lines += ["- Not covered: " + _code(path) for path in coverage["missing"]]
+    lines += ["- Not covered (test file): " + _code(path) for path in coverage["missing_tests"]]
     lines += _passes(review)
     lines += _section("Refused proxy requests", [_refusal(entry) for entry in review["proxy_refused"]])
     lines += _section("Warnings", [_inline(warning) for warning in review["warnings"]])

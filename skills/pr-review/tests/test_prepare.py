@@ -14,7 +14,7 @@ from unittest import mock
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "scripts"))
 
-from prreview import basedocs, prepare, prescan  # noqa: E402
+from prreview import basedocs, prepare, prescan, report, results  # noqa: E402
 
 PIPELINE = json.loads((SKILL / "pipeline.json").read_text())
 RULES = json.loads((SKILL / "prescan.json").read_text())
@@ -456,6 +456,78 @@ class HostileRepoTest(RepoCase):
         self.assertIsNone(prepare.path_problem(b"a/.gitignore"))
 
 
+class UserConfigTest(RepoCase):
+    def private_file(self) -> Path:
+        self.init({"a.py": "one\n"})
+        self.put("a.py", "two\n")
+        self.put(".env.private", "private\n")
+        return self.put("excludes", ".env.private\n", root=self.home)
+
+    def assert_left_out(self, variables: dict) -> None:
+        with mock.patch.dict(os.environ, variables):
+            self.assertNotIn(".env.private", self.git("status", "--porcelain"))
+            prepared = self.run_prepare()
+        self.assertEqual({"a.py"}, self.paths(prepared))
+        self.assertFalse((Path(prepared["tree_dir"]) / ".env.private").exists())
+
+    def test_excludes_from_git_config_global_and_system(self) -> None:
+        # Given
+        excludes = self.private_file()
+        config = self.put("other-config", f"[core]\n\texcludesFile = {excludes}\n", root=self.home)
+
+        for variables in ({"GIT_CONFIG_GLOBAL": str(config)},
+                          {"GIT_CONFIG_SYSTEM": str(config), "GIT_CONFIG_NOSYSTEM": "0"}):
+            with self.subTest(variables=sorted(variables)):
+                # When / Then
+                self.assert_left_out(variables)
+
+    def test_excludes_from_git_config_count_and_parameters(self) -> None:
+        # Given
+        excludes = self.private_file()
+
+        for variables in ({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.excludesFile",
+                           "GIT_CONFIG_VALUE_0": "~/excludes"},
+                          {"GIT_CONFIG_PARAMETERS": f"'core.excludesFile'='{excludes}'"}):
+            with self.subTest(variables=sorted(variables)):
+                # When / Then
+                self.assert_left_out(variables)
+
+    def test_empty_excludes_setting_turns_the_default_off(self) -> None:
+        # Given
+        self.init({"a.py": "one\n"})
+        self.put(".config/git/ignore", "seen\n", root=self.home)
+        self.put("seen", "x\n")
+        self.git("config", "core.excludesFile", "")
+        self.assertIn("seen", self.git("status", "--porcelain"))
+
+        # When
+        prepared = self.run_prepare()
+
+        # Then
+        self.assertEqual({"seen"}, self.paths(prepared))
+
+    def test_unreadable_excludes_and_broken_config_are_refused(self) -> None:
+        # Given
+        self.init({"a.py": "one\n"})
+        self.put("a.py", "two\n")
+        (self.home / "folder").mkdir()
+        broken = self.put("broken", "[core\n", root=self.home)
+
+        for variables in ({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.excludesFile",
+                           "GIT_CONFIG_VALUE_0": str(self.home / "folder")},
+                          {"GIT_CONFIG_COUNT": "x"},
+                          {"GIT_CONFIG_GLOBAL": str(broken)}):
+            with self.subTest(variables=sorted(variables)), mock.patch.dict(os.environ, variables):
+                # When / Then
+                with self.assertRaises(prepare.Refused):
+                    self.run_prepare()
+
+        for value in ("/dev/null", str(self.home / "absent")):
+            with self.subTest(value=value):
+                self.git("config", "core.excludesFile", value)
+                self.assertEqual({"a.py"}, self.paths(self.run_prepare()))
+
+
 class InputsTest(RepoCase):
     def test_rename_delete_drop_and_line_lookup(self) -> None:
         # Given
@@ -539,6 +611,141 @@ class InputsTest(RepoCase):
         self.assertEqual({"001.txt", "002.txt", "003.txt", "index.json"}, {p.name for p in docs.iterdir()})
         self.assertTrue(any("REVIEW.md" in warning for warning in prepared["warnings"]))
         self.assertTrue(any("CLAUDE.md" in warning for warning in prepared["warnings"]))
+
+
+def review_of(prepared: dict, findings: list = (), examined: list | None = None) -> dict:
+    """The real merge over passes that all finished; only main reports the findings."""
+    if examined is None:
+        examined = [entry["path"] for entry in prepared["changed"]]
+    lookup = prepare.line_lookup(prepared)
+    passes = []
+    for name in PIPELINE["passes"]:
+        body = {"findings": list(findings) if name == "main" else [], "files_examined": examined,
+                "verdict": "ready", "confidence": 95, "briefing": "b"}
+        parsed = results.parse_output(f"BEGIN-m\n{json.dumps(body)}\nEND-m", "m", name, lookup)
+        passes.append({"name": name, "status": "ok", "reason": "", "model": "m", "cost_usd": 0.1,
+                       "duration_s": 1.0, "parsed": parsed})
+    return results.merge(passes, prepared, PIPELINE, lookup, [])
+
+
+class CoverageGapTest(RepoCase):
+    def assert_gap(self, prepared: dict, missing: list) -> None:
+        review = review_of(prepared)
+        self.assertEqual(missing, review["coverage"]["missing"])
+        self.assertEqual("not_ready", review["verdict"])
+        self.assertNotIn("\nNo findings.\n", report.render(review))
+
+    def test_changed_files_that_cannot_be_named_are_missing_coverage(self) -> None:
+        # Given
+        self.init({"a.py": "one\n"})
+        self.put("a.py", "two\n")
+        self.put("new\nline.py", "n\n")
+        with open(os.fsencode(self.repo) + b"/bad\xff.py", "wb") as handle:
+            handle.write(b"b\n")
+
+        # When
+        prepared = self.run_prepare()
+
+        # Then
+        self.assertEqual(["bad\\xff.py", "new\\nline.py"], sorted(prepared["unnamed"]))
+        self.assert_gap(prepared, ["bad\\xff.py", "new\\nline.py"])
+        self.assertEqual(3, review_of(prepared)["coverage"]["total"])
+
+    def test_only_unnamed_changes_are_neither_clean_nor_nothing_to_review(self) -> None:
+        # Given
+        self.init({"a.py": "one\n"})
+        self.put("new\nline.py", "n\n")
+
+        # When
+        prepared = self.run_prepare()
+
+        # Then
+        self.assert_gap(prepared, ["new\\nline.py"])
+
+    def test_embedded_repository_is_missing_coverage(self) -> None:
+        # Given
+        self.init({"a.py": "one\n"})
+        self.git("init", "-q", str(self.repo / "nested"), cwd=self.tmp)
+        self.put("nested/f", "f\n")
+
+        # When
+        prepared = self.run_prepare()
+
+        # Then
+        self.assert_gap(prepared, ["nested"])
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads every folder")
+    def test_unreadable_folder_is_missing_coverage(self) -> None:
+        # Given
+        self.init({"a.py": "one\n"})
+        self.put("a.py", "two\n")
+        self.put("locked/f", "f\n")
+        (self.repo / "locked").chmod(0)
+        self.addCleanup((self.repo / "locked").chmod, 0o700)
+
+        # When
+        prepared = self.run_prepare()
+
+        # Then
+        self.assertEqual("not_ready", review_of(prepared)["verdict"])
+        self.assertEqual(1, len(review_of(prepared)["coverage"]["missing"]))
+
+    def test_findings_on_symlinks_and_submodules_are_accepted(self) -> None:
+        # Given
+        inner = self.tmp / "inner"
+        self.git("init", "-q", str(inner), cwd=self.tmp)
+        self.put("x", "1\n", root=inner)
+        self.git("add", "-A", cwd=inner)
+        self.git("commit", "-qm", "one", cwd=inner)
+        self.init({"a.py": "one\n", "turns-link": "text\n"})
+        self.git("checkout", "-q", "main")
+        os.symlink("old-target", self.repo / "edited")
+        os.symlink("gone-target", self.repo / "removed")
+        os.symlink("was-link", self.repo / "turns-file")
+        self.git("submodule", "add", "-q", str(inner), "sub")
+        self.put(".gitmodules", (self.repo / ".gitmodules").read_text() + "\tignore = all\n")
+        self.commit("links")
+        self.git("checkout", "-qB", "feature")
+        old_oid = self.git("rev-parse", "HEAD", cwd=self.repo / "sub").strip()
+        self.put("x", "2\n", root=self.repo / "sub")
+        self.git("commit", "-qam", "two", cwd=self.repo / "sub")
+        new_oid = self.git("rev-parse", "HEAD", cwd=self.repo / "sub").strip()
+        for name in ("edited", "removed", "turns-file", "turns-link"):
+            (self.repo / name).unlink()
+        os.symlink("/etc/passwd", self.repo / "added")
+        os.symlink("new-target", self.repo / "edited")
+        os.symlink("now-link", self.repo / "turns-link")
+        self.put("turns-file", "now a file\n")
+        self.git("add", "-A")
+        self.git("update-index", "--cacheinfo", f"160000,{new_oid},sub")
+        self.git("commit", "-qm", "change")
+        expected = [
+            ("added", "new", "/etc/passwd"), ("edited", "new", "new-target"), ("edited", "old", "old-target"),
+            ("removed", "old", "gone-target"), ("turns-link", "new", "now-link"), ("turns-link", "old", "text"),
+            ("turns-file", "new", "now a file"), ("turns-file", "old", "was-link"),
+            ("sub", "new", f"Subproject commit {new_oid}"), ("sub", "old", f"Subproject commit {old_oid}"),
+        ]
+
+        # When
+        prepared = self.run_prepare()
+
+        # Then
+        lookup = prepare.line_lookup(prepared)
+        for path, side, text in expected:
+            with self.subTest(path=path, side=side):
+                self.assertEqual(text, lookup(side, path, 1))
+                self.assertIsNone(lookup(side, path, 2))
+                entry = self.entry(prepared, path)
+                self.assertTrue(entry["reviewable"])
+                self.assertTrue((Path(prepared["inputs_dir"]) / entry["diff_file"]).is_file())
+        findings = [
+            {"path": path, "line": 1, "side": side, "severity": "blocking", "confidence": 95, "category": "c",
+             "title": f"{side} {path}", "body": "b"}
+            for path, side, _ in expected
+        ]
+        review = review_of(prepared, findings)
+        self.assertEqual((0, len(expected)), (review["malformed"], len(review["findings"])))
+        self.assertEqual([], [found["title"] for found in review["findings"] if found["outside_hunk"]])
 
 
 class PureTest(unittest.TestCase):

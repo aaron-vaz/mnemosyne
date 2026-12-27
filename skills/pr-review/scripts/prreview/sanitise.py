@@ -11,6 +11,8 @@ LEAKCHECK = Path(__file__).resolve().parents[4] / "kb" / "leakcheck" / "leakchec
 SECRET_DETECTORS = frozenset(("private-key", "github-token", "github-pat", "anthropic-key", "openai-key",
                               "aws-key", "slack-token", "google-key", "session-url"))
 REDACTED = "[redacted]"
+# values under these keys name files: they keep the narrow rewriting, so that they still match the file
+PATH_KEYS = frozenset(("path", "old_path", "file", "repo", "missing", "missing_tests", "stripped", "untracked"))
 NO_LINK = "[link removed]"
 
 
@@ -50,11 +52,27 @@ _HREF = r"(?:#|www\.|[^\s()<>]*[:/])[^\s<>]*"
 _LINK_TARGET = re.compile(r"\(\s*<?" + _HREF)
 _DEFINITION = re.compile(r"(?m)^[ \t>]*\[([^\]\n]+)\]:[ \t]*<?" + _HREF
                          + r"(?:[ \t]+[\"'(].*)?[ \t]*$")
-_AUTOLINK = re.compile(r"<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*|[^\s<>@]+@[^\s<>@]+)>")
-_URL = re.compile(r"(?i)(?:\b[a-z][a-z0-9+.-]{1,31}://|\bwww\.|\b(?:mailto|javascript|vbscript):(?=\S)|"
-                  r"\bdata:(?=[a-z]+/))(?:[^\s<>\"'`()\]]|\([^\s<>()]*\))*")
+_AUTOLINK = re.compile(r"<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:(?!:)[^\s<>]*|[^\s<>@]+@[^\s<>@]+)>")
+_URL_REST = r"(?:[^\s<>\"'`()\]]|\([^\s<>()]*\))*"
+_URL = re.compile(r"(?i)(?:[a-z][a-z0-9+.-]{1,31}://|(?<![a-z])(?:www\.|(?:mailto|javascript|vbscript):(?=\S)|"
+                  r"data:(?=[a-z]+/)))" + _URL_REST)
+_PATH_URL = re.compile(r"(?i)(?:\b[a-z][a-z0-9+.-]{1,31}://|\bwww\.|\b(?:mailto|javascript|vbscript):(?=\S)|"
+                       r"\bdata:(?=[a-z]+/))" + _URL_REST)
+_BARE_TAG = re.compile(r"</?[a-z][a-z0-9]*\s*/?>")
 # chr(0xFF20) is the full-width at sign
-_MENTION = re.compile("(?<![A-Za-z0-9_])[@" + chr(0xFF20) + "](?=[A-Za-z0-9_])")
+_MENTION = re.compile("(?<![A-Za-z0-9])[@" + chr(0xFF20) + "](?=[A-Za-z0-9_])")
+_PATH_MENTION = re.compile("(?<![A-Za-z0-9_])[@" + chr(0xFF20) + "](?=[A-Za-z0-9_])")
+# every "<" that HTML could read as the start of a tag, comment or declaration
+_OPENER = re.compile(r"<(?=/?[A-Za-z]|\?[A-Za-z]|!(?:--|\[CDATA|(?i:doctype|element|entity|attlist|notation)\b|"
+                     r"[A-Za-z][^<>\n]{0,200}>))")
+_HTML_NAME = re.compile(
+    r"(?i)(?:" + _HTML_NAMES + r"|acronym|animate|applet|bgsound|big|blink|center|dir|font|foreignobject|frame|"
+    r"frameset|image|isindex|listing|marquee|nobr|noembed|noframes|plaintext|portal|set|strike|tt|use|xmp)")
+_NAME = re.compile(r"[A-Za-z_]\w*")
+_COMPARISON_END = re.compile(r"(?:(?:\.|::)\w+)*(?:\Z|[),;(\[\]]|[ \t]+[&|+*?=%{-](?![A-Za-z_:]))")
+_ATTRIBUTE = re.compile(r"[\w\"']=(?!=)|=[\"']")
+_TYPE_PART = re.compile(r"\w+|::|\[\]|, ?|[.?*&<>]")
+CODE_REACH = 200
 # Unicode categories alone miss these characters that render as nothing
 _BLANK = frozenset(map(chr, (0x34F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0)))
 _LINE_BREAKS = frozenset(map(chr, (0x0B, 0x0C, 0x0D, 0x85, 0x2028, 0x2029)))
@@ -103,7 +121,15 @@ def _strip_links(text: str, refs: set) -> str:
             return _DEFINITION.sub("", text)
 
 
-def _strip_markup(text: str) -> str:
+def _drop_tag(match: re.Match) -> str:
+    """Right after a word "<b && c>" is a comparison: only an unmistakable tag is deleted there."""
+    before = match.string[max(match.start() - 1, 0):match.start()]
+    if not (before.isalnum() or before == "_") or _BARE_TAG.fullmatch(match[0]) or _ATTRIBUTE.search(match[0]):
+        return ""
+    return match[0]
+
+
+def _strip_markup(text: str, url: re.Pattern) -> str:
     refs: set = set()
     # repeated, because a removal can join the halves of another construct
     while True:
@@ -111,16 +137,48 @@ def _strip_markup(text: str) -> str:
         # an opener without an end stays readable and cannot hide the rest
         text = _COMMENT.sub("", text).replace("<!--", "")
         text = _AUTOLINK.sub(NO_LINK, text)
-        text = _TAG.sub("", text)
+        text = _TAG.sub(_drop_tag, text)
         text = _strip_links(text, refs)
-        text = _URL.sub(NO_LINK, text)
+        text = url.sub(NO_LINK, text)
         if text == before:
             return text
 
 
-def _clean_text(text: str, secrets: list) -> str:
-    text = _redact(_visible(text), secrets)
-    text = _MENTION.sub("(at)", _strip_markup(text))
+def _is_type_list(rest: str) -> bool:
+    """rest follows a "<": true when it closes as generics do, with no room for an attribute."""
+    depth, position = 1, 0
+    while depth:
+        part = _TYPE_PART.match(rest, position)
+        if not part:
+            return False
+        depth += {"<": 1, ">": -1}.get(part[0], 0)
+        position = part.end()
+    return True
+
+
+def _is_code(text: str, start: int) -> bool:
+    """Only a "<" right after a word can be code: generics or a bare comparison."""
+    if not start or not (text[start - 1].isalnum() or text[start - 1] == "_"):
+        return False
+    rest = text[start + 1:start + 1 + CODE_REACH]
+    name = _NAME.match(rest)
+    # HTML ends a tag name only at these, so "<Option<u8>>" opens no <option>
+    if not name or (_HTML_NAME.fullmatch(name[0]) and rest[name.end():name.end() + 1] in ("", " ", "\t", "\n", "/", ">")):
+        return False
+    if _is_type_list(rest):
+        return True
+    tail = rest.partition(">")[0]
+    return bool(_COMPARISON_END.match(rest, name.end())) and not _ATTRIBUTE.search(tail)
+
+
+def _defuse(text: str) -> str:
+    """A space after "<" makes a tag inert and removes nothing."""
+    return _OPENER.sub(lambda match: "<" if _is_code(text, match.start()) else "< ", text)
+
+
+def _clean_text(text: str, secrets: list, is_path: bool) -> str:
+    text = _strip_markup(_redact(_visible(text), secrets), _PATH_URL if is_path else _URL)
+    text = _PATH_MENTION.sub("(at)", text) if is_path else _MENTION.sub("(at)", _defuse(text))
     # again: stripping can reassemble a token that was split by markup
     return _redact(text, secrets)
 
@@ -128,13 +186,13 @@ def _clean_text(text: str, secrets: list) -> str:
 def clean(obj, secrets: list):
     literals = sorted((secret for secret in secrets if secret), key=len, reverse=True)
 
-    def walk(value):
+    def walk(value, is_path: bool = False):
         if isinstance(value, str):
-            return _clean_text(value, literals)
+            return _clean_text(value, literals, is_path)
         if isinstance(value, dict):
-            return {walk(key): walk(item) for key, item in value.items()}
+            return {walk(key): walk(item, key in PATH_KEYS) for key, item in value.items()}
         if isinstance(value, (list, tuple)):
-            return [walk(item) for item in value]
+            return [walk(item, is_path) for item in value]
         return value
 
     return walk(obj)

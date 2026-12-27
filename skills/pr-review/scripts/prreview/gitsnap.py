@@ -6,6 +6,7 @@ The repository's own config never applies to a command that could execute someth
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -14,6 +15,7 @@ from pathlib import Path
 GIT_TIMEOUT_S = 600
 INERT_SETTINGS = ("core.autocrlf", "core.filemode", "core.ignorecase", "core.symlinks")
 SAFE_OVERRIDES = ("-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null")
+USER_CONFIG = re.compile(r"GIT_CONFIG_(?:GLOBAL|SYSTEM|NOSYSTEM|COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)")
 
 
 class Refused(Exception):
@@ -32,6 +34,23 @@ def base_env() -> dict[str, str]:
         LC_ALL="C",
     )
     return env
+
+
+def user_config_env() -> dict[str, str]:
+    """For config reads only, so that they see what the user's own git sees."""
+    env = base_env()
+    env.update({key: value for key, value in os.environ.items() if USER_CONFIG.fullmatch(key)})
+    return env
+
+
+def read_setting(cwd: Path, *args: str) -> str | None:
+    """None when unset. A config read that fails is a refusal: an ignore rule could be lost."""
+    done = run_git(["config", *args], user_config_env(), cwd, check=False)
+    if done.returncode == 1:
+        return None
+    if done.returncode != 0:
+        raise Refused("git cannot read the configuration: check the git config files and GIT_CONFIG_* variables")
+    return os.fsdecode(done.stdout).rstrip("\n")
 
 
 def run_git(
@@ -92,21 +111,34 @@ def open_repo(path: Path) -> RealRepo:
     object_format = query(top, "rev-parse", "--show-object-format")
     settings = {}
     for key in INERT_SETTINGS:
-        value = query(top, "config", "--get", key, check=False)
+        value = read_setting(top, "--get", key)
         if value:
             settings[key] = value
-    return RealRepo(top, git_dir, common_dir, object_format, settings, _excludes_file(top, query))
+    return RealRepo(top, git_dir, common_dir, object_format, settings, _excludes_file(top))
 
 
-def _excludes_file(top: Path, query) -> Path | None:
-    configured = query(top, "config", "--type=path", "--get", "core.excludesFile", check=False)
-    if configured:
-        return top / configured
+def _excludes_file(top: Path) -> Path | None:
+    configured = read_setting(top, "--type=path", "--get", "core.excludesFile")
+    if configured == "":
+        return None
     xdg = os.environ.get("XDG_CONFIG_HOME")
-    if xdg:
-        return Path(xdg) / "git" / "ignore"
     home = os.environ.get("HOME")
-    return Path(home) / ".config" / "git" / "ignore" if home else None
+    if configured is not None:
+        path = top / configured
+    elif xdg:
+        path = top / xdg / "git" / "ignore"
+    elif home:
+        path = top / home / ".config" / "git" / "ignore"
+    else:
+        return None
+    try:
+        with path.open("rb") as handle:
+            handle.read(1)
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError as error:
+        raise Refused(f"cannot read the git excludes file {path}: {error.strerror}") from None
+    return path
 
 
 def _config_quote(value: str) -> str:
@@ -205,6 +237,7 @@ class Snapshot:
     embedded: list[bytes]
     filtered: list[bytes]
     warnings: list[str]
+    unread_folders: list[str]
 
 
 def _nul(paths: list[bytes]) -> bytes:
@@ -292,7 +325,13 @@ def snapshot(real: RealRepo, shadow: Shadow, head_sha: str) -> Snapshot:
         embedded=embedded,
         filtered=_filtered_paths(shadow),
         warnings=warnings,
+        unread_folders=[_folder_of(line) for line in warnings],
     )
+
+
+def _folder_of(warning: str) -> str:
+    named = re.search(r"could not open directory '(.*?)/?'", warning)
+    return named[1] if named else warning
 
 
 def _filtered_paths(shadow: Shadow) -> list[bytes]:

@@ -51,7 +51,7 @@ def entry(path, **changes):
 
 
 def prepared(*changed):
-    return {"changed": list(changed) or [entry("a.py")], "not_read": [], "dropped": [], "stripped": [],
+    return {"changed": list(changed) or [entry("a.py")], "unnamed": [], "not_read": [], "dropped": [], "stripped": [],
             "base_docs": [], "untracked": [], "warnings": [], "repo": "repo", "base_ref": None,
             "base_sha": "b", "head_tree": "t"}
 
@@ -213,7 +213,8 @@ class MergeTest(unittest.TestCase):
         # When
         review = merge(passes, prep)
         # Then
-        self.assertEqual({"examined": 2, "total": 3, "percent": 66.7, "missing": ["b.py"]}, review["coverage"])
+        self.assertEqual({"examined": 2, "total": 3, "percent": 66.7, "missing": ["b.py"],
+                          "missing_tests": ["t.py"]}, review["coverage"])
         self.assertEqual(("not_ready", 49), (review["verdict"], review["confidence"]))
         self.assertIn(60, [cap["cap"] for cap in review["confidence_caps"]])
 
@@ -223,18 +224,30 @@ class MergeTest(unittest.TestCase):
         # When
         review = merge([pass_result("main")], prep)
         # Then
-        self.assertEqual({"examined": 1, "total": 1, "percent": 100.0, "missing": ["blob.py"]},
-                         review["coverage"])
+        self.assertEqual({"examined": 1, "total": 1, "percent": 100.0, "missing": ["blob.py"],
+                          "missing_tests": []}, review["coverage"])
         self.assertEqual("not_ready", review["verdict"])
         self.assertNotIn(60, [cap["cap"] for cap in review["confidence_caps"]])
 
-    def test_no_countable_files_is_full_coverage(self):
+    def test_read_tests_only_change_is_ready(self):
+        # Given
+        prep = prepared(entry("t.py", test=True), entry("u.py", test=True, old_path="old.py"))
+        # When
+        review = merge([pass_result("main", examined=["t.py", "old.py"])], prep)
+        # Then
+        self.assertEqual((100.0, [], "ready"),
+                         (review["coverage"]["percent"], review["coverage"]["missing_tests"], review["verdict"]))
+
+    def test_unread_test_file_is_listed_and_not_ready(self):
         # Given
         prep = prepared(entry("t.py", test=True))
         # When
         review = merge([pass_result("main", examined=[])], prep)
         # Then
-        self.assertEqual((100.0, "ready"), (review["coverage"]["percent"], review["verdict"]))
+        self.assertEqual((100.0, ["t.py"], "not_ready", 49),
+                         (review["coverage"]["percent"], review["coverage"]["missing_tests"], review["verdict"],
+                          review["confidence"]))
+        self.assertNotIn(60, [cap["cap"] for cap in review["confidence_caps"]])
 
     def test_malformed_findings_cap_the_confidence(self):
         # Given

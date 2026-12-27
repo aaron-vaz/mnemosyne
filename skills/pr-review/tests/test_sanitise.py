@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -47,6 +48,103 @@ class CleanTest(unittest.TestCase):
         result = clean(text)
         # Then
         self.assertEqual("ab  s List<String> x open and kept", result)
+
+    def test_url_schemes_are_found_after_any_character(self):
+        # Given
+        host = "evil.example/x"
+        cases = {
+            "_" + SCHEME + host: "_[link removed]",
+            "1" + SCHEME + host: "1[link removed]",
+            chr(233) + SCHEME + host: chr(233) + "[link removed]",
+            "_www." + host: "_[link removed]",
+            "1mailto:a" + AT + host: "1[link removed]",
+            "metadata:text/plain": "metadata:text/plain",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=ascii(text)):
+                # When
+                result = clean(text)
+                # Then
+                self.assertEqual(expected, result)
+
+    def test_unknown_and_unclosed_markup_is_made_inert(self):
+        # Given
+        cases = {
+            "<font color=red>": "< font color=red>",
+            "<x-a onclick=1>": "< x-a onclick=1>",
+            "<img src=x onerror=alert(1)": "< img src=x onerror=alert(1)",
+            "x<img src=x onerror=alert(1)": "x< img src=x onerror=alert(1)",
+            "hi<marquee>": "hi< marquee>",
+            "a<x-a>b</x-a>": "a< x-a>b< /x-a>",
+            "a<foo onclick=1>": "a< foo onclick=1>",
+            "a<foo/onclick=1>": "a< foo/onclick=1>",
+            "<!DOCTYPE html>": "< !DOCTYPE html>",
+            "<![CDATA[x": "< ![CDATA[x",
+            "<!x y>": "< !x y>",
+            "<?php echo 1 ?>": "< ?php echo 1 ?>",
+            "<T>": "< T>",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                # When
+                result = clean(text)
+                # Then
+                self.assertEqual(expected, result)
+                self.assertEqual(expected, clean(result))
+
+    def test_plain_comparisons_and_generics_are_unchanged(self):
+        # Given
+        samples = [
+            "a < b", "x<y", "x<y && z>0", "if (i<n) {", "a<=b", "1 << 4", "List<String>", "Map<K, List<V>>",
+            "Vec<Option<u8>>", "std::vector<std::string> v", "Optional<Foo?> x", "f<T>(x)", "Array<Int>[0]",
+        ]
+        for text in samples:
+            with self.subTest(text=text):
+                # When
+                result = clean(text)
+                # Then
+                self.assertEqual(text, result)
+
+    def test_path_values_are_not_rewritten_further(self):
+        # Given
+        path = "web/icon_" + AT + "2x/<lang>.md"
+        config = "conf/nginx_www.conf"
+        value = {"path": path, "old_path": config, "missing": [path, config], "missing_tests": [path],
+                 "stripped": [path], "untracked": [config], "title": "_" + AT + "someone <lang>"}
+        # When
+        result = sanitise.clean(value, [])
+        # Then
+        self.assertEqual({**value, "title": "_(at)someone < lang>"}, result)
+
+    def test_code_that_looks_like_a_tag_is_not_deleted(self):
+        # Given
+        cases = {
+            "List<Object>": "List< Object>",
+            "if (a<b && c>d)": "if (a< b && c>d)",
+            "x<img src=x onerror=y>": "x",
+            "hi<b>x</b>": "hix",
+            "x<y, onclick=alert(1)": "x< y, onclick=alert(1)",
+            GITHUB[:8] + "<b></b>" + GITHUB[8:]: "[redacted]",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text[:20]):
+                # When
+                result = clean(text)
+                # Then
+                self.assertEqual(expected, result)
+
+    def test_long_pathological_input_is_fast(self):
+        # Given
+        units = ["<", "<a ", "x<y", "a<b,", "a<b<", "<!", "<!x", "<?a", "a<b, c, ", "a<b.c", "a<b ", "a",
+                 "a.", "a+", "www.", "[", "[a](", "x<y ("]
+        for unit in units:
+            text = (unit * 8000)[:8000]
+            with self.subTest(unit=unit):
+                # When
+                start = time.monotonic()
+                clean(text)
+                # Then
+                self.assertLess(time.monotonic() - start, 1.0)
 
     def test_code_with_brackets_is_unchanged(self):
         # Given
