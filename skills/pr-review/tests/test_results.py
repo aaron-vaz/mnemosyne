@@ -1,0 +1,284 @@
+from __future__ import annotations
+
+import json
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+from prreview import results
+
+MARKER = "m4rk"
+SURROGATE = chr(0xD800)
+
+
+def line_text(side, path, line):
+    if path in ("a.py", "b.py", "old.py") and line <= 100:
+        return f"  value  =  {line}"
+    return None
+
+
+def finding(**changes):
+    base = {"path": "a.py", "line": 10, "side": "new", "severity": "should_fix", "confidence": 80,
+            "category": "bug", "title": "null value not checked", "body": "details"}
+    return {**base, **changes}
+
+
+def wrap(data):
+    raw = data if isinstance(data, str) else json.dumps(data)
+    return f"prose\nBEGIN-{MARKER}\n{raw}\nEND-{MARKER}\ntail"
+
+
+def model(findings=(), examined=("a.py",), **main):
+    base = {"findings": list(findings), "files_examined": list(examined), "verdict": "ready",
+            "confidence": 90, "briefing": "short"}
+    return {**base, **main}
+
+
+def pass_result(name, findings=(), status="ok", examined=("a.py",), **main):
+    parsed = None
+    if status == "ok":
+        parsed = results.parse_output(wrap(model(findings, examined, **main)), MARKER, name, line_text)
+    return {"name": name, "status": status, "reason": "", "model": "sonnet", "cost_usd": 0.1,
+            "duration_s": 1.0, "parsed": parsed}
+
+
+def entry(path, **changes):
+    base = {"path": path, "old_path": None, "dropped": None, "reviewable": True, "test": False,
+            "hunks": {"old": [], "new": [[1, 20]]}}
+    return {**base, **changes}
+
+
+def prepared(*changed):
+    return {"changed": list(changed) or [entry("a.py")], "not_read": [], "dropped": [], "stripped": [],
+            "base_docs": [], "untracked": [], "warnings": [], "repo": "repo", "base_ref": None,
+            "base_sha": "b", "head_tree": "t"}
+
+
+def pipeline(names, max_findings=20):
+    return {"min_confidence": 50, "max_findings": max_findings, "passes": {name: {} for name in names}}
+
+
+def merge(passes, prep=None, pipe=None):
+    return results.merge(passes, prep or prepared(), pipe or pipeline([p["name"] for p in passes]),
+                         line_text, [])
+
+
+class ParseTest(unittest.TestCase):
+    def parse(self, data, name="main"):
+        return results.parse_output(data, MARKER, name, line_text)
+
+    def test_valid_output_and_extra_top_level_key(self):
+        # Given
+        text = wrap(model([finding()], extra=1))
+        # When
+        parsed = self.parse(text)
+        # Then
+        self.assertEqual([finding()], parsed["findings"])
+        self.assertEqual(("ready", 90, 0), (parsed["verdict"], parsed["confidence"], parsed["malformed"]))
+
+    def test_bad_findings_are_dropped_and_counted(self):
+        # Given
+        bad = [finding(line=True), finding(line=1.0), finding(line=0), finding(confidence=True),
+               finding(confidence=101), finding(severity=["blocking"]), finding(side="left"),
+               finding(path="missing.py"), finding(line=500), finding(title="x" * 301),
+               finding(body=SURROGATE), finding(extra=1), {"path": "a.py"}, "text"]
+        # When
+        parsed = self.parse(wrap(model(bad + [finding()], examined=["a.py", 7])))
+        # Then
+        self.assertEqual([finding()], parsed["findings"])
+        self.assertEqual(len(bad) + 1, parsed["malformed"])
+        self.assertEqual(parsed["malformed"], len(parsed["malformed_reasons"]))
+        self.assertEqual(["a.py"], parsed["files_examined"])
+
+    def test_unparsable_outputs(self):
+        # Given
+        good = json.dumps(model())
+        cases = [
+            "no markers", wrap(good) + "\n" + wrap(good), f"END-{MARKER}\n{good}\nBEGIN-{MARKER}",
+            wrap("{"), wrap("[]"), wrap('{"findings": [], "findings": []}'),
+            wrap(good.replace("90", "NaN")), wrap("[" * 100000), wrap(model(verdict="maybe")),
+            wrap(model(confidence="90")), wrap(model(briefing=None)), wrap(model(briefing=SURROGATE)),
+            wrap({"findings": {}, "files_examined": []}), wrap({"findings": []}),
+        ]
+        for text in cases:
+            with self.subTest(text=ascii(text[:60])):
+                # When
+                with self.assertRaises(results.Unparsable) as caught:
+                    self.parse(text)
+                # Then
+                self.assertTrue(caught.exception.reason)
+
+    def test_specialist_needs_no_verdict(self):
+        # Given
+        text = wrap({"findings": [], "files_examined": []})
+        # When
+        parsed = self.parse(text, "tests")
+        # Then
+        self.assertIsNone(parsed["verdict"])
+
+
+class MergeTest(unittest.TestCase):
+    def test_duplicates_keep_the_more_severe_and_ignore_pass_order(self):
+        # Given
+        passes = [pass_result("main", [finding(confidence=95)]),
+                  pass_result("tests", [finding(line=13, severity="blocking", confidence=60,
+                                                title="value not checked for null")]),
+                  pass_result("docs", [finding(line=17, title="null value not checked here")])]
+        pipe = pipeline(["main", "tests", "docs"])
+        # When
+        first = merge(passes, pipe=pipe)
+        second = merge(passes[::-1], pipe=pipe)
+        # Then
+        self.assertEqual(first, second)
+        self.assertEqual([(13, "blocking", ["main", "tests"]), (17, "should_fix", ["docs"])],
+                         [(f["line"], f["severity"], f["found_by"]) for f in first["findings"]])
+
+    def test_different_side_path_or_title_is_not_a_duplicate(self):
+        # Given
+        passes = [pass_result("main", [finding(), finding(side="old"), finding(path="b.py"),
+                                       finding(title="slow loop")])]
+        # When
+        review = merge(passes)
+        # Then
+        self.assertEqual(4, len(review["findings"]))
+
+    def test_low_confidence_does_not_change_the_verdict(self):
+        # Given
+        passes = [pass_result("main", [finding(severity="blocking", confidence=49)])]
+        # When
+        review = merge(passes)
+        # Then
+        self.assertEqual(("ready", 90, 1, []), (review["verdict"], review["confidence"],
+                                                review["cut"]["low_confidence"], review["findings"]))
+
+    def test_verdict_and_caps(self):
+        cases = [("blocking", 80, "not_ready", 39), ("blocking", 60, "not_ready", 49),
+                 ("should_fix", 80, "with_fixes", 74), ("note", 80, "ready", 90)]
+        for severity, confidence, verdict, capped in cases:
+            with self.subTest(severity=severity, confidence=confidence):
+                # Given
+                passes = [pass_result("main", [finding(severity=severity, confidence=confidence)])]
+                # When
+                review = merge(passes)
+                # Then
+                self.assertEqual((verdict, capped, 90),
+                                 (review["verdict"], review["confidence"], review["model_confidence"]))
+
+    def test_caps_never_raise_a_score(self):
+        # Given
+        passes = [pass_result("main", [finding()], confidence=10)]
+        # When
+        review = merge(passes)
+        # Then
+        self.assertEqual(10, review["confidence"])
+
+    def test_failed_pass_is_incomplete_and_a_finding_never_improves_it(self):
+        for findings in ([], [finding()]):
+            with self.subTest(findings=len(findings)):
+                # Given
+                passes = [pass_result("main", findings), pass_result("tests", status="timeout")]
+                # When
+                review = merge(passes)
+                # Then
+                self.assertEqual(("incomplete", "not_ready", 49),
+                                 (review["state"], review["verdict"], review["confidence"]))
+                self.assertIn({"cap": 60, "reason": "incomplete passes"}, review["confidence_caps"])
+
+    def test_configured_pass_without_result_is_incomplete(self):
+        # Given
+        passes = [pass_result("main")]
+        # When
+        review = merge(passes, pipe=pipeline(["main", "docs"]))
+        # Then
+        self.assertEqual("incomplete", review["state"])
+        self.assertEqual("no result", review["passes"][1]["reason"])
+
+    def test_failed_main_fails_the_run(self):
+        # Given
+        passes = [pass_result("main", status="unparsable"), pass_result("tests", [finding()])]
+        # When
+        review = merge(passes)
+        # Then
+        self.assertEqual(("failed", "not_ready", None, None),
+                         (review["state"], review["verdict"], review["confidence"], review["briefing"]))
+        self.assertEqual(1, len(review["findings"]))
+
+    def test_coverage_counts_reviewable_non_test_files(self):
+        # Given
+        prep = prepared(entry("a.py"), entry("b.py"), entry("t.py", test=True), entry("d.lock", dropped="lock"),
+                        entry("new.py", old_path="old.py"))
+        passes = [pass_result("main", examined=["a.py", "old.py", "elsewhere.py"])]
+        # When
+        review = merge(passes, prep)
+        # Then
+        self.assertEqual({"examined": 2, "total": 3, "percent": 66.7, "missing": ["b.py"]}, review["coverage"])
+        self.assertEqual(("not_ready", 49), (review["verdict"], review["confidence"]))
+        self.assertIn(60, [cap["cap"] for cap in review["confidence_caps"]])
+
+    def test_unreviewable_file_is_missing_but_not_counted(self):
+        # Given
+        prep = prepared(entry("a.py"), entry("blob.py", reviewable=False))
+        # When
+        review = merge([pass_result("main")], prep)
+        # Then
+        self.assertEqual({"examined": 1, "total": 1, "percent": 100.0, "missing": ["blob.py"]},
+                         review["coverage"])
+        self.assertEqual("not_ready", review["verdict"])
+        self.assertNotIn(60, [cap["cap"] for cap in review["confidence_caps"]])
+
+    def test_no_countable_files_is_full_coverage(self):
+        # Given
+        prep = prepared(entry("t.py", test=True))
+        # When
+        review = merge([pass_result("main", examined=[])], prep)
+        # Then
+        self.assertEqual((100.0, "ready"), (review["coverage"]["percent"], review["verdict"]))
+
+    def test_malformed_findings_cap_the_confidence(self):
+        # Given
+        passes = [pass_result("main", [finding(line=999)])]
+        # When
+        review = merge(passes)
+        # Then
+        self.assertEqual((1, 60, "ready"), (review["malformed"], review["confidence"], review["verdict"]))
+
+    def test_cap_reports_the_cut_and_ids_stay_unique(self):
+        # Given
+        passes = [pass_result("main", [finding(title="alpha"), finding(title="beta"),
+                                       finding(title="gamma", severity="note")])]
+        # When
+        review = merge(passes, pipe=pipeline(["main"], max_findings=2))
+        # Then
+        first, second = (f["id"] for f in review["findings"])
+        self.assertEqual(first + "-2", second)
+        self.assertEqual([{"title": "gamma", "path": "a.py", "line": 10, "severity": "note"}],
+                         review["cut"]["over_cap"])
+
+    def test_outside_hunk_also_matches_the_old_path_of_a_rename(self):
+        # Given
+        prep = prepared(entry("b.py", old_path="old.py", hunks={"old": [[5, 12]], "new": [[1, 3]]}))
+        passes = [pass_result("main", [finding(path="old.py", side="old"), finding(path="b.py", line=20)],
+                              examined=["b.py"])]
+        # When
+        review = merge(passes, prep)
+        # Then
+        self.assertEqual({"old.py": False, "b.py": True},
+                         {f["path"]: f["outside_hunk"] for f in review["findings"]})
+
+    def test_outside_hunk_allows_three_context_lines_around_every_change(self):
+        # Given
+        # two lines inserted at the top, then old line 20 deleted, which was between new lines 21 and 22
+        prep = prepared(entry("a.py", hunks={"old": [[20, 20]], "new": [[1, 2]]}))
+        lines = (5, 6, 18, 19, 24, 25)
+        passes = [pass_result("main", [finding(line=line, title=f"t{line}") for line in lines], examined=["a.py"])]
+        # When
+        review = merge(passes, prep)
+        # Then
+        self.assertEqual({5: False, 6: True, 18: True, 19: False, 24: False, 25: True},
+                         {f["line"]: f["outside_hunk"] for f in review["findings"]})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+
+from prreview import sanitise
+
+AT = chr(64)
+SCHEME = "ht" + "tps:" + "//"
+GITHUB = "gh" + "p_" + "a1" * 20
+ANTHROPIC = "sk" + "-ant-" + "oat01-" + "b2" * 20
+AWS = "AKI" + "A" + "ABCDEFGH" * 2
+ZERO_WIDTH = chr(0x200B)
+
+
+def clean(text, secrets=()):
+    return sanitise.clean(text, list(secrets))
+
+
+class CleanTest(unittest.TestCase):
+    def test_links_images_and_urls_keep_only_the_visible_text(self):
+        # Given
+        url = SCHEME + "example.com/p_(x)?q=1"
+        cases = {
+            f"see [the docs]({url}) now": "see the docs now",
+            f"![pixel]({url})": "pixel",
+            f"[![badge]({url})]({url})": "badge",
+            f"[a][ref]\n[ref]: {url}": "a\n",
+            f"<{url}>": "[link removed]",
+            f"go to {url} or www.example.com": "go to [link removed] or [link removed]",
+            "[x](javascript:alert(1))": "x",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                # When
+                result = clean(text)
+                # Then
+                self.assertEqual(expected, result)
+
+    def test_html_is_removed_and_generics_stay(self):
+        # Given
+        text = "a<!-- hidden -->b <img src=x onerror=y> <<b>script>s</script> List<String> x<!-- open and kept"
+        # When
+        result = clean(text)
+        # Then
+        self.assertEqual("ab  s List<String> x open and kept", result)
+
+    def test_code_with_brackets_is_unchanged(self):
+        # Given
+        samples = [
+            "matrix[i][j] = 0", "handlers[name](event)", "var m map[string][]int", "d[k](a / b)",
+            "[key: string]: number", "[ERROR]: message", "[link removed]: still broken",
+            "[x]: /tmp/y was not found", "if a <!b: pass",
+        ]
+        for text in samples:
+            with self.subTest(text=text):
+                # When
+                result = clean(text)
+                # Then
+                self.assertEqual(text, result)
+
+    def test_mentions_are_neutralised(self):
+        # Given
+        text = f"ping {AT}someone and {AT}org/team, mail a{AT}b"
+        # When
+        result = clean(text)
+        # Then
+        self.assertEqual(f"ping (at)someone and (at)org/team, mail a{AT}b", result)
+
+    def test_invisible_characters_are_removed(self):
+        # Given
+        removed = [chr(code) for code in (0x200B, 0x202E, 0x1B, 0x00, 0xE0041, 0xD800, 0xFE0F, 0x3164)]
+        text = "a" + "".join(removed) + "b" + chr(13) + chr(10) + "c" + chr(0x2028) + "d"
+        # When
+        result = clean(text)
+        # Then
+        self.assertEqual("ab\nc\nd", result)
+
+    def test_secrets_are_redacted_even_when_split(self):
+        # Given
+        literal = "value-" + "q7" * 8
+        cases = [literal, GITHUB, ANTHROPIC, AWS, GITHUB[:8] + ZERO_WIDTH + GITHUB[8:],
+                 ANTHROPIC[:7] + "<b></b>" + ANTHROPIC[7:]]
+        for secret in cases:
+            with self.subTest(secret=ascii(secret[:6])):
+                # When
+                result = clean(f"x {secret} y", [literal, ""])
+                # Then
+                self.assertEqual("x [redacted] y", result)
+
+    def test_whole_private_key_block_is_redacted(self):
+        # Given
+        dashes = "-" * 5
+        key = f"{dashes}BEGIN RSA PRIVATE KEY{dashes}\nAAAA\n{dashes}END RSA PRIVATE KEY{dashes}"
+        # When
+        result = clean(f"a {key} b")
+        # Then
+        self.assertEqual("a [redacted] b", result)
+
+    def test_every_string_is_cleaned_and_other_types_stay(self):
+        # Given
+        value = {"path": f"{AT}x.py", "list": [(403, GITHUB)], "n": 3, "b": True, "none": None}
+        # When
+        result = sanitise.clean(value, [])
+        # Then
+        self.assertEqual({"path": "(at)x.py", "list": [[403, "[redacted]"]], "n": 3, "b": True, "none": None},
+                         result)
+        self.assertEqual(result, sanitise.clean(result, []))
+
+
+if __name__ == "__main__":
+    unittest.main()
