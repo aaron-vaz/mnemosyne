@@ -104,7 +104,7 @@ ${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/kb/search-kb.sh --tag <tag> --br
 `skills/` is linked as one directory. When `~/.config/opencode/skills` is a real directory, each skill gets its own link in it.
 
 - OpenCode only: `agents-md-validator`, `find-skills`, `jvm`, `learnings`.
-- Shared: `adversarial-review`, `checkpoint`, `conventional-commits`, `deslop`, `graphify`, `grill-me`, `investigation-intake`, `jira-writing`, `junior-review-walkthrough`, `kotlin-review`, `mac-handoff`, `pickup`, `rex`, `self-review`, `session-archiver`, `skelly`, `skill-audit`, `tech-discovery`, `web-design-guidelines`.
+- Shared: `adversarial-review`, `checkpoint`, `conventional-commits`, `deslop`, `graphify`, `grill-me`, `investigation-intake`, `jira-writing`, `junior-review-walkthrough`, `kotlin-review`, `mac-handoff`, `pickup`, `pr-review`, `rex`, `self-review`, `session-archiver`, `skelly`, `skill-audit`, `tech-discovery`, `web-design-guidelines`.
 
 Each shared skill is a relative link to `../../../skills/<name>`, the source that every harness shares. Edit it there. `tests/test-install.sh` fails when a tracked shared skill has no link.
 

@@ -1,6 +1,6 @@
 # Custom Skills Reference
 
-## INSTALLED SKILLS (23)
+## INSTALLED SKILLS (24)
 
 | Skill | Purpose | When to Use | Status |
 |-------|---------|-------------|--------|
@@ -20,6 +20,7 @@
 | learnings | Learnings management | Capture and manage corrections/preferences | ✅ OpenCode compatible |
 | mac-handoff | Remote Mac handoff | iOS, Xcode or Swift work | ✅ Shared |
 | pickup | Resume a checkpoint | Continue saved work | ✅ Shared |
+| pr-review | Sandboxed diff review | On request: paid multi-pass review of the local diff | ✅ Shared |
 | rex | Rex CLI | Manage Rex tabs and panes | ✅ Shared |
 | self-review | Self code review | After committing, staff-level review | ✅ Shared |
 | session-archiver | Session archive | Archive context to the KB | ✅ Shared |

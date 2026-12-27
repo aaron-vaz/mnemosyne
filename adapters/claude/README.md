@@ -84,6 +84,7 @@ Hooks read tool metadata as JSON on stdin and run in the session's working direc
 | `grill-me` | Stress-test a plan or design |
 | `investigation-intake` | Pre-investigation checklist |
 | `jira-writing` | Create Jira issues from notes |
+| `pr-review` | Sandboxed multi-pass review of the local diff (paid, Linux) |
 | `self-review` | Review own code as staff engineer |
 | `skelly` | Scaffold a new project from a template without prompts |
 | `session-archiver` | Archive session to KB (manual) |
