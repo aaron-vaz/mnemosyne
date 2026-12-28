@@ -450,11 +450,17 @@ class SandboxTest(unittest.TestCase):
 
     def test_a_timeout_kills_the_pass_and_everything_it_started(self):
         # Given
-        spec = self.spec("main", {"mode": "sleep"}, timeout_s=3)
+        spec = self.spec("main", {"mode": "sleep"}, timeout_s=60)
         beat = confinedrun.pass_dirs(self.run_dir, "main").work / "beat"
+        monotonic = time.monotonic
+
+        def expired_once_beating() -> float:
+            # a short real timeout can end a slow sandbox before its child writes anything
+            return monotonic() + (1000 if beat.exists() and beat.stat().st_size else 0)
 
         # When
-        result = self.run_spec(spec, self.pool(["sonnet"]))
+        with mock.patch.object(procs, "time", mock.Mock(monotonic=expired_once_beating)):
+            result = self.run_spec(spec, self.pool(["sonnet"]))
 
         # Then
         self.assertEqual(result["status"], "timeout")

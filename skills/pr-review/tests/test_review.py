@@ -528,6 +528,11 @@ class ReviewTest(unittest.TestCase):
         self.upstream.records.clear()
         self.upstream.peak = 0
 
+    def hold_replies_in_pairs(self) -> None:
+        # the barrier makes two requests overlap however slowly a pass starts, the hold shows a third one
+        self.upstream.barrier = threading.Barrier(2)
+        self.upstream.hold_s = 1.0
+
     def fail_instead_of_hanging(self) -> None:
         # a slot that is never freed would block the run forever
         faulthandler.dump_traceback_later(90, exit=True)
@@ -538,7 +543,7 @@ class ReviewTest(unittest.TestCase):
         self.fail_instead_of_hanging()
         self.cache_canary()
         self.configure(max_parallel=2)
-        self.upstream.hold_s = 1.0
+        self.hold_replies_in_pairs()
 
         # When
         code, _, err = self.review()
@@ -552,7 +557,7 @@ class ReviewTest(unittest.TestCase):
         # Given
         self.cache_canary()
         self.configure(max_parallel=2)
-        self.upstream.hold_s = 1.0
+        self.hold_replies_in_pairs()
         repos = [self.repo, self.make_repo("second")]
 
         # When
@@ -589,25 +594,32 @@ class ReviewTest(unittest.TestCase):
         # Given
         self.fail_instead_of_hanging()
         self.cache_canary()
-        self.configure(max_parallel=1, timeout_s=4)
+        self.configure(max_parallel=1)
         slot = record.Slots(self.state, 1, lambda: None).hold()
         slot.__enter__()
-        started_while_held = []
+        released = threading.Event()
+        say, run_pass = review._say, confinedrun.run_pass
+        started: list[tuple[bool, float]] = []
 
-        def release() -> None:
-            started_while_held.append(self.requested_passes())
-            slot.__exit__(None, None, None)
+        def release_on_wait(message, hidden) -> None:
+            say(message, hidden)
+            if "waiting for a free pass slot" in message and not released.is_set():
+                released.set()
+                slot.__exit__(None, None, None)
 
-        timer = threading.Timer(6, release)
-        timer.start()
-        self.addCleanup(timer.join)
+        def recording(adapter, pin, spec, *args):
+            started.append((released.is_set(), spec.timeout_s))
+            return run_pass(adapter, pin, spec, *args)
 
         # When
-        code, _, err = self.review()
+        with mock.patch.object(review, "_say", release_on_wait), \
+                mock.patch.object(confinedrun, "run_pass", recording):
+            code, _, err = self.review()
 
         # Then
         self.assertEqual(0, code, err)
-        self.assertEqual([0], started_while_held)
+        # each pass starts after the wait and still has its whole timeout
+        self.assertEqual([(True, 60)] * len(PASSES), started)
         self.assertEqual(1, err.count("waiting for a free pass slot"), err)
 
     def test_a_signal_ends_a_run_that_waits_for_a_slot(self):
