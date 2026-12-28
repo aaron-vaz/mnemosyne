@@ -304,6 +304,7 @@ _cdx_new_rename_request() {
 _cdx_start_rename_watcher() {
     local watch_name="$1" rename_file
     _CDX_RENAME_REQUEST=""
+    _CDX_WATCHER_PID=""
     _cdx_has_tmux || return 0
     _cdx_new_rename_request || return 0
     rename_file="$_CDX_RENAME_REQUEST"
@@ -328,8 +329,18 @@ _cdx_start_rename_watcher() {
             sleep 2
         done
         rm -f "$rename_file"
-    } >/dev/null 2>&1 &
+    } </dev/null >/dev/null 2>&1 &
+    _CDX_WATCHER_PID=$!
     disown 2>/dev/null || true
+}
+
+# For a failed launch. The attached client also fails when it loses its terminal, so the watcher stays
+# while any pane was started with its request file.
+_cdx_stop_unused_watcher() {
+    [[ -n "$_CDX_RENAME_REQUEST" ]] || return 0
+    ! tmux list-panes -a -F '#{pane_start_command}' 2>/dev/null | grep -qF -- "${_CDX_RENAME_REQUEST##*/}" || return 0
+    kill "$_CDX_WATCHER_PID" 2>/dev/null || true
+    rm -f "$_CDX_RENAME_REQUEST"
 }
 
 # $1 as one word of a shell command.
@@ -416,10 +427,12 @@ _cdx_start_new() {
 # _cdx_new_tmux_session, with the watcher's request file in the environment of the command. "env",
 # because an export does not reach a tmux server that is already running.
 _cdx_new_watched_session() {
-    local session_name="$1"
+    local session_name="$1" launch_status=0
     shift
     [[ -z "$_CDX_RENAME_REQUEST" ]] || set -- env "CDX_RENAME_REQUEST=$_CDX_RENAME_REQUEST" "$@"
-    _cdx_new_tmux_session "$session_name" "$@"
+    _cdx_new_tmux_session "$session_name" "$@" || launch_status=$?
+    [[ "$launch_status" == 0 ]] || _cdx_stop_unused_watcher
+    return "$launch_status"
 }
 
 _cdx_resume() {
