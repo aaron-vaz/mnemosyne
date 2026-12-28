@@ -1,0 +1,21 @@
+[
+  {
+    "rule": "merge-conflict-marker",
+    "regex": "^(<{7}|>{7}|\\|{7})( |$)",
+    "glob": "*",
+    "message": "Merge conflict marker left in an added line"
+  },
+  {
+    "rule": "focused-test",
+    "regex": "(\\b(describe|context|suite|it|test)\\.only\\s*\\(|(^|[^\\w.])(fdescribe|fcontext|fit)\\s*\\()",
+    "glob": [
+      "*.js",
+      "*.jsx",
+      "*.ts",
+      "*.tsx",
+      "*.mjs",
+      "*.cjs"
+    ],
+    "message": "Focused test: the other tests in the suite do not run"
+  }
+]

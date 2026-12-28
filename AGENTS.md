@@ -60,6 +60,7 @@ Home of the AI agent setup: harness-neutral instructions (`global/`), a knowledg
 | Check Mnemosyne health (`kb/mnemosyne status`, `report`) | [docs/runbooks.md#check-mnemosyne-health](docs/runbooks.md#check-mnemosyne-health) |
 | Set the review route used by self-review and the pre-commit reminder | [docs/runbooks.md#set-the-review-route](docs/runbooks.md#set-the-review-route) |
 | Extend the code review rules for a machine or a repo | [docs/runbooks.md#extend-the-review-rules](docs/runbooks.md#extend-the-review-rules) |
+| Review a local diff in sandboxed passes (pr-review: setup, run, add a pass or a lens) | [docs/runbooks.md#review-a-diff-with-pr-review](docs/runbooks.md#review-a-diff-with-pr-review) |
 | Record or read review finding outcomes (`kb/mnemosyne outcome`) | [docs/runbooks.md#record-and-read-review-outcomes](docs/runbooks.md#record-and-read-review-outcomes) |
 | Read or reset the events log | [docs/runbooks.md#read-or-reset-the-events-log](docs/runbooks.md#read-or-reset-the-events-log) |
 | Change the monitor | [kb/health/AGENTS.md](kb/health/AGENTS.md) |

@@ -1,0 +1,157 @@
+{
+  "strip_names": [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+    "GEMINI.md",
+    ".github",
+    ".claude",
+    ".agents",
+    ".mcp.json",
+    ".vscode"
+  ],
+  "drop_rules": [
+    {
+      "glob": "package-lock.json",
+      "reason": "lock file"
+    },
+    {
+      "glob": "npm-shrinkwrap.json",
+      "reason": "lock file"
+    },
+    {
+      "glob": "pnpm-lock.yaml",
+      "reason": "lock file"
+    },
+    {
+      "glob": "*.lock",
+      "reason": "lock file"
+    },
+    {
+      "glob": "go.sum",
+      "reason": "lock file"
+    },
+    {
+      "glob": "gradle.lockfile",
+      "reason": "lock file"
+    },
+    {
+      "glob": "*.min.js",
+      "reason": "generated or vendored"
+    },
+    {
+      "glob": "*.min.css",
+      "reason": "generated or vendored"
+    },
+    {
+      "glob": "*.map",
+      "reason": "generated or vendored"
+    },
+    {
+      "glob": "*_pb2.py",
+      "reason": "generated or vendored"
+    },
+    {
+      "glob": "*.pb.go",
+      "reason": "generated or vendored"
+    },
+    {
+      "glob": "*.generated.*",
+      "reason": "generated or vendored"
+    },
+    {
+      "glob": "**/generated/**",
+      "reason": "generated or vendored"
+    },
+    {
+      "glob": "**/vendor/**",
+      "reason": "generated or vendored"
+    },
+    {
+      "glob": "**/node_modules/**",
+      "reason": "generated or vendored"
+    },
+    {
+      "glob": "**/dist/**",
+      "reason": "generated or vendored"
+    },
+    {
+      "glob": "**/fixtures/**",
+      "reason": "fixture or snapshot"
+    },
+    {
+      "glob": "**/testdata/**",
+      "reason": "fixture or snapshot"
+    },
+    {
+      "glob": "**/__snapshots__/**",
+      "reason": "fixture or snapshot"
+    },
+    {
+      "glob": "*.snap",
+      "reason": "fixture or snapshot"
+    }
+  ],
+  "test_globs": [
+    "**/test/**",
+    "**/tests/**",
+    "**/__tests__/**",
+    "**/src/test/**",
+    "test_*",
+    "*_test.*",
+    "*.test.*",
+    "*.spec.*",
+    "*Test.java",
+    "*Tests.java",
+    "*Test.kt",
+    "*Tests.kt"
+  ],
+  "limits": {
+    "max_changed_files": 500,
+    "max_file_bytes": 5000000,
+    "max_diff_part_bytes": 60000,
+    "max_blame_ranges": 100,
+    "log_commits": 30,
+    "max_base_docs": 20,
+    "max_base_doc_bytes": 60000,
+    "max_base_docs_total_bytes": 250000
+  },
+  "min_confidence": 50,
+  "max_findings": 20,
+  "default_model": "sonnet",
+  "budget_usd": 1,
+  "timeout_s": 1800,
+  "max_parallel": 3,
+  "passes": {
+    "main": {
+      "lenses": [
+        "main"
+      ]
+    },
+    "silent-failure": {
+      "lenses": [
+        "silent-failure"
+      ]
+    },
+    "tests": {
+      "lenses": [
+        "tests"
+      ]
+    },
+    "conventions": {
+      "lenses": [
+        "conventions"
+      ]
+    },
+    "docs": {
+      "lenses": [
+        "docs"
+      ]
+    },
+    "architecture": {
+      "lenses": [
+        "architecture"
+      ]
+    }
+  }
+}

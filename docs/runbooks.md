@@ -965,6 +965,38 @@ kb/mnemosyne outcome --stats [--days 30] [--project NAME]                 # accu
 - The command says when nothing is written: `KB_EVENTS=off` exits 0, an unwritable log exits 1.
 - Stats cover only what the log still holds (a reset or a rotation drops old rows).
 
+## Review a diff with pr-review
+
+The `pr-review` skill ([SKILL.md](../skills/pr-review/SKILL.md)) reviews the local diff of a repo in separate sandboxed `claude -p` processes. It writes nothing to GitHub. It costs money: up to six passes at the per-pass budget (default 1.00 USD each), plus a canary for each new CLI version.
+
+1. Set up once per machine: Linux with bubblewrap (`/usr/bin/bwrap`) and unprivileged user namespaces, as for the [eval runner](../kb/evals/README.md). On any other system the script refuses to run.
+2. The token file is `~/.config/agent-evals/claude-token` with mode 600, the same file as [Run the evals](#run-the-evals). Use another file with `PR_REVIEW_TOKEN_FILE`, or `token_file` in `~/.config/pr-review/config.json`. The config file also accepts `claude_bin`, `model`, `budget_usd`, `timeout_s`, `runs_root` (not under `/tmp`), `state_dir` and `max_parallel` (positive integer, default 3 from `pipeline.json`: how many passes run at once on the machine, over all runs, so that they do not exhaust memory).
+3. The script runs the native `claude` binary, `/usr/lib/claude-code/claude` when it exists, else `claude` on `PATH`. It refuses a wrapper script: name the binary with `PR_REVIEW_CLAUDE_BIN`, or `claude_bin` in the same config file.
+4. Run it: `/usr/bin/python3 -B skills/pr-review/scripts/review.py --repo <path>`. Options: `--base <ref>` (default: merge-base with the default branch of `origin`), `--model <m>` (default `sonnet`), `--out <dir>` (inside the repo only where git ignores it). `--model` beats a pass row in `pipeline.json`, which beats the config file, which beats the pipeline default.
+5. The canary checks, with two short paid runs, that the CLI loads no planted instruction file and cannot read outside the exported tree. A review runs it when no cached pass exists for this CLI binary, its flags and its environment settings. Run it alone with `review.py canary`.
+6. Read `report.md` in the printed run folder (`findings.json` has the same result as data). A changed file outside the drop rules that no pass read, a binary one included, makes the verdict `not_ready`. Exit codes: 0 complete, 3 incomplete or failed, 2 refused, 128 + signal number when interrupted.
+
+Where things are: run folders in `~/.cache/pr-review/runs` (mode 700; the newest 10 with a report stay, or `limits.keep_runs` in `pipeline.json`, plus the current run until the next one starts; a run that ends without a report leaves no folder, and after a SIGKILL or a signal during `review.py canary` the next run removes it), the canary cache, the event log `events.jsonl` (one end event with a reason per started run) and the pass slot locks `locks/slot-*.lock` (freed when their process ends) in `~/.local/state/pr-review`.
+
+Add a lens or a pass:
+
+1. Write `skills/pr-review/lenses/<name>.md`: what to look for, what is out of scope, and the meaning of `blocking`, `should_fix` and `note`.
+2. Add a row to `passes` in `skills/pr-review/pipeline.json`: `"<name>": {"lenses": ["<name>"]}`. A row can also set `model`, `budget_usd` and `timeout_s`. No code change is needed. Each pass adds cost.
+3. Verify with the offline suite: `/usr/bin/python3 -B -m unittest discover -s skills/pr-review/tests`.
+
+Troubleshooting:
+
+| Symptom | Action |
+|---------|--------|
+| Waiting for a free pass slot | Normal: other passes or runs hold all slots. Wait, or raise `max_parallel` |
+| Refused: no sandbox | Check step 1 |
+| Refused: the binary is a script | Set `PR_REVIEW_CLAUDE_BIN` to the native binary |
+| Refused: the token file | It must exist with mode 600. To replace the token, see [Rotate the reviewer token](#rotate-the-reviewer-token) |
+| Refused: canary | Do not bypass it: a CLI update can change which files it loads. Read the reason |
+| Refused: lock | Another review of the same repo runs. Wait for it |
+| Exit 3 | The report names the failed, timed out, over budget or unreadable pass. Its area is not reviewed |
+| The report lists refused proxy requests | The CLI asked the API for something the proxy does not allow. The pass can still count as complete: read the listed reasons before you trust its result |
+
 ## Run tests
 
 From the repo root, offline. With a real `HOME` these suites build fake homes themselves and do not touch yours. Set `GIT_CONFIG_NOSYSTEM=1` so the macOS system git config does not open keychain dialogs.
@@ -984,6 +1016,7 @@ bash kb/test-mnemosyne.sh                             # the health monitor and t
 bash adapters/claude/tests/mods-mechanical.sh         # the two mods: validate, test, capability pins; skips without claude 2.1.326 or newer
 bash kb/test-learn-eval.sh                            # the reviewer recall eval, the judge eval and the curate eval, offline (the real evals cost money)
 python3 -B -m unittest discover -s kb/evals/tests    # needs a commit: it reads HEAD
+/usr/bin/python3 -B -m unittest discover -s skills/pr-review/tests    # pr-review, offline; its sandbox tests need Linux with bubblewrap
 kb/evals/tests/linux-docker.sh                       # the same suite on Linux (bubblewrap), in Docker, from a Mac
 ```
 
