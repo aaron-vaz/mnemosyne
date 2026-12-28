@@ -4,6 +4,7 @@ description: "This machine can OOM-kill agent sessions: run one Gradle build at 
 type: feedback
 tags: [gradle, build, oom, memory, subagents, multi-session, linux]
 status: active
+critical: true
 ---
 
 Run one Gradle build at a time across all sessions on the machine, and at most 2 reviewer agents at once. Before a build, check that no other session builds (`pgrep -af 'gradlew|GradleWrapperMain'`).
@@ -11,6 +12,12 @@ Run one Gradle build at a time across all sessions on the machine, and at most 2
 **Why:** Parallel agent builds filled 32 GB and systemd-oomd killed a whole tmux pane with its session. Gradle settings cap one build; they do not cap the number of builds.
 
 **How to apply:** Edits can run in parallel; put verification in one serial queue. State the limit in every subagent brief that can start a build. If another session builds, wait; do not stop its processes.
+
+## Hook-started builds
+
+A post-edit hook that runs tests is a build too. `run-tests.sh` (PostToolUse on `Edit|Write`, async, no lock) starts `./gradlew <module>:test` for every source edit. Parallel edit subagents stacked these runs on 2026-12-28: about 160 JVMs, a global OOM kill, and the whole tmux pane lost four minutes after the dispatch. A "one build at a time" line in a brief does not stop it.
+
+Before you dispatch agents that edit Gradle sources, check that the hook is bounded. After an OOM, read `journalctl -k` for the process table before you start a build again.
 
 ## Related
 
