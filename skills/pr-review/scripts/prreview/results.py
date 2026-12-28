@@ -214,15 +214,22 @@ def _strength(finding: dict) -> tuple:
 
 
 def _dedupe(candidates: list) -> list:
-    kept = []
+    """Within one pass only an exact repeat goes. Across passes a similar finding is recorded on the stronger one."""
+    kept, seen = [], set()
     for candidate in sorted(candidates, key=_strength):
-        # one pass that reports two titles means two defects, however alike they are
-        match = next((other for other in kept if _same(other, candidate)
-                      and (candidate["pass"] not in other["found_by"] or candidate["title"] == other["title"])), None)
-        if match:
-            match["found_by"] = sorted(set(match["found_by"]) | {candidate["pass"]})
+        text = tuple(candidate[key] for key in ("pass", "path", "side", "line", "title", "body"))
+        if text in seen:
             continue
-        kept.append({**candidate, "found_by": [candidate["pass"]]})
+        seen.add(text)
+        # one pass that reports two texts means two defects, however alike they are
+        match = next((other for other in kept
+                      if _same(other, candidate) and candidate["pass"] not in other["found_by"]), None)
+        if not match:
+            kept.append({**candidate, "found_by": [candidate["pass"]], "also_reported": []})
+            continue
+        match["found_by"] = sorted(set(match["found_by"]) | {candidate["pass"]})
+        if any(candidate[key] != match[key] for key in ("line", "title", "body")):
+            match["also_reported"].append({key: candidate[key] for key in ("pass", "line", "title", "body")})
     for finding in kept:
         del finding["pass"]
     return kept

@@ -1247,6 +1247,34 @@ class DamagedObjectTest(RepoCase):
                 self.assertIn(oid, refused.exception.reason)
 
 
+class DamagedAfterPrepareTest(RepoCase):
+    def assert_report_survives_damage(self, name: str) -> None:
+        # Given
+        self.init({"a.py": "one\n"})
+        self.put("a.py", "two\n")
+        prepared = self.run_prepare()
+        oid = self.git("rev-parse", name).strip()
+        loose = self.repo / ".git" / "objects" / oid[:2] / oid[2:]
+        loose.chmod(0o600)
+        loose.write_bytes(loose.read_bytes()[:5])
+        found = {"path": "a.py", "line": 1, "side": "old", "severity": "blocking", "confidence": 90,
+                 "category": "bug", "title": "t", "body": "b"}
+
+        # When
+        review = review_of(prepared, [found])
+
+        # Then
+        self.assertIsNone(prepare.line_lookup(prepared)("old", "a.py", 1))
+        self.assertEqual(("not_ready", 1), (review["verdict"], review["lost_blocking"]["count"]))
+        self.assertIn("## Malformed findings that could be blocking", report.render(review))
+
+    def test_a_blob_damaged_after_the_passes_still_gives_a_report(self) -> None:
+        self.assert_report_survives_damage("HEAD:a.py")
+
+    def test_a_tree_damaged_after_the_passes_still_gives_a_report(self) -> None:
+        self.assert_report_survives_damage("HEAD^{tree}")
+
+
 class DropRuleTest(RepoCase):
     def test_a_rename_is_dropped_only_when_both_names_match(self) -> None:
         # Given

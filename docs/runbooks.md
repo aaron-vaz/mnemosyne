@@ -976,7 +976,7 @@ The `pr-review` skill ([SKILL.md](../skills/pr-review/SKILL.md)) reviews the loc
 5. The canary checks, with two short paid runs, that the CLI loads no planted instruction file and cannot read outside the exported tree. A review runs it when no cached pass exists for this CLI binary, its flags and its environment settings. Run it alone with `review.py canary`.
 6. Read `report.md` in the printed run folder (`findings.json` has the same result as data). A changed file outside the drop rules that no pass read, a binary one included, makes the verdict `not_ready`. Exit codes: 0 complete, 3 incomplete or failed, 2 refused, 128 + signal number when interrupted.
 
-Where things are: run folders in `~/.cache/pr-review/runs` (mode 700; the newest 10 stay, or `limits.keep_runs` in `pipeline.json`; a run that ends without a report leaves no folder), the canary cache and the event log `events.jsonl` (one end event with a reason per started run) in `~/.local/state/pr-review`.
+Where things are: run folders in `~/.cache/pr-review/runs` (mode 700; the newest 10 with a report stay, or `limits.keep_runs` in `pipeline.json`, plus the current run until the next one starts; a run that ends without a report leaves no folder, and after a SIGKILL or a signal during `review.py canary` the next run removes it), the canary cache and the event log `events.jsonl` (one end event with a reason per started run) in `~/.local/state/pr-review`.
 
 Add a lens or a pass:
 

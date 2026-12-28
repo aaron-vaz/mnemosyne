@@ -443,7 +443,11 @@ def line_lookup(prepared: dict) -> Callable[[str, str, int], str | None]:
             return None
         if side not in trees:
             tree = prepared["head_tree"] if side == "new" else prepared["base_sha"] + "^{tree}"
-            trees[side] = gitsnap.list_tree(shadow, tree)
+            # the passes are paid for by now: a damaged object costs its findings, not the report
+            try:
+                trees[side] = gitsnap.list_tree(shadow, tree)
+            except Refused:
+                trees[side] = {}
         if side == "old":
             path = renamed.get(path, path)
         try:
@@ -458,9 +462,12 @@ def line_lookup(prepared: dict) -> Callable[[str, str, int], str | None]:
             if mode == "160000":
                 lines = [b"Subproject commit " + oid.encode()]
             else:
-                with gitsnap.Blobs(shadow) as blobs:
-                    lines = blobs.read(oid).split(b"\n")
-            if lines[-1] == b"":
+                try:
+                    with gitsnap.Blobs(shadow) as blobs:
+                        lines = blobs.read(oid).split(b"\n")
+                except Refused:
+                    lines = []
+            if lines and lines[-1] == b"":
                 lines.pop()
             files[oid] = lines
         if line > len(files[oid]):

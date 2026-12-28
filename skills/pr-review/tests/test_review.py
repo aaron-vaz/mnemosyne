@@ -540,6 +540,8 @@ class PruneTest(unittest.TestCase):
         for descriptor in locks[1:]:
             os.close(descriptor)
         self.addCleanup(os.close, locks[0])
+        for name in made:
+            (runs / name / "report.md").write_text("x")
         (runs / made[1] / "link").symlink_to(outside)
         (runs / "r-20250101T000000-00000000").symlink_to(outside)
         (runs / "other").mkdir()
@@ -551,9 +553,29 @@ class PruneTest(unittest.TestCase):
         self.addCleanup(os.close, newest)
         left = sorted(path.name for path in runs.iterdir() if path.name != ".lock")
         self.assertEqual(
-            ["other", "r-20250101T000000-00000000", made[0], made[3], "r-20260105T000000-00000005"], left
+            ["other", "r-20250101T000000-00000000", made[0], made[2], made[3], "r-20260105T000000-00000005"], left
         )
         self.assertTrue((outside / "kept.txt").exists())
+
+    def test_folders_without_a_report_evict_nothing_and_go_when_unlocked(self):
+        # Given
+        runs = scratch_dir(self) / "runs"
+        made = [f"r-2026010{day}T000000-0000000{day}" for day in range(1, 6)]
+        locks = [record.make_run_dir(runs, name, 10)[1] for name in made[:4]]
+        self.addCleanup(os.close, locks[2])
+        for descriptor in (locks[0], locks[1], locks[3]):
+            os.close(descriptor)
+        (runs / made[0] / "findings.json").write_text("x")
+        # killed between the folder and its lock file
+        (runs / made[1] / ".lock").unlink()
+
+        # When
+        _, newest = record.make_run_dir(runs, made[4], 1)
+
+        # Then
+        self.addCleanup(os.close, newest)
+        left = sorted(path.name for path in runs.iterdir() if path.name != ".lock")
+        self.assertEqual([made[0], made[2], made[4]], left)
 
 
 if __name__ == "__main__":

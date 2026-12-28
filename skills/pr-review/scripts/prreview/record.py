@@ -20,6 +20,11 @@ from .harness import Refused
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 RUN_ID = re.compile(r"r-\d{8}T\d{6}-[0-9a-f]{8}")
 _RUN_LOCK = ".lock"
+OUTPUTS = ("findings.json", "report.md")
+
+
+def has_report(folder: Path) -> bool:
+    return any((folder / name).exists() for name in OUTPUTS)
 
 
 def repo_key(top: Path) -> str:
@@ -169,6 +174,9 @@ def _locked(path: Path):
 def _unused(folder: Path) -> bool:
     try:
         descriptor = os.open(folder / _RUN_LOCK, os.O_RDWR | os.O_NOFOLLOW)
+    # killed before the lock file: make_run_dir creates both under the runs lock, so no run is here
+    except FileNotFoundError:
+        return True
     except OSError:
         return False
     try:
@@ -181,7 +189,8 @@ def _unused(folder: Path) -> bool:
 
 
 def make_run_dir(runs_root: Path, run_id: str, keep: int) -> tuple[Path, int]:
-    """Creates and locks the run folder, then removes all but the newest `keep` folders that no run holds."""
+    """Creates and locks the run folder. Of the folders no run holds, removes those without a report and those
+    with a report beyond the newest `keep`."""
     try:
         _private_dir(runs_root)
         # one lock for both: no pruner sees a folder that is not locked yet
@@ -195,8 +204,9 @@ def make_run_dir(runs_root: Path, run_id: str, keep: int) -> tuple[Path, int]:
                  if entry != run_dir and RUN_ID.fullmatch(entry.name) and not entry.is_symlink() and entry.is_dir()),
                 key=lambda entry: entry.name, reverse=True,
             )
-            for folder in older[max(keep - 1, 0):]:
-                if _unused(folder):
+            kept = set([folder for folder in older if has_report(folder)][:keep])
+            for folder in older:
+                if folder not in kept and _unused(folder):
                     shutil.rmtree(folder, ignore_errors=True)
     except OSError as error:
         raise Refused(f"cannot use the runs folder {runs_root}: {error.strerror}") from error

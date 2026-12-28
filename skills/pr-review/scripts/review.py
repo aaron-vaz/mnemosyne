@@ -27,7 +27,7 @@ from prreview import settings as configuration  # noqa: E402
 from prreview.harness import PassSpec, Refused  # noqa: E402
 
 SKILL_DIR = SCRIPTS.parent
-OUTPUTS = ("findings.json", "report.md")
+OUTPUTS = record.OUTPUTS
 # only git/ is needed past the passes, by the line check of the merge
 SCRATCH = ("git", "passes", "s", "canary")
 
@@ -97,7 +97,7 @@ def _clean_up(run_dir: Path | None) -> None:
     if run_dir is None:
         return
     # a folder without a result would count as a kept run and push a paid report out
-    if not any((run_dir / name).exists() for name in OUTPUTS):
+    if not record.has_report(run_dir):
         shutil.rmtree(run_dir, ignore_errors=True)
         return
     for name in SCRATCH:

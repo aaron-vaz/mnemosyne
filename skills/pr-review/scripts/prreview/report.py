@@ -97,6 +97,9 @@ def _findings(review: dict) -> list:
             f"- Found by: {', '.join(_inline(name) for name in finding['found_by'])}",
             f"- Id: {_inline(finding['id'])}", "",
         ] + _fenced(finding["body"]) + [""]
+        for other in finding["also_reported"]:
+            lines += [f"Also reported by {_inline(other['pass'])} at line {other['line']}: "
+                      f"{_inline(other['title'])}", ""] + _fenced(other["body"]) + [""]
     return lines
 
 

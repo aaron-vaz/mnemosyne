@@ -163,16 +163,45 @@ class MergeTest(unittest.TestCase):
                 # Then
                 self.assertEqual({first, second}, {f["title"] for f in review["findings"]})
 
-    def test_one_pass_merges_only_equal_titles(self):
+    def test_one_pass_merges_only_exact_repeats(self):
         # Given
-        passes = [pass_result("main", [finding(title="timeout_s is not validated"),
-                                       finding(line=11, title="budget_s is not validated"),
-                                       finding(line=12, title="budget_s is not validated")])]
+        title = "budget_s is not validated"
+        passes = [pass_result("main", [finding(title=title), finding(title=title), finding(line=11, title=title),
+                                       finding(title=title, body="other")])]
         # When
         review = merge(passes)
         # Then
-        self.assertEqual([(10, "timeout_s is not validated"), (11, "budget_s is not validated")],
-                         sorted((f["line"], f["title"]) for f in review["findings"]))
+        self.assertEqual([(10, "details", []), (10, "other", []), (11, "details", [])],
+                         sorted((f["line"], f["body"], f["also_reported"]) for f in review["findings"]))
+
+    def test_an_absorbed_finding_is_recorded_on_the_kept_one(self):
+        # Given
+        other = finding(line=12, title="value not checked for null", body="second")
+        passes = [pass_result("main", [finding(confidence=95)]), pass_result("tests", [other, other]),
+                  pass_result("docs", [finding()])]
+        # When
+        review = merge(passes)
+        # Then
+        self.assertEqual(review, merge(passes[::-1], pipe=pipeline(["main", "tests", "docs"])))
+        [kept] = review["findings"]
+        self.assertEqual(["docs", "main", "tests"], kept["found_by"])
+        self.assertEqual([{"pass": "tests", "line": 12, "title": "value not checked for null", "body": "second"}],
+                         kept["also_reported"])
+
+    def test_absorbed_text_is_sanitised_and_shown(self):
+        # Given
+        token = "ghp_" + "a1B2" * 9
+        other = finding(title="null value not checked @someone", body=f"{token} [x](https://evil.invalid/a) tail-end")
+        passes = [pass_result("main", [finding(confidence=95)]), pass_result("tests", [other])]
+        # When
+        review = sanitise.clean(merge(passes), [])
+        markdown = report.render(review)
+        # Then
+        self.assertIn("Also reported by tests at line 10: null value not checked", markdown)
+        self.assertIn("tail-end", markdown)
+        for unwanted in ("ghp_", "@someone", "evil.invalid"):
+            self.assertNotIn(unwanted, json.dumps(review))
+            self.assertNotIn(unwanted, markdown)
 
     def test_different_side_path_or_title_is_not_a_duplicate(self):
         # Given
