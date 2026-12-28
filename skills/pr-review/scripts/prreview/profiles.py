@@ -1,7 +1,8 @@
 """A profile is the part of a review that the user chooses: a persona, context files and the passes.
 
-Profiles, lenses and context files are read only from the skill folder and the private config folder, and never
-from the reviewed repository. A private file adds to the shipped one of the same name or replaces it.
+Profiles, lenses and context files are read only from the skill folder and the private config folder. A private
+file adds to the shipped one of the same name or replaces it, and is never read from the reviewed repository.
+Shipped files are as trusted as this code, also when the reviewed repository holds the skill.
 """
 
 from __future__ import annotations
@@ -29,8 +30,8 @@ MAX_INJECTED_BYTES = 96 * 1024
 @dataclass(frozen=True)
 class _Root:
     path: Path
-    # realpaths that no file of this root may resolve into
-    forbidden: tuple
+    # realpaths that no file of this root may resolve into; None: the shipped files, which are not checked
+    forbidden: tuple | None = None
 
 
 def _inside(path: str, folders) -> bool:
@@ -44,10 +45,11 @@ def _resolved(folders) -> tuple:
 def _read(root: _Root, relative: str, limit: int) -> str:
     path = root.path / relative
     real = os.path.realpath(path)
-    if _inside(real, root.forbidden):
-        raise Refused(f"{path} is inside the reviewed repository")
-    if not _inside(real, [os.path.realpath(root.path)]):
-        raise Refused(f"{path} leads out of {root.path}")
+    if root.forbidden is not None:
+        if _inside(real, root.forbidden):
+            raise Refused(f"{path} is inside the reviewed repository")
+        if not _inside(real, [os.path.realpath(root.path)]):
+            raise Refused(f"{path} leads out of {root.path}")
     try:
         # nonblocking: a FIFO would otherwise wait for a writer
         descriptor = os.open(real, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
@@ -105,13 +107,10 @@ def apply(plan: pipeline.Pipeline, name: str, skill_dir: Path, config_dir: Path,
     repository, where the private folder must not lie either."""
     if not pipeline.is_name(name):
         raise Refused(f"not a profile name: {name!r}")
-    shipped = _Root(Path(skill_dir), _resolved(repo_dirs))
+    shipped = _Root(Path(skill_dir))
     private = _Root(Path(config_dir), _resolved([*repo_dirs, *checkouts]))
     if _inside(os.path.realpath(private.path), private.forbidden):
         raise Refused(f"the config folder {private.path} is inside the reviewed repository")
-    # not only its files: without a shipped profile or lens, pipeline.json would still come from there
-    if _inside(os.path.realpath(shipped.path), shipped.forbidden):
-        raise Refused(f"the skill folder {shipped.path} is inside the reviewed repository")
 
     relative = f"profiles/{name}.json"
     home = _find(private, shipped, relative)

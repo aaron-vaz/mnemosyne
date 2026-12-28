@@ -213,31 +213,16 @@ class ApplyTest(unittest.TestCase):
                 # When / Then
                 self.refused("the config folder", "self", config=config, checkouts=checkouts)
 
-    def test_a_skill_folder_inside_the_reviewed_repository_is_refused(self):
+    def test_a_skill_folder_inside_the_reviewed_repository_is_used(self):
         # Given
         skill = self.repo / "skill"
-        shutil.copytree(SKILL / "lenses", skill / "lenses")
-        # When / Then
-        self.refused("inside the reviewed repository", "self", skill=skill)
-
-
-    def test_a_skill_folder_in_the_repository_is_refused_when_every_lens_is_private(self):
-        # Given
-        skill = self.repo / "skill"
-        skill.mkdir()
-        put(self.config, "profiles/mine.json", {"passes": {"main": {"lenses": ["main"]}}})
-        put(self.config, "lenses/main.md", "# Lens: private main")
-        # When / Then
-        self.refused("the skill folder", skill=skill)
-
-    def test_a_skill_folder_in_another_checkout_of_the_repository_is_used(self):
-        # Given
-        skill = self.outside / "skill"
-        shutil.copytree(SKILL / "lenses", skill / "lenses")
+        for folder in ("lenses", "profiles"):
+            shutil.copytree(SKILL / folder, skill / folder)
         # When
-        plan = self.apply("self", checkouts=(self.outside,), config=self.config, skill=skill)
+        plan = self.apply("team", skill=skill)
         # Then
         self.assertEqual(list(PASSES), list(plan.lenses))
+        self.assertIn("Consider", plan.persona)
 
 
 class ProfileRunTest(unittest.TestCase):
@@ -338,6 +323,19 @@ class ProfileRunTest(unittest.TestCase):
         # Then
         for spec in specs.values():
             self.assertNotIn("planted-text", spec.prompt)
+
+    def test_the_repository_that_holds_the_running_skill_is_reviewed(self):
+        # Given
+        skill = self.repo / "skill"
+        skill.mkdir()
+        for name in ("pipeline.json", "prescan.json"):
+            shutil.copy(SKILL / name, skill / name)
+        shutil.copytree(SKILL / "lenses", skill / "lenses")
+        # When
+        code, out, err = self.review(skill_dir=skill)
+        # Then
+        self.assertEqual(0, code, err)
+        self.assertEqual("complete", self.result(out)[0]["state"])
 
     def test_a_config_folder_linked_into_the_repository_is_refused(self):
         # Given

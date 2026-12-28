@@ -985,7 +985,7 @@ Private layer, in `~/.config/pr-review/`:
 - `profiles/<name>.json` adds a profile or replaces the shipped one of that name. Keys, all optional: `persona` (text), `context` (paths relative to the folder that holds the profile, no `..`) and `passes` (rows as in `pipeline.json`; without it, those rows).
 - `lenses/<name>.md` adds a lens or replaces the shipped one, for every profile.
 
-A run is refused, before anything is paid for, on an unknown key, an oversize file, a link that leaves its folder, or a profile, lens or context file inside the reviewed repository (the private folder also must not be in another worktree of it). So a review of the checkout that holds the running skill is refused: review a change to this repository from a separate worktree. `findings.json` records the profile name and a hash of what it injected.
+A run is refused, before anything is paid for, on an unknown key, an oversize file, a private link that leaves its folder, or a private folder or file inside the reviewed repository or another worktree of it. Shipped files are not checked, so the checkout that holds the running skill can be reviewed. `findings.json` records the profile name and a hash of what it injected.
 
 Add a lens or a pass:
 
