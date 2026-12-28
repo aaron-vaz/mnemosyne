@@ -1267,6 +1267,9 @@ class DamagedAfterPrepareTest(RepoCase):
         self.assertIsNone(prepare.line_lookup(prepared)("old", "a.py", 1))
         self.assertEqual(("not_ready", 1), (review["verdict"], review["lost_blocking"]["count"]))
         self.assertIn("## Malformed findings that could be blocking", report.render(review))
+        damaged = oid if name == "HEAD:a.py" else prepared["base_sha"]
+        [warning] = [text for text in review["warnings"] if "line text not read" in text]
+        self.assertIn(damaged, warning)
 
     def test_a_blob_damaged_after_the_passes_still_gives_a_report(self) -> None:
         self.assert_report_survives_damage("HEAD:a.py")

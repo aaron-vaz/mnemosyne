@@ -229,7 +229,7 @@ def _dedupe(candidates: list) -> list:
             continue
         match["found_by"] = sorted(set(match["found_by"]) | {candidate["pass"]})
         if any(candidate[key] != match[key] for key in ("line", "title", "body")):
-            match["also_reported"].append({key: candidate[key] for key in ("pass", "line", "title", "body")})
+            match["also_reported"].append({key: candidate[key] for key in ("pass", "line", "severity", "title", "body")})
     for finding in kept:
         del finding["pass"]
     return kept
@@ -387,7 +387,12 @@ def merge(pass_results: list, prepared: dict, pipeline: dict, line_text, proxy_r
 
     limit = pipeline["max_findings"]
     kept = findings[:limit]
-    over_cap = [{key: f[key] for key in ("title", "path", "line", "severity")} for f in findings[limit:]]
+    over_cap = [
+        {**{key: f[key] for key in ("title", "path", "line", "severity")},
+         "also_reported": [{key: other[key] for key in ("pass", "line", "severity", "title")}
+                           for other in f["also_reported"]]}
+        for f in findings[limit:]
+    ]
     _assign_ids(kept, line_text)
     for finding in kept:
         finding["outside_hunk"] = _outside_hunk(finding, prepared["changed"])

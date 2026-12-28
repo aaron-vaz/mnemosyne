@@ -185,7 +185,8 @@ class MergeTest(unittest.TestCase):
         self.assertEqual(review, merge(passes[::-1], pipe=pipeline(["main", "tests", "docs"])))
         [kept] = review["findings"]
         self.assertEqual(["docs", "main", "tests"], kept["found_by"])
-        self.assertEqual([{"pass": "tests", "line": 12, "title": "value not checked for null", "body": "second"}],
+        self.assertEqual([{"pass": "tests", "line": 12, "severity": "should_fix",
+                           "title": "value not checked for null", "body": "second"}],
                          kept["also_reported"])
 
     def test_absorbed_text_is_sanitised_and_shown(self):
@@ -197,7 +198,7 @@ class MergeTest(unittest.TestCase):
         review = sanitise.clean(merge(passes), [])
         markdown = report.render(review)
         # Then
-        self.assertIn("Also reported by tests at line 10: null value not checked", markdown)
+        self.assertIn("Also reported by tests at line 10 (should_fix): null value not checked", markdown)
         self.assertIn("tail-end", markdown)
         for unwanted in ("ghp_", "@someone", "evil.invalid"):
             self.assertNotIn(unwanted, json.dumps(review))
@@ -438,8 +439,22 @@ class MergeTest(unittest.TestCase):
         # Then
         first, second = (f["id"] for f in review["findings"])
         self.assertEqual(first + "-2", second)
-        self.assertEqual([{"title": "gamma", "path": "a.py", "line": 10, "severity": "note"}],
+        self.assertEqual([{"title": "gamma", "path": "a.py", "line": 10, "severity": "note", "also_reported": []}],
                          review["cut"]["over_cap"])
+
+    def test_a_cut_finding_keeps_what_it_absorbed(self):
+        # Given
+        kept = finding(title="alpha", severity="blocking")
+        cut = finding(line=40, title="value not checked for null", severity="should_fix")
+        absorbed = finding(line=42, title="value not checked for null", severity="note", body="second")
+        passes = [pass_result("main", [kept, cut]), pass_result("tests", [absorbed])]
+        # When
+        review = sanitise.clean(merge(passes, pipe=pipeline(["main", "tests"], max_findings=1)), [])
+        markdown = report.render(review)
+        # Then
+        self.assertEqual([{"pass": "tests", "line": 42, "severity": "note", "title": "value not checked for null"}],
+                         review["cut"]["over_cap"][0]["also_reported"])
+        self.assertIn("also reported by tests at line 42 (note): value not checked for null", markdown)
 
     def test_outside_hunk_also_matches_the_old_path_of_a_rename(self):
         # Given

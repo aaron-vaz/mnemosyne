@@ -438,6 +438,12 @@ def line_lookup(prepared: dict) -> Callable[[str, str, int], str | None]:
     trees: dict[str, dict] = {}
     files: dict[str, list[bytes]] = {}
 
+    def damaged(what: str, error: Refused) -> None:
+        # the report copies this list, so a finding lost here has its cause in the report
+        text = f"damaged object, line text not read from {what}: {error.reason}"
+        if text not in prepared["warnings"]:
+            prepared["warnings"].append(text)
+
     def lookup(side: str, path: str, line: int) -> str | None:
         if side not in ("new", "old") or type(line) is not int or line < 1 or not isinstance(path, str):
             return None
@@ -446,7 +452,8 @@ def line_lookup(prepared: dict) -> Callable[[str, str, int], str | None]:
             # the passes are paid for by now: a damaged object costs its findings, not the report
             try:
                 trees[side] = gitsnap.list_tree(shadow, tree)
-            except Refused:
+            except Refused as error:
+                damaged(f"tree {tree}", error)
                 trees[side] = {}
         if side == "old":
             path = renamed.get(path, path)
@@ -465,7 +472,8 @@ def line_lookup(prepared: dict) -> Callable[[str, str, int], str | None]:
                 try:
                     with gitsnap.Blobs(shadow) as blobs:
                         lines = blobs.read(oid).split(b"\n")
-                except Refused:
+                except Refused as error:
+                    damaged(f"{path} ({oid})", error)
                     lines = []
             if lines and lines[-1] == b"":
                 lines.pop()

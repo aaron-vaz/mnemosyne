@@ -171,21 +171,27 @@ def _locked(path: Path):
         os.close(descriptor)
 
 
-def _unused(folder: Path) -> bool:
+@contextlib.contextmanager
+def _unused(folder: Path):
+    """True when no run holds the folder. The lock stays taken until the block ends."""
     try:
         descriptor = os.open(folder / _RUN_LOCK, os.O_RDWR | os.O_NOFOLLOW)
     # killed before the lock file: make_run_dir creates both under the runs lock, so no run is here
     except FileNotFoundError:
-        return True
+        yield True
+        return
     except OSError:
-        return False
+        yield False
+        return
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return False
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+        else:
+            yield True
     finally:
         os.close(descriptor)
-    return True
 
 
 def make_run_dir(runs_root: Path, run_id: str, keep: int) -> tuple[Path, int]:
@@ -204,10 +210,14 @@ def make_run_dir(runs_root: Path, run_id: str, keep: int) -> tuple[Path, int]:
                  if entry != run_dir and RUN_ID.fullmatch(entry.name) and not entry.is_symlink() and entry.is_dir()),
                 key=lambda entry: entry.name, reverse=True,
             )
-            kept = set([folder for folder in older if has_report(folder)][:keep])
+            reported = [folder for folder in older if has_report(folder)]
             for folder in older:
-                if folder not in kept and _unused(folder):
-                    shutil.rmtree(folder, ignore_errors=True)
+                if folder in reported[:keep]:
+                    continue
+                with _unused(folder) as unused:
+                    # a run can write its report and unlock after the snapshot
+                    if unused and (folder in reported or not has_report(folder)):
+                        shutil.rmtree(folder, ignore_errors=True)
     except OSError as error:
         raise Refused(f"cannot use the runs folder {runs_root}: {error.strerror}") from error
     return run_dir, descriptor

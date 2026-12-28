@@ -577,6 +577,30 @@ class PruneTest(unittest.TestCase):
         left = sorted(path.name for path in runs.iterdir() if path.name != ".lock")
         self.assertEqual([made[0], made[2], made[4]], left)
 
+    def test_a_report_written_while_the_pruner_runs_survives(self):
+        # Given
+        runs = scratch_dir(self) / "runs"
+        made = [f"r-2026010{day}T000000-0000000{day}" for day in range(1, 3)]
+        other = record.make_run_dir(runs, made[0], 10)[1]
+        flock = record.fcntl.flock
+
+        def finish_other_run_then_lock(descriptor, operation):
+            nonlocal other
+            if other is not None and operation & record.fcntl.LOCK_NB:
+                (runs / made[0] / "report.md").write_text("x")
+                os.close(other)
+                other = None
+            flock(descriptor, operation)
+
+        # When
+        with mock.patch.object(record.fcntl, "flock", finish_other_run_then_lock):
+            _, newest = record.make_run_dir(runs, made[1], 10)
+
+        # Then
+        self.addCleanup(os.close, newest)
+        self.assertIsNone(other)
+        self.assertTrue((runs / made[0] / "report.md").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

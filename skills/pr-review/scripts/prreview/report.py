@@ -98,8 +98,8 @@ def _findings(review: dict) -> list:
             f"- Id: {_inline(finding['id'])}", "",
         ] + _fenced(finding["body"]) + [""]
         for other in finding["also_reported"]:
-            lines += [f"Also reported by {_inline(other['pass'])} at line {other['line']}: "
-                      f"{_inline(other['title'])}", ""] + _fenced(other["body"]) + [""]
+            lines += [f"Also reported by {_inline(other['pass'])} at line {other['line']} "
+                      f"({_enum(other['severity'])}): {_inline(other['title'])}", ""] + _fenced(other["body"]) + [""]
     return lines
 
 
@@ -149,6 +149,8 @@ def render(review: dict) -> str:
     lines += _section("Base docs used", _named(review["base_docs"]))
     lines += _section("Untracked files included", [_code(path) for path in review["untracked"]])
     cuts = [f"{_enum(e['severity'])}: {_inline(e['title'])} ({_code(e['path'])} line {e['line']})"
+            + "".join(f"; also reported by {_inline(o['pass'])} at line {o['line']} ({_enum(o['severity'])}): "
+                      f"{_inline(o['title'])}" for o in e["also_reported"])
             for e in cut["over_cap"]]
     if cut["low_confidence"]:
         cuts.append(f"{cut['low_confidence']} finding(s) below the confidence limit")
