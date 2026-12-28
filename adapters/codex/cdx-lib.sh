@@ -309,7 +309,9 @@ _cdx_start_rename_watcher() {
     rename_file="$_CDX_RENAME_REQUEST"
     {
         local new_name
-        trap 'rm -f "$rename_file"; exit 0' HUP TERM
+        # The watcher outlives the terminal that started the session, which can be attached again.
+        trap '' HUP
+        trap 'rm -f "$rename_file"; exit 0' TERM
         sleep 2
         while tmux has-session -t "=$watch_name" 2>/dev/null; do
             if [[ -L "$rename_file" ]]; then

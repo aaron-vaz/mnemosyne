@@ -112,7 +112,6 @@ nested() {
 cd '$PROJ' || exit 1
 source '$CODEX_SRC/cdx-lib.sh'
 printf '%s' '$input' | { $call; } >'$LOGD/nested.out' 2>&1
-${NESTED_STAYS:-}
 EOF
   t new-window -t "$(t list-clients -F '#{session_id}' | head -n1):" "$SHELL_BIN $SHELL_FLAGS '$TMP/nested.sh'"
 }
@@ -195,6 +194,9 @@ EOF
   check "attach outside tmux: the client attaches" wait_for client_on '^cdx-'
   check "attach outside tmux: it asks first" grep -qF "already running" "$LOGD/pty.log"
   check "attach outside tmux: no new session" test "$(session_count)" = "$before"
+  # The terminal that started alpha is closed by now: its watcher must still be there.
+  rename_as 'cdx-myproj-alpha-*' again
+  check "attach: the session can still rename itself" wait_for has_session '^cdx-again$'
   stop_server
   parallel_sessions "$root" "$state"
 }
@@ -202,8 +204,6 @@ EOF
 # Two live sessions of one directory, then a resume: each renames only itself.
 parallel_sessions() {
   local root="$1" state="$2" one two resumed
-  # A closing window hangs up the watcher of a script; an interactive shell gives it a group of its own.
-  local NESTED_STAYS='exec sleep 120'
   SOCK="$root/p"
   rm -f "$LOGD"/*
   printf '#!/bin/sh\nexec "%s" -S "%s" -f /dev/null "$@"\n' "$REAL_TMUX" "$SOCK" >"$root/bin/tmux"
