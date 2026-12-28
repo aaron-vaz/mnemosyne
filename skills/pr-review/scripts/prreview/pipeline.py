@@ -1,10 +1,10 @@
-"""pipeline.json, prescan.json and the lenses: loaded and checked before anything is paid for."""
+"""pipeline.json and prescan.json: loaded and checked before anything is paid for."""
 
 from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .harness import Refused
@@ -18,9 +18,13 @@ _ROW_KEYS = frozenset(("lenses", "model", "budget_usd", "timeout_s"))
 @dataclass(frozen=True)
 class Pipeline:
     config: dict
-    # pass name -> the texts of its lenses
-    lenses: dict[str, list[str]]
     prescan_rules: list
+    # set by profiles.apply; lenses: pass name -> the texts of its lenses
+    lenses: dict[str, list[str]] = field(default_factory=dict)
+    persona: str = ""
+    private_lenses: bool = False
+    context: list = field(default_factory=list)
+    profile: dict = field(default_factory=dict)
 
     @property
     def keep_runs(self) -> int:
@@ -55,17 +59,17 @@ def _positive(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
 
 
-def _is_name(value) -> bool:
+def is_name(value) -> bool:
     return isinstance(value, str) and bool(_NAME.fullmatch(value))
 
 
 def _check_row(name: str, row) -> None:
-    if not _is_name(name):
+    if not is_name(name):
         raise Refused(f"pipeline: not a pass name: {name!r}")
     if not isinstance(row, dict) or set(row) - _ROW_KEYS:
         raise Refused(f"pipeline: pass {name}: a row has only {', '.join(sorted(_ROW_KEYS))}")
     lenses = row.get("lenses")
-    if not isinstance(lenses, list) or not lenses or not all(map(_is_name, lenses)):
+    if not isinstance(lenses, list) or not lenses or not all(map(is_name, lenses)):
         raise Refused(f"pipeline: pass {name}: lenses must be a list of lens names")
     if "model" in row and (not isinstance(row["model"], str) or not row["model"]):
         raise Refused(f"pipeline: pass {name}: model must be a model name")
@@ -74,14 +78,17 @@ def _check_row(name: str, row) -> None:
             raise Refused(f"pipeline: pass {name}: {key} must be a positive number")
 
 
-def _check(config) -> None:
-    if not isinstance(config, dict):
-        raise Refused("pipeline: not a JSON object")
-    passes = config.get("passes")
+def check_passes(passes) -> None:
     if not isinstance(passes, dict) or "main" not in passes:
         raise Refused('pipeline: "passes" must have a "main" row')
     for name, row in passes.items():
         _check_row(name, row)
+
+
+def _check(config) -> None:
+    if not isinstance(config, dict):
+        raise Refused("pipeline: not a JSON object")
+    check_passes(config.get("passes"))
     if not isinstance(config.get("default_model"), str) or not config["default_model"]:
         raise Refused("pipeline: default_model must be a model name")
     for key in ("budget_usd", "timeout_s", "max_findings"):
@@ -103,16 +110,6 @@ def load(skill_dir: Path) -> Pipeline:
     config = _read(skill_dir / "pipeline.json")
     _check(config)
 
-    lenses = {}
-    for name, row in config["passes"].items():
-        texts = []
-        for lens in row["lenses"]:
-            try:
-                texts.append((skill_dir / "lenses" / f"{lens}.md").read_text(encoding="utf-8"))
-            except (OSError, ValueError) as error:
-                raise Refused(f"pipeline: pass {name}: unknown lens {lens}") from error
-        lenses[name] = texts
-
     rules = _read(skill_dir / "prescan.json")
     try:
         for rule in rules:
@@ -121,4 +118,4 @@ def load(skill_dir: Path) -> Pipeline:
     except (re.error, KeyError, TypeError) as error:
         raise Refused(f"prescan.json: bad rule: {error}") from error
 
-    return Pipeline(config, lenses, rules)
+    return Pipeline(config, rules)

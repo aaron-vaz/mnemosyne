@@ -978,6 +978,15 @@ The `pr-review` skill ([SKILL.md](../skills/pr-review/SKILL.md)) reviews the loc
 
 Where things are: run folders in `~/.cache/pr-review/runs` (mode 700; the newest 10 with a report stay, or `limits.keep_runs` in `pipeline.json`, plus the current run until the next one starts; a run that ends without a report leaves no folder, and after a SIGKILL or a signal during `review.py canary` the next run removes it), the canary cache, the event log `events.jsonl` (one end event with a reason per started run) and the pass slot locks `locks/slot-*.lock` (freed when their process ends) in `~/.local/state/pr-review`.
 
+Profiles: `--profile <name>` changes only the persona, the context and the pass list. The default is `self`; [team](../skills/pr-review/profiles/team.json) words findings for a colleague. Sandbox, stripping, pre-scan, verdict rules and `max_parallel` are the same for all.
+
+Private layer, in `~/.config/pr-review/`:
+
+- `profiles/<name>.json` adds a profile or replaces the shipped one of that name. Keys, all optional: `persona` (text), `context` (paths relative to the folder that holds the profile, no `..`) and `passes` (rows as in `pipeline.json`; without it, those rows).
+- `lenses/<name>.md` adds a lens or replaces the shipped one, for every profile.
+
+A run is refused, before anything is paid for, on an unknown key, an oversize file, a link that leaves its folder, or a profile, lens or context file inside the reviewed repository (the private folder also must not be in another worktree of it). So a review of the checkout that holds the running skill is refused: review a change to this repository from a separate worktree. `findings.json` records the profile name and a hash of what it injected.
+
 Add a lens or a pass:
 
 1. Write `skills/pr-review/lenses/<name>.md`: what to look for, what is out of scope, and the meaning of `blocking`, `should_fix` and `note`.

@@ -21,8 +21,8 @@ sys.dont_write_bytecode = True
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
 
-from prreview import confinedrun, gitsnap, harness, pipeline, prepare, prompts, record, report  # noqa: E402
-from prreview import results, sanitise  # noqa: E402
+from prreview import confinedrun, gitsnap, harness, pipeline, prepare, profiles, prompts, record  # noqa: E402
+from prreview import report, results, sanitise  # noqa: E402
 from prreview import settings as configuration  # noqa: E402
 from prreview.harness import PassSpec, Refused  # noqa: E402
 
@@ -37,6 +37,7 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("command", nargs="?", choices=["canary"], help="only run the sandbox and isolation check")
     parser.add_argument("--repo", default=".", help="the repository (default: the current folder)")
     parser.add_argument("--base", help="base ref (default: the default branch of origin)")
+    parser.add_argument("--profile", help="persona, context and passes of the review (default: self)")
     parser.add_argument("--model", help="model for every pass")
     parser.add_argument("--out", help="also write findings.json and report.md here")
     return parser.parse_args(argv)
@@ -127,8 +128,10 @@ def _run_passes(adapter, pin, plan, prepared: dict, run_dir: Path, settings, mod
         chosen = pipeline.options(plan.config, name, settings, model)
         dirs = confinedrun.make_pass_dirs(run_dir, name)
         markers[name] = secrets.token_hex(16)
+        prompt = prompts.render(name, plan.lenses[name], prepared, markers[name], plan.persona, plan.context,
+                                plan.private_lenses)
         specs.append(PassSpec(
-            name=name, prompt=prompts.render(name, plan.lenses[name], prepared, markers[name]), model=chosen.model,
+            name=name, prompt=prompt, model=chosen.model,
             budget_usd=chosen.budget_usd, timeout_s=chosen.timeout_s, cwd=dirs.work, add_dirs=ro_dirs,
             home=dirs.home, tmp=dirs.tmp,
         ))
@@ -199,6 +202,8 @@ def _review(plan, args, settings, token: str, adapter, pin, check, upstream, rea
     line_text = prepare.line_lookup(prepared)
     passes = [_pass_result(spec, raw.get(spec.name), markers[spec.name], line_text) for spec in specs]
     review = sanitise.clean(results.merge(passes, prepared, plan.config, line_text, refused), hidden)
+    # our own name and digest, set after the sanitiser so that no redaction rule can change them
+    review["profile"] = plan.profile
 
     outputs = dict(zip(OUTPUTS, (json.dumps(review, indent=1) + "\n", report.render(review))))
     _write_all(run_dir, outputs)
@@ -256,10 +261,17 @@ def run(argv: list[str] | None = None, *, adapter=None, upstream: str | None = N
         pin = adapter.pin(settings)
         check = canary or _load_canary()
         if args.command == "canary":
+            if args.profile is not None:
+                raise Refused("canary takes no --profile")
             return _canary_only(plan, args, settings, token, adapter, pin, check, upstream, hidden)
 
         real = gitsnap.open_repo(Path(args.repo))
         out = _check_out(args.out, real) if args.out else None
+        plan = profiles.apply(
+            plan, profiles.DEFAULT if args.profile is None else args.profile, skill_dir,
+            (home or Path.home()) / configuration.CONFIG_DIR, (real.top, real.git_dir, real.common_dir),
+            real.checkouts(),
+        )
         key = record.repo_key(real.top)
         repo_lock = record.lock_repo(settings.state_dir, key)
     # nothing is recorded yet, and an unforeseen error must not show a secret in a traceback

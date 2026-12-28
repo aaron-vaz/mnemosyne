@@ -11,7 +11,8 @@ from pathlib import Path
 
 from .harness import Refused
 
-_CONFIG = ".config/pr-review/config.json"
+CONFIG_DIR = ".config/pr-review"
+_CONFIG = CONFIG_DIR + "/config.json"
 _KEYS = ("claude_bin", "token_file", "state_dir", "runs_root", "model", "budget_usd", "timeout_s", "max_parallel")
 _DEFAULT_BINARY = Path("/usr/lib/claude-code/claude")
 _TOKEN_SETTING = 'PR_REVIEW_TOKEN_FILE (or "token_file" in ~/.config/pr-review/config.json)'

@@ -1,6 +1,6 @@
 ---
 name: pr-review
-description: Use only when the user asks to run pr-review or a sandboxed multi-pass review of the local diff. Runs review passes as separate paid claude processes and writes findings.json and report.md. Writes nothing to GitHub. Not for your own self-review.
+description: Use only when the user asks to run pr-review or a sandboxed multi-pass review of the local diff. Runs review passes as separate paid claude processes and writes findings.json and report.md. Writes nothing to GitHub. Profiles cover a review of the user's own change (self) or a colleague's (team). Not a substitute for your self-review skill.
 ---
 
 # PR Review (local diff)
@@ -25,11 +25,12 @@ Never read, print or copy the token file.
 `<skill dir>` is the folder that holds this file.
 
 ```bash
-/usr/bin/python3 -B <skill dir>/scripts/review.py [--repo PATH] [--base REF] [--model M] [--out DIR]
+/usr/bin/python3 -B <skill dir>/scripts/review.py [--repo PATH] [--base REF] [--profile NAME] [--model M] [--out DIR]
 /usr/bin/python3 -B <skill dir>/scripts/review.py canary    # only the sandbox and isolation check
 ```
 
 - `--base` defaults to the merge-base with the default branch of `origin`. The review covers committed, staged, unstaged and untracked (not ignored) changes. Local edits to paths flagged skip-worktree or assume-unchanged are not read, nor is anything that replaced such a path (file, directory or symlink); the report lists them under "Not read" and the review keeps the index version. With `core.ignorecase=false` on a case-insensitive disk, a replacement under another case of the flagged path is not detected and is read.
+- `--profile` picks the persona, context and passes: `self` (default, the user's own change) or `team` (a colleague's change, findings worded for the author; the user posts them, the script does not). Use `team` only when the change is someone else's. Private profiles and lenses are in `~/.config/pr-review/` (runbook).
 - At most `max_parallel` passes (default 3, a key of the same config file) run at once on the machine, over all runs. The others wait, and the script says so once on stderr. This is normal: do not restart it.
 - A pass can run for 30 minutes, and a review can take several such rounds plus the wait. When your shell tool has a shorter timeout, start the script in the background and wait for it to end. Do not start it a second time: one lock per repo refuses the second run.
 

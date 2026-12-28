@@ -91,6 +91,11 @@ class RealRepo:
             return ""
         return os.fsdecode(done.stdout).rstrip("\n")
 
+    def checkouts(self) -> list[Path]:
+        """Every working tree of the repository, the main one and the linked ones."""
+        listed = self.query("worktree", "list", "--porcelain", "-z")
+        return [Path(line.removeprefix("worktree ")) for line in listed.split("\0") if line.startswith("worktree ")]
+
     def commit_of(self, ref: str) -> str:
         return self.query("rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}", check=False)
 
