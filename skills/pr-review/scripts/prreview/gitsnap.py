@@ -443,10 +443,11 @@ def snapshot(real: RealRepo, shadow: Shadow, head_sha: str) -> Snapshot:
     embedded = [path.rstrip(b"/") for path in others if path.endswith(b"/")]
     untracked = [path for path in others if not path.endswith(b"/")]
 
-    # ls-files may spell a folder as the index does, not as the disk does, so icase is needed. An
-    # icase exclude does not stop add from updating a tracked file, so the literal one stays.
-    magics = [b":(exclude,literal)"] + ([b":(exclude,literal,icase)"] if ignorecase else [])
-    pathspecs = [b"."] + [magic + path for magic in magics for path in excluded + embedded]
+    # A second barrier: git can list a name under the index's spelling of its folder, while add
+    # matches the name on disk. An icase exclude alone does not stop add from updating a tracked file.
+    pathspecs = [b"."] + [b":(exclude,literal)" + path for path in excluded + embedded]
+    if ignorecase:
+        pathspecs += [b":(exclude,literal,icase)" + path for path in [*occupied.values(), *respelled]]
     added = shadow.git("add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul", data=_nul(pathspecs))
     warnings = [
         line

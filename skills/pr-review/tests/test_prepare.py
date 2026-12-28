@@ -355,7 +355,8 @@ class SnapshotTest(RepoCase):
                     # Then
                     self.assertEqual({"a.py"}, self.paths(prepared))
                     self.assertEqual([], prepared["untracked"])
-                    self.assertTrue(prepared["not_read"])
+                    reason = "local edits not read (skip-worktree or assume-unchanged)"
+                    self.assertIn(reason, {row["reason"] for row in prepared["not_read"]})
                     self.assert_nothing_read(prepared, secret.encode())
                     self.assertEqual(before, self.git_state())
 
