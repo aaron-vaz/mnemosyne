@@ -228,7 +228,7 @@ def _dedupe(candidates: list) -> list:
             kept.append({**candidate, "found_by": [candidate["pass"]], "also_reported": []})
             continue
         match["found_by"] = sorted(set(match["found_by"]) | {candidate["pass"]})
-        if any(candidate[key] != match[key] for key in ("line", "title", "body")):
+        if any(candidate[key] != match[key] for key in ("line", "severity", "title", "body")):
             match["also_reported"].append({key: candidate[key] for key in ("pass", "line", "severity", "title", "body")})
     for finding in kept:
         del finding["pass"]

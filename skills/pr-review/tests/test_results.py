@@ -189,6 +189,14 @@ class MergeTest(unittest.TestCase):
                            "title": "value not checked for null", "body": "second"}],
                          kept["also_reported"])
 
+    def test_a_lower_severity_alone_is_recorded(self):
+        # Given
+        passes = [pass_result("main", [finding(severity="blocking")]), pass_result("tests", [finding(severity="note")])]
+        # When
+        [kept] = merge(passes)["findings"]
+        # Then
+        self.assertEqual(["note"], [other["severity"] for other in kept["also_reported"]])
+
     def test_absorbed_text_is_sanitised_and_shown(self):
         # Given
         token = "ghp_" + "a1B2" * 9
