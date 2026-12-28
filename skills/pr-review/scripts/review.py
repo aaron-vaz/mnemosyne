@@ -93,8 +93,12 @@ def _write_all(folder: Path, outputs: dict[str, str]) -> None:
         _write(folder, name, text)
 
 
-def _drop_scratch(run_dir: Path | None) -> None:
+def _clean_up(run_dir: Path | None) -> None:
     if run_dir is None:
+        return
+    # a folder without a result would count as a kept run and push a paid report out
+    if not any((run_dir / name).exists() for name in OUTPUTS):
+        shutil.rmtree(run_dir, ignore_errors=True)
         return
     for name in SCRATCH:
         shutil.rmtree(run_dir / name, ignore_errors=True)
@@ -210,7 +214,7 @@ def _canary_only(plan, args, settings, token: str, adapter, pin, check, upstream
     try:
         result = _canary(check, adapter, pin, settings, plan.config, token, run_dir, model, upstream, True)
     finally:
-        _drop_scratch(run_dir)
+        _clean_up(run_dir)
         os.close(lock)
     if not result["ok"]:
         _say("the canary failed: " + "; ".join(result["reasons"]), hidden)
@@ -256,7 +260,7 @@ def run(argv: list[str] | None = None, *, adapter=None, upstream: str | None = N
         # no exception and no return: one would wait for the passes. Their sandboxes die with this process.
         try:
             rec.end("interrupted", f"signal {signal.Signals(number).name}")
-            _drop_scratch(run_dir)
+            _clean_up(run_dir)
         finally:
             os._exit(128 + number)
 
@@ -283,7 +287,7 @@ def run(argv: list[str] | None = None, *, adapter=None, upstream: str | None = N
                 return refuse("error", f"{type(error).__name__}: {error}", 3)
             finally:
                 rec.end("error", "the run ended without a result")
-                _drop_scratch(run_dir)
+                _clean_up(run_dir)
     finally:
         for descriptor in (run_lock, repo_lock):
             if descriptor is not None:

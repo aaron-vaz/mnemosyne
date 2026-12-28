@@ -290,6 +290,21 @@ class ReviewTest(unittest.TestCase):
                 self.assertIn(path, err)
                 shutil.rmtree(self.repo / "nested", ignore_errors=True)
 
+    def test_runs_without_a_result_leave_no_folder_and_keep_the_paid_report(self):
+        # Given
+        code, out, err = self.review()
+        self.assertEqual(0, code, err)
+        git(self.repo, "checkout", "-q", "--", "app.py")
+
+        # When
+        refused = [self.review()[0] for _ in range(10)]
+        canary_code = self.review("canary")[0]
+
+        # Then
+        self.assertEqual(([2] * 10, 0), (refused, canary_code))
+        self.assertTrue(Path(out.strip()).is_file())
+        self.assertEqual([Path(out.strip()).parent.name], [path.name for path in self.runs.glob("r-*")])
+
     def test_a_second_run_of_the_same_repository_is_refused_at_once(self):
         # Given
         held = record.lock_repo(self.state, record.repo_key(self.repo))
@@ -368,6 +383,24 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual("complete", self.result(out)[0]["state"])
         self.assertTrue(Path(out.strip()).is_relative_to(self.runs))
         self.assertIn("--out", self.events()[-1]["reason"])
+
+    def test_an_unwritable_end_event_still_shows_the_report(self):
+        # Given
+        append = record._append
+
+        def full_disk(path, event):
+            if event["event"] == "end":
+                raise OSError(28, "No space left on device")
+            append(path, event)
+
+        # When
+        with mock.patch.object(record, "_append", full_disk):
+            code, out, err = self.review()
+
+        # Then
+        self.assertEqual(0, code, err)
+        self.assertEqual("complete", self.result(out)[0]["state"])
+        self.assertIn("the end event was not written", err)
 
     def test_an_old_side_finding_of_a_renamed_file_uses_the_new_path(self):
         # Given

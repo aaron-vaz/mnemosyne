@@ -39,7 +39,7 @@ The script prints the report path. `report.md` and `findings.json` are in the ru
 | Exit | Meaning | What you tell the user |
 |------|---------|------------------------|
 | 0 | complete | The report |
-| 3 | incomplete or failed | The report, and first that the review is incomplete. It is never a clean result, also with no findings |
+| 3 | incomplete or failed | The report, and first that the review is incomplete. It is never a clean result, also with no findings. When the script prints no path there is no report: give the error |
 | 2 | refused: setup, sandbox, canary, lock, nothing to review or nothing could be reviewed (the reason names the unread paths) | The reason. Stop. Do not replace it with your own review |
 | 128 + signal | interrupted | There is no result. Say so |
 

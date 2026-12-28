@@ -11,6 +11,7 @@ import re
 import secrets
 import shutil
 import signal
+import sys
 import time
 from pathlib import Path
 
@@ -128,11 +129,16 @@ class Record:
         # one copy: the pass threads can still write
         costs = list(self.costs.values())
         known = [cost for cost in costs if cost is not None]
-        _append(self.path, _event(
+        event = _event(
             "end", self.run_id, self.key, state=state, reason=reason, cost_usd=round(sum(known), 4),
             cost_complete=len(known) == len(costs),
             duration_s=round(time.monotonic() - self._started_at, 3),
-        ))
+        )
+        # the result of a paid run must reach the user without its event; the next run closes the open start
+        try:
+            _append(self.path, event)
+        except OSError as error:
+            print(f"pr-review: the end event was not written: {error.strerror}", file=sys.stderr, flush=True)
         self._ended = True
 
 
