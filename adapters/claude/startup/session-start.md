@@ -20,7 +20,7 @@ Claude Code renames its own tmux session (a no-op outside tmux):
 [ -z "$TMUX_PANE" ] || tmux rename-session -t "$TMUX_PANE" 'feature-slug-here'
 ```
 
-Codex started by `cdx` only, because a watcher reads this file there:
+Codex started by `cdx` only. A watcher reads a request file there, and `cdx` puts the file of this session into the command:
 
 ```bash
 echo 'feature-slug-here' > ~/.claude/sessions/.rename-request

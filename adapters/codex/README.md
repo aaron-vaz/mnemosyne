@@ -149,6 +149,8 @@ source "$HOME/.config/mnemosyne/home/adapters/codex/cdx-lib.sh"
 
 `cdx` refuses to start without Python 3.11 or newer, and when the install fails while the hooks or rules are missing. Each start runs `codex update`, then renders and relinks. It does **not** rewrite `config.toml`: run `install.sh` after a change to the config, the models or the MCP servers. Without tmux, Codex runs in the terminal. The tmux status shows a monthly spend estimate when `ccusage` is installed.
 
+A session that `cdx` starts with the startup prompt or resumes can rename its own tmux session. Each such launch has its own request file, `STATE/session/.rename-request.XXXXXX`, because a shared file let parallel sessions take each other's names. The path is in the startup prompt and in `CDX_RENAME_REQUEST`; the variable wins, since a resumed transcript holds the path of an earlier launch. A watcher reads the file, never through a link, and removes it when the session ends. The sandbox needs no access to the tmux socket.
+
 | Variable | Effect |
 |----------|--------|
 | `CDX_MODEL`, `CDX_EFFORT`, `CDX_COMPACT_WINDOW` | Override the config for one launch |

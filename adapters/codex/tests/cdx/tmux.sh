@@ -94,6 +94,16 @@ codex_got() {
   return 1
 }
 codex_saw() { grep -qsF -- "$1" "$LOGD"/argv.*; }
+# The stub codex files its prompt and its request variable under the tmux session it started in.
+started() { compgen -G "$LOGD/$1.argv" &&  compgen -G "$LOGD/$1.env"; }
+request_of() { cat "$LOGD"/$1.env; }
+# Runs the rename command of the prompt that session $1 got, with slug $2, in the environment of
+# the session that started as $3, as a model does that follows its transcript.
+rename_as() {
+  local line
+  line=$(tr '\0' '\n' <"$(compgen -G "$LOGD/$1.argv")" | grep -F "rename-request" | grep -F "echo 'feature-slug-here'")
+  CDX_RENAME_REQUEST=$(request_of "${3:-$1}") /bin/sh -c "${line/feature-slug-here/$2}"
+}
 
 # Runs a cdx call in a new window of the session the client shows, so TMUX is set as in real use.
 nested() {
@@ -102,6 +112,7 @@ nested() {
 cd '$PROJ' || exit 1
 source '$CODEX_SRC/cdx-lib.sh'
 printf '%s' '$input' | { $call; } >'$LOGD/nested.out' 2>&1
+${NESTED_STAYS:-}
 EOF
   t new-window -t "$(t list-clients -F '#{session_id}' | head -n1):" "$SHELL_BIN $SHELL_FLAGS '$TMP/nested.sh'"
 }
@@ -129,6 +140,9 @@ suite() {
 #!/bin/sh
 [ "\${1:-}" != update ] || exit 0
 printf '%s\\0' "\$@" >"\$(mktemp '$LOGD/argv.XXXXXX')"
+name=\$(tmux display-message -p -t "\$TMUX_PANE" '#{session_name}')
+printf '%s\\0' "\$@" >"$LOGD/\$name.argv"
+printf '%s' "\${CDX_RENAME_REQUEST:-}" >"$LOGD/\$name.env"
 exec sleep 120
 EOF
   # The spend status must not reach a real ccusage.
@@ -145,8 +159,8 @@ EOF
   check "spend status is set on the session" wait_for spend_installed '^cdx-myproj-alpha-'
   check "new: the client is attached" wait_for client_on '^cdx-myproj-alpha-'
 
-  mkdir -p "$state/session"
-  echo renamed >"$state/session/.rename-request"
+  check "rename: the session is up" wait_for started 'cdx-myproj-alpha-*'
+  rename_as 'cdx-myproj-alpha-*' renamed
   check "rename: the watcher renames the session" wait_for has_session '^cdx-renamed$'
 
   printf 'say "hi" and '\''bye'\'' for $HOME `x`\nsecond line;' >"$TMP/prompt"
@@ -182,7 +196,48 @@ EOF
   check "attach outside tmux: it asks first" grep -qF "already running" "$LOGD/pty.log"
   check "attach outside tmux: no new session" test "$(session_count)" = "$before"
   stop_server
+  parallel_sessions "$root" "$state"
 }
+
+# Two live sessions of one directory, then a resume: each renames only itself.
+parallel_sessions() {
+  local root="$1" state="$2" one two resumed
+  # A closing window hangs up the watcher of a script; an interactive shell gives it a group of its own.
+  local NESTED_STAYS='exec sleep 120'
+  SOCK="$root/p"
+  rm -f "$LOGD"/*
+  printf '#!/bin/sh\nexec "%s" -S "%s" -f /dev/null "$@"\n' "$REAL_TMUX" "$SOCK" >"$root/bin/tmux"
+
+  outside "" "cdx -n one"
+  check "parallel: the first session starts" wait_for started 'cdx-myproj-one-*'
+  check "parallel: the client is attached" wait_for client_on '^cdx-myproj-one-'
+  nested "cdx -n two"
+  check "parallel: the second session starts" wait_for started 'cdx-myproj-two-*'
+  one=$(request_of 'cdx-myproj-one-*') two=$(request_of 'cdx-myproj-two-*')
+  check "parallel: each session has a request file of its own" test -n "$one" -a -n "$two" -a "$one" != "$two"
+  rename_as 'cdx-myproj-two-*' second
+  check "parallel: the second session takes its name" wait_for has_session '^cdx-second$'
+  check "parallel: the first keeps its own" has_session '^cdx-myproj-one-'
+  rename_as 'cdx-myproj-one-*' first
+  check "parallel: the first session takes its name" wait_for has_session '^cdx-first$'
+  check "parallel: the second keeps its name" has_session '^cdx-second$'
+
+  nested "cdx -r"
+  check "resume: a session starts" wait_for started 'cdx-myproj-[0-9]*'
+  resumed=$(request_of 'cdx-myproj-[0-9]*')
+  check "resume: it has a new request file" test -n "$resumed" -a "$resumed" != "$one" -a "$resumed" != "$two"
+  # A resumed transcript still holds the path of the launch it began in: here the first session's.
+  rename_as 'cdx-myproj-one-*' resumed 'cdx-myproj-[0-9]*'
+  check "resume: the resumed session takes the name" wait_for has_session '^cdx-resumed$'
+  check "resume: the first session keeps its name" has_session '^cdx-first$'
+
+  t kill-session -t =cdx-second
+  echo late >"${two:-$state/session/.rename-request}"
+  check "exit: an ended session leaves no request file" wait_for test ! -e "${two:-$state/session/.rename-request}"
+  stop_server
+  check "exit: no request file is left" wait_for no_requests "$state"
+}
+no_requests() { ! compgen -G "$1/session/.rename-request*"; }
 
 SHELL_BIN=/bin/bash SHELL_FLAGS="--norc --noprofile" SH_NAME=bash
 # The server belongs to the subshell, so the subshell stops it when it is interrupted.

@@ -28,7 +28,7 @@ lacks() { ! grep -qF -- "$2" <<<"$1"; }
 # A closed PATH: only these system tools, plus the stubs of each case.
 BASE="$TMP/base"; mkdir -p "$BASE"
 for tool in bash sh env cat sed awk grep head tail cut tr sort find dirname basename date readlink \
-  mkdir rm sleep pwd ln; do
+  mkdir mktemp rm sleep pwd ln; do
   ln -s "$(command -v "$tool")" "$BASE/$tool"
 done
 
@@ -122,13 +122,15 @@ suite() {
 
   new_case
   run "" -n
-  check "-n names the session cdx-<dir>-HHMM" matches "$(tm)" '^new-session\|-s\|cdx-myproj-[0-9]{4}\|codex\|'
+  check "-n names the session cdx-<dir>-HHMM" matches "$(tm)" '^new-session\|-s\|cdx-myproj-[0-9]{4}\|env\|CDX_RENAME_REQUEST=[^|]*\|codex\|'
   check "no model or config overrides by default" lacks "$(tm)" '|-m|'
   check "codex update runs" contains "$(cx)" "update|"
   check "sync runs install.sh --links-only" test "$(steps)" = "install --links-only"
   check "startup prompt is passed" contains "$(tm)" "# Session Startup"
   check "prompt has no ~/.claude/sessions left" lacks "$(tm)" '.claude/sessions'
-  check "prompt points at the state session dir" contains "$(tm)" "> $STATE/session/.rename-request"
+  request=$(tm | sed -n 's/^new-session|.*|env|CDX_RENAME_REQUEST=\([^|]*\)|.*/\1/p')
+  check "the request file is in the state session dir" matches "$request" "^$STATE/session/\.rename-request\.[a-zA-Z0-9]{6}$"
+  check "prompt points at the request file" contains "$(tm)" "f=$request; echo 'feature-slug-here' > \"\${CDX_RENAME_REQUEST:-\$f}\""
   check "session dir created" test -d "$STATE/session"
   check "spend status queued with the state dir" contains "$(tm)" "--state $STATE --install-tmux"
 
@@ -140,10 +142,10 @@ suite() {
 
   new_case
   MNEMOSYNE_CODEX_STATE="$TMP/$SH_NAME-$CASE/st ate & 'q'" run "" -n
-  quoted=$(tm | sed -n "s/^echo 'feature-slug-here' > //p" | head -n1)
+  quoted=$(tm | sed -n "s/^f=\(.*\); echo 'feature-slug-here' > .*/\1/p" | head -n1)
   eval "resolved=$quoted"
-  check "a state dir with spaces and quotes is shell-quoted" test "$resolved" = \
-    "$TMP/$SH_NAME-$CASE/st ate & 'q'/session/.rename-request"
+  check "a state dir with spaces and quotes is shell-quoted" matches "${resolved%??????}" \
+    "/st ate & 'q'/session/\\.rename-request\\.$"
 
   new_case
   CDX_MODEL=foo-model CDX_EFFORT=high CDX_COMPACT_WINDOW=123 CDX_NO_UPDATE=1 run "" fix the bug
@@ -253,7 +255,7 @@ S
 
   new_case
   STUB_TMUX_HAS= TMUX=/x/sock,1,0 run "" -n
-  check "inside tmux the session is created detached" matches "$(tm)" '^new-session\|-s\|cdx-myproj-[0-9]{4}\|-d\|codex\|'
+  check "inside tmux the session is created detached" matches "$(tm)" '^new-session\|-s\|cdx-myproj-[0-9]{4}\|-d\|env\|CDX_RENAME_REQUEST=[^|]*\|codex\|'
   check "inside tmux the client switches to it" matches "$(tm)" '^switch-client\|-t\|=cdx-myproj-[0-9]{4}\|'
 
   new_case
@@ -364,17 +366,21 @@ S
     "$(printf '%s\n%s' "$CODEX_SRC" "$(cd -P "$CODEX_SRC/../.." && pwd -P)")"
 
   new_case
-  mkdir -p "$STATE/session"; echo secret >"$LOGD/secret"
-  STUB_TMUX_HAS=cdx-w1 in_shell '_cdx_start_rename_watcher cdx-w1'
-  sleep 1; echo "my slug" >"$STATE/session/.rename-request"
+  STUB_TMUX_HAS=cdx-w1 in_shell '_cdx_start_rename_watcher cdx-w1; echo "$_CDX_RENAME_REQUEST" >"$LOGD/request"'
+  request=$(cat "$LOGD/request")
+  sleep 1; : >"$request"
+  sleep 3
+  check "watcher leaves an unwritten request" test -e "$request"
+  echo "my slug" >"$request"
   sleep 4
   check "watcher renames via the exact target" contains "$(tm)" "rename-session|-t|=cdx-w1|cdx-my-slug|"
-  check "watcher consumes the request" test ! -e "$STATE/session/.rename-request"
+  check "watcher consumes the request" test ! -e "$request"
 
   new_case
-  mkdir -p "$STATE/session"; echo secret >"$LOGD/secret"
-  STUB_TMUX_HAS=cdx-w2 in_shell '_cdx_start_rename_watcher cdx-w2'
-  sleep 1; ln -s "$LOGD/secret" "$STATE/session/.rename-request"
+  echo secret >"$LOGD/secret"
+  STUB_TMUX_HAS=cdx-w2 in_shell '_cdx_start_rename_watcher cdx-w2; echo "$_CDX_RENAME_REQUEST" >"$LOGD/request"'
+  request=$(cat "$LOGD/request")
+  sleep 1; ln -s "$LOGD/secret" "$request"
   sleep 4
   check "watcher never follows a linked request" lacks "$(tm)" "rename-session"
 }

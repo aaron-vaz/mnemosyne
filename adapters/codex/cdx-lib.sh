@@ -287,24 +287,35 @@ for path in files[:200]:
 
 _cdx_has_tmux() { command -v tmux >/dev/null 2>&1; }
 
-_cdx_rename_file() { printf '%s/session/.rename-request' "$(_cdx_state)"; }
+# Sets _CDX_RENAME_REQUEST to an unused path for one launch: a shared one let any session's watcher
+# take another's name. The file is flat in the session dir, which the sandbox can write, so there is
+# no directory to swap for a link, and it is not left there empty.
+_cdx_new_rename_request() {
+    local session_dir
+    session_dir="$(_cdx_state)/session"
+    mkdir -p "$session_dir"
+    _CDX_RENAME_REQUEST=$(mktemp "$session_dir/.rename-request.XXXXXX") || return 1
+    rm -f "$_CDX_RENAME_REQUEST"
+}
 
-# Renames the tmux session when the request file is written. The sandbox can write that file, so a
+# Renames the tmux session when its request file is written. The sandbox can write that file, so a
 # link is never followed. Targets are "=name": a bare name prefix-matches, so an ended session's
 # watcher would rename another whose name starts with it.
 _cdx_start_rename_watcher() {
     local watch_name="$1" rename_file
+    _CDX_RENAME_REQUEST=""
     _cdx_has_tmux || return 0
-    rename_file=$(_cdx_rename_file)
-    mkdir -p "$(dirname "$rename_file")"
-    rm -f "$rename_file" 2>/dev/null
+    _cdx_new_rename_request || return 0
+    rename_file="$_CDX_RENAME_REQUEST"
     {
         local new_name
+        trap 'rm -f "$rename_file"; exit 0' HUP TERM
         sleep 2
         while tmux has-session -t "=$watch_name" 2>/dev/null; do
             if [[ -L "$rename_file" ]]; then
                 rm -f "$rename_file"
-            elif [[ -f "$rename_file" ]]; then
+            # Not yet written: the shell creates the file before it fills it.
+            elif [[ -f "$rename_file" && -s "$rename_file" ]]; then
                 new_name=$(tr -d '\n' < "$rename_file" | LC_ALL=C sed 's/[^a-zA-Z0-9_-]/-/g' | head -c 40)
                 rm -f "$rename_file"
                 if [[ -n "$new_name" ]]; then
@@ -314,19 +325,30 @@ _cdx_start_rename_watcher() {
             fi
             sleep 2
         done
+        rm -f "$rename_file"
     } >/dev/null 2>&1 &
     disown 2>/dev/null || true
 }
 
-# The shared session-start prompt, with its session dir pointed at the cdx one.
-_cdx_startup_prompt() {
-    local session_dir
-    session_dir="$(_cdx_state)/session"
-    if [[ "$session_dir" == *[!a-zA-Z0-9/._-]* ]]; then
-        session_dir="'$(printf '%s' "$session_dir" | sed "s/'/'\\\\''/g")'"
+# $1 as one word of a shell command.
+_cdx_shell_word() {
+    if [[ "$1" == *[!a-zA-Z0-9/._-]* ]]; then
+        printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+    else
+        printf '%s' "$1"
     fi
-    session_dir=$(printf '%s' "$session_dir" | sed 's/[\\&|]/\\&/g')
-    sed "s|~/\.claude/sessions|$session_dir|g" "$1"
+}
+
+_cdx_sed_replacement() { printf '%s' "$1" | sed 's/[\\&|]/\\&/g'; }
+
+# The shared session-start prompt, with its session dir pointed at the cdx one, and its rename command
+# at this launch's request file. The variable comes first: a resumed transcript holds an older path.
+_cdx_startup_prompt() {
+    local request session_dir
+    request=$(_cdx_sed_replacement "$(_cdx_shell_word "$_CDX_RENAME_REQUEST")")
+    session_dir=$(_cdx_sed_replacement "$(_cdx_shell_word "$(_cdx_state)/session")")
+    sed -e "s|^\(.*\)> ~/\.claude/sessions/\.rename-request$|f=$request; \\1> \"\${CDX_RENAME_REQUEST:-\$f}\"|" \
+        -e "s|~/\.claude/sessions|$session_dir|g" "$1"
 }
 
 _cdx_spend_install_command() {
@@ -383,17 +405,26 @@ _cdx_start_new() {
     startup_file="${CDX_STARTUP_FILE:-$(_cdx_root)/adapters/claude/startup/session-start.md}"
     _cdx_start_rename_watcher "$session_name"
     if _cdx_has_tmux && [[ -f "$startup_file" ]]; then
-        _cdx_new_tmux_session "$session_name" "${_CDX_CMD[@]}" "$(_cdx_startup_prompt "$startup_file")"
+        _cdx_new_watched_session "$session_name" "${_CDX_CMD[@]}" "$(_cdx_startup_prompt "$startup_file")"
     else
-        _cdx_new_tmux_session "$session_name" "${_CDX_CMD[@]}"
+        _cdx_new_watched_session "$session_name" "${_CDX_CMD[@]}"
     fi
+}
+
+# _cdx_new_tmux_session, with the watcher's request file in the environment of the command. "env",
+# because an export does not reach a tmux server that is already running.
+_cdx_new_watched_session() {
+    local session_name="$1"
+    shift
+    [[ -z "$_CDX_RENAME_REQUEST" ]] || set -- env "CDX_RENAME_REQUEST=$_CDX_RENAME_REQUEST" "$@"
+    _cdx_new_tmux_session "$session_name" "$@"
 }
 
 _cdx_resume() {
     local session_name="$1"
     shift
     _cdx_start_rename_watcher "$session_name"
-    _cdx_new_tmux_session "$session_name" "${_CDX_CMD[@]}" resume "$@"
+    _cdx_new_watched_session "$session_name" "${_CDX_CMD[@]}" resume "$@"
 }
 
 _cdx_attach() {
