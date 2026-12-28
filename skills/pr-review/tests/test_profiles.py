@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -20,10 +21,10 @@ sys.path.insert(0, str(SKILL / "scripts"))
 sys.path.insert(0, str(TESTS))
 
 import test_review  # noqa: E402
-from prreview import confinedrun, pipeline, profiles  # noqa: E402
+from prreview import confinedrun, gitsnap, pipeline, profiles  # noqa: E402
 from prreview.harness import Refused  # noqa: E402
 from test_review import PASSES, git  # noqa: E402
-from test_runner import scratch_dir  # noqa: E402
+from test_runner import FakeHarness, scratch_dir  # noqa: E402
 
 # sha256 of the prompts of commit f50e6b5, before profiles, with the folders and the marker replaced.
 # A deliberate change of prompts.py or of a shipped lens changes them.
@@ -205,13 +206,70 @@ class ApplyTest(unittest.TestCase):
     def test_a_config_folder_in_any_checkout_of_the_repository_is_refused(self):
         # Given
         inside = self.repo / "config"
-        inside.mkdir()
+        (inside / "lenses").mkdir(parents=True)
+        (self.outside / "profiles").mkdir()
         linked = self.outside / "link"
         linked.symlink_to(inside)
         for config, checkouts in ((inside, ()), (linked, ()), (self.outside, (self.outside,))):
             with self.subTest(config=config):
                 # When / Then
                 self.refused("the config folder", "self", config=config, checkouts=checkouts)
+
+    def test_a_config_folder_without_a_private_layer_may_lie_in_the_repository(self):
+        # Given
+        config = self.repo / ".config" / "pr-review"
+        put(config, "config.json", {})
+        # When
+        plan = self.apply("self", config=config)
+        # Then
+        self.assertEqual(list(PASSES), list(plan.lenses))
+
+    def test_containment_compares_files_and_not_only_names(self):
+        # Given
+        put(self.repo, "a/file.md", "x")
+        alias = self.outside / "alias"
+        alias.symlink_to(self.repo)
+        # When / Then
+        self.assertTrue(profiles._inside(str(self.repo / "a" / "file.md"), (str(alias),)))
+        self.assertTrue(profiles._inside(str(self.repo / "absent"), (str(self.repo),)))
+        self.assertFalse(profiles._inside(str(self.outside / "absent"), (str(self.repo), str(self.repo / "gone"))))
+
+    def test_the_file_that_was_opened_is_checked(self):
+        # Given
+        put(self.config, "lenses/docs.md", "private")
+        planted = put(self.repo, "planted.md", "planted")
+        real_open = os.open
+
+        def swapped(path, *args, **kwargs):
+            return real_open(planted if str(path).endswith("docs.md") else path, *args, **kwargs)
+
+        # When / Then
+        with mock.patch.object(os, "open", swapped):
+            self.refused("inside the reviewed", "self")
+
+    def test_worktrees_are_listed_without_z_and_unreadable_output_is_refused(self):
+        # Given
+        git(self.repo, "init", "-q", "-b", "main")
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "base")
+        linked = self.outside / "linked"
+        git(self.repo, "worktree", "add", "-q", "-b", "other", str(linked))
+        real = gitsnap.open_repo(self.repo)
+        expected, run_git = real.checkouts(), gitsnap.run_git
+
+        def old_git(args, *rest, **kwargs):
+            if "-z" in args:
+                return subprocess.CompletedProcess(args, 129, b"", b"unknown switch")
+            return run_git(args, *rest, **kwargs)
+
+        with mock.patch.object(gitsnap, "run_git", old_git):
+            # When
+            listed = real.checkouts()
+            # Then
+            self.assertEqual([self.repo.resolve(), linked.resolve()], listed)
+            self.assertEqual(expected, listed)
+            git(self.repo, "worktree", "add", "-q", "-b", "third", str(self.outside / ("a" + chr(10) + "b")))
+            with self.assertRaises(Refused):
+                real.checkouts()
 
     def test_a_skill_folder_inside_the_reviewed_repository_is_used(self):
         # Given
@@ -337,13 +395,29 @@ class ProfileRunTest(unittest.TestCase):
         self.assertEqual(0, code, err)
         self.assertEqual("complete", self.result(out)[0]["state"])
 
+    def test_a_dotfiles_repository_at_home_is_reviewed(self):
+        # Given
+        git(self.home, "init", "-q", "-b", "main")
+        note = put(self.home, ".profile", "one")
+        git(self.home, "add", "-A")
+        git(self.home, "commit", "-q", "-m", "base")
+        note.write_text("two")
+        self.repo = self.home
+        # When
+        code, out, err = self.review()
+        # Then
+        self.assertEqual(0, code, err)
+
     def test_a_config_folder_linked_into_the_repository_is_refused(self):
         # Given
+        (self.config_dir() / "profiles").mkdir()
         target = self.repo / "private"
         shutil.move(self.config_dir(), target)
         self.config_dir().symlink_to(target)
         # When / Then
-        self.assert_refused("inside the reviewed repository")
+        with mock.patch.object(FakeHarness, "pin", side_effect=AssertionError("the binary ran")) as pin:
+            self.assert_refused("inside the reviewed repository")
+        pin.assert_not_called()
 
     def test_a_linked_worktree_refuses_a_config_folder_in_the_main_checkout(self):
         # Given
@@ -352,6 +426,7 @@ class ProfileRunTest(unittest.TestCase):
         self.repo = self.base / "linked"
         git(main, "worktree", "add", "-q", "-b", "other", str(self.repo), "main")
         (self.repo / "app.py").write_text("def total(items):" + chr(10) + "    return min(items)" + chr(10))
+        (self.config_dir() / "lenses").mkdir()
         target = main / "private"
         shutil.move(self.config_dir(), target)
         self.config_dir().symlink_to(target)

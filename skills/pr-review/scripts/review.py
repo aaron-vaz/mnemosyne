@@ -254,6 +254,17 @@ def run(argv: list[str] | None = None, *, adapter=None, upstream: str | None = N
     try:
         confinedrun.preflight()
         plan = pipeline.load(skill_dir)
+        # the private layer is checked before the config is read: claude_bin from it is executed
+        real = None
+        if args.command != "canary":
+            real = gitsnap.open_repo(Path(args.repo))
+            plan = profiles.apply(
+                plan, profiles.DEFAULT if args.profile is None else args.profile, skill_dir,
+                (home or Path.home()) / configuration.CONFIG_DIR, (real.top, real.git_dir, real.common_dir),
+                real.checkouts(),
+            )
+        elif args.profile is not None:
+            raise Refused("canary takes no --profile")
         settings = configuration.load(os.environ if env is None else env, home or Path.home())
         token = configuration.load_token(settings)
         hidden.append(token)
@@ -261,17 +272,9 @@ def run(argv: list[str] | None = None, *, adapter=None, upstream: str | None = N
         pin = adapter.pin(settings)
         check = canary or _load_canary()
         if args.command == "canary":
-            if args.profile is not None:
-                raise Refused("canary takes no --profile")
             return _canary_only(plan, args, settings, token, adapter, pin, check, upstream, hidden)
 
-        real = gitsnap.open_repo(Path(args.repo))
         out = _check_out(args.out, real) if args.out else None
-        plan = profiles.apply(
-            plan, profiles.DEFAULT if args.profile is None else args.profile, skill_dir,
-            (home or Path.home()) / configuration.CONFIG_DIR, (real.top, real.git_dir, real.common_dir),
-            real.checkouts(),
-        )
         key = record.repo_key(real.top)
         repo_lock = record.lock_repo(settings.state_dir, key)
     # nothing is recorded yet, and an unforeseen error must not show a secret in a traceback

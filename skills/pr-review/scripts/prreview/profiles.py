@@ -34,26 +34,46 @@ class _Root:
     forbidden: tuple | None = None
 
 
+def _identity(path) -> tuple | None:
+    try:
+        info = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return info.st_dev, info.st_ino
+
+
 def _inside(path: str, folders) -> bool:
-    return any(Path(path).is_relative_to(folder) for folder in folders)
+    """By name, which also covers paths that do not exist, and by file identity: a case-insensitive disk or a bind
+    mount gives one folder two names."""
+    if any(Path(path).is_relative_to(folder) for folder in folders):
+        return True
+    identities = {_identity(folder) for folder in folders} - {None}
+    return any(_identity(part) in identities for part in (Path(path), *Path(path).parents))
 
 
 def _resolved(folders) -> tuple:
     return tuple(os.path.realpath(folder) for folder in folders)
 
 
+def _contain(root: _Root, path: Path, real: str) -> None:
+    if root.forbidden is None:
+        return
+    if _inside(real, root.forbidden):
+        raise Refused(f"{path} is inside the reviewed repository")
+    if not _inside(real, [os.path.realpath(root.path)]):
+        raise Refused(f"{path} leads out of {root.path}")
+
+
 def _read(root: _Root, relative: str, limit: int) -> str:
     path = root.path / relative
     real = os.path.realpath(path)
-    if root.forbidden is not None:
-        if _inside(real, root.forbidden):
-            raise Refused(f"{path} is inside the reviewed repository")
-        if not _inside(real, [os.path.realpath(root.path)]):
-            raise Refused(f"{path} leads out of {root.path}")
+    _contain(root, path, real)
     try:
         # nonblocking: a FIFO would otherwise wait for a writer
         descriptor = os.open(real, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         with os.fdopen(descriptor, "rb") as source:
+            # what was opened, not what the name led to before: a parent folder can be swapped in between
+            _contain(root, path, os.readlink(f"/proc/self/fd/{source.fileno()}"))
             if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
                 raise Refused(f"{path} is not a regular file")
             raw = source.read(limit + 1)
@@ -109,7 +129,9 @@ def apply(plan: pipeline.Pipeline, name: str, skill_dir: Path, config_dir: Path,
         raise Refused(f"not a profile name: {name!r}")
     shipped = _Root(Path(skill_dir))
     private = _Root(Path(config_dir), _resolved([*repo_dirs, *checkouts]))
-    if _inside(os.path.realpath(private.path), private.forbidden):
+    # a repository that only holds the folder, such as dotfiles at $HOME, is fine while nothing would be read
+    layered = any(os.path.lexists(private.path / folder) for folder in ("profiles", "lenses"))
+    if layered and _inside(os.path.realpath(private.path), private.forbidden):
         raise Refused(f"the config folder {private.path} is inside the reviewed repository")
 
     relative = f"profiles/{name}.json"

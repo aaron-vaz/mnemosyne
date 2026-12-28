@@ -7,7 +7,7 @@ description: Use only when the user asks to run pr-review or a sandboxed multi-p
 
 A script reviews the local diff in separate sandboxed `claude -p` processes. You start it and show its report. You do not review.
 
-It costs money: up to six passes at the per-pass budget (default 1.00 USD each), plus a canary (two short runs) for each new CLI version.
+It costs money: up to six passes at the per-pass budget (default 1.00 USD each), plus a canary (two short runs) for each new CLI version. A private profile in `~/.config/pr-review/` sets its own pass count and `budget_usd`, without a cap, so a run with one can cost more.
 
 ## Setup
 

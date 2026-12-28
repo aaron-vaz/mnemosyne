@@ -76,6 +76,9 @@ def split_z(output: bytes) -> list[bytes]:
     return [item for item in output.split(b"\0") if item]
 
 
+_WORKTREE_LABELS = ("HEAD", "branch", "bare", "detached", "locked", "prunable")
+
+
 @dataclass
 class RealRepo:
     top: Path
@@ -93,8 +96,24 @@ class RealRepo:
 
     def checkouts(self) -> list[Path]:
         """Every working tree of the repository, the main one and the linked ones."""
-        listed = self.query("worktree", "list", "--porcelain", "-z")
-        return [Path(line.removeprefix("worktree ")) for line in listed.split("\0") if line.startswith("worktree ")]
+        command = ["worktree", "list", "--porcelain"]
+        done = run_git([*command, "-z"], base_env(), self.top, check=False)
+        separator = "\0"
+        # -z needs git 2.36
+        if done.returncode != 0:
+            done, separator = run_git(command, base_env(), self.top), "\n"
+        paths, start = [], True
+        for line in os.fsdecode(done.stdout).rstrip(separator).split(separator):
+            label, _, value = line.partition(" ")
+            if start and label == "worktree" and os.path.isabs(value):
+                paths.append(Path(value))
+            # a line break in a path ends up here without -z
+            elif line and (start or label not in _WORKTREE_LABELS):
+                raise Refused("cannot read the list of worktrees")
+            start = not line
+        if not paths:
+            raise Refused("cannot read the list of worktrees")
+        return paths
 
     def commit_of(self, ref: str) -> str:
         return self.query("rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}", check=False)
