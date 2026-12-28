@@ -109,6 +109,9 @@ def apply(plan: pipeline.Pipeline, name: str, skill_dir: Path, config_dir: Path,
     private = _Root(Path(config_dir), _resolved([*repo_dirs, *checkouts]))
     if _inside(os.path.realpath(private.path), private.forbidden):
         raise Refused(f"the config folder {private.path} is inside the reviewed repository")
+    # not only its files: without a shipped profile or lens, pipeline.json would still come from there
+    if _inside(os.path.realpath(shipped.path), shipped.forbidden):
+        raise Refused(f"the skill folder {shipped.path} is inside the reviewed repository")
 
     relative = f"profiles/{name}.json"
     home = _find(private, shipped, relative)
