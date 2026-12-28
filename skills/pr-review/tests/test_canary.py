@@ -42,6 +42,12 @@ class ChangedFlagHarness(FakeHarness):
         return [argv[0], "--another-flag", *argv[1:]], env
 
 
+class ChangedValueHarness(FakeHarness):
+    def build_command(self, pin, spec):
+        argv, env = super().build_command(pin, spec)
+        return argv, {**env, "ENABLE_TOOL_SEARCH": "true"}
+
+
 class CanaryTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -128,17 +134,18 @@ class CanaryTest(unittest.TestCase):
         self.assertFalse(second["cached"])
         self.assertNotEqual(second["key"], first["key"])
 
-    def test_a_changed_flag_or_binary_changes_the_key(self):
+    def test_a_changed_flag_environment_value_or_binary_changes_the_key(self):
         # Given
         before = canary.cache_key(self.adapter, self.pin)
 
         # When
         flagged = canary.cache_key(ChangedFlagHarness(self.pin.binary), self.pin)
+        valued = canary.cache_key(ChangedValueHarness(self.pin.binary), self.pin)
         os.utime(self.pin.binary, ns=(1, 1))
         touched = canary.cache_key(self.adapter, self.pin)
 
         # Then
-        self.assertEqual(len({before, flagged, touched}), 3)
+        self.assertEqual(len({before, flagged, valued, touched}), 4)
 
     def test_the_canary_runs_the_command_of_a_real_pass(self):
         # Given

@@ -67,7 +67,7 @@ def cache_key(adapter: Adapter, pin: Pin) -> str:
     info = binary.stat()
     identity = {
         "adapter": adapter.name, "version": pin.version, "binary": [str(binary), info.st_size, info.st_mtime_ns],
-        "schema": SCHEMA, "argv": argv, "env": sorted(env),
+        "schema": SCHEMA, "argv": argv, "env": sorted(env.items()),
     }
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
