@@ -10,6 +10,7 @@ import re
 import shutil
 import stat
 import subprocess
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -112,7 +113,9 @@ def open_repo(path: Path) -> RealRepo:
     object_format = query(top, "rev-parse", "--show-object-format")
     settings = {}
     for key in INERT_SETTINGS:
-        value = read_setting(top, "--get", key)
+        # --type=bool: a bare "ignorecase" line is true, and every spelling of true becomes "true"
+        kind = ["--type=bool"] if key == "core.ignorecase" else []
+        value = read_setting(top, *kind, "--get", key)
         if value:
             settings[key] = value
     return RealRepo(top, git_dir, common_dir, object_format, settings, _excludes_file(top))
@@ -296,6 +299,39 @@ def _at_or_below(path: bytes, roots: set[bytes]) -> bool:
     return any(b"/".join(parts[:depth]) in roots for depth in range(1, len(parts) + 1))
 
 
+def _fold(path: bytes) -> str:
+    """Folds more than a file system does: a wrong match only leaves a path unread."""
+    name = unicodedata.normalize("NFD", os.fsdecode(path))
+    return unicodedata.normalize("NFD", name.upper().casefold())
+
+
+def _identity(path: bytes) -> tuple[int, int] | None:
+    try:
+        found = os.lstat(path)
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
+
+
+def _respelled(root: bytes, paths: list[bytes], occupied: set[bytes]) -> list[bytes]:
+    """The other spellings, among these paths and their parents, of what occupies a flagged path.
+    Identity covers a file system whose folding _fold does not know."""
+    if not occupied:
+        return []
+    folded = {_fold(path) for path in occupied}
+    identities = {_identity(os.path.join(root, path)) for path in occupied} - {None}
+    prefixes = {}
+    for path in paths:
+        parts = path.rstrip(b"/").split(b"/")
+        prefixes.update(dict.fromkeys(b"/".join(parts[:depth]) for depth in range(1, len(parts) + 1)))
+    return [
+        prefix
+        for prefix in prefixes
+        if prefix not in occupied
+        and (_fold(prefix) in folded or _identity(os.path.join(root, prefix)) in identities)
+    ]
+
+
 def _clear_hiding_bits(shadow: Shadow, flags: dict, occupied: dict) -> list[bytes]:
     """Clears the bits of the flagged files, so that changed ones can be found. Returns their paths."""
     assumed = [path for path, (bit, _) in flags.items() if bit]
@@ -393,14 +429,24 @@ def snapshot(real: RealRepo, shadow: Shadow, head_sha: str) -> Snapshot:
     local_edits += [found for path, found in occupied.items() if found != path]
     local_edits = list(dict.fromkeys(local_edits))
 
-    excluded = list(dict.fromkeys([path for _, path in present] + list(occupied.values())))
-    excluded_set = set(excluded)
     others = split_z(shadow.out("ls-files", "-o", "--exclude-standard", "-z"))
+    ignorecase = real.settings.get("core.ignorecase") == "true"
+    respelled = []
+    if ignorecase:
+        tracked = split_z(shadow.out("ls-files", "-z"))
+        respelled = _respelled(root, others + tracked, set(occupied.values()))
+        local_edits += [path for path in respelled if path not in local_edits]
+
+    excluded = list(dict.fromkeys([path for _, path in present] + list(occupied.values()) + respelled))
+    excluded_set = set(excluded)
     others = [path for path in others if not _at_or_below(path, excluded_set)]
     embedded = [path.rstrip(b"/") for path in others if path.endswith(b"/")]
     untracked = [path for path in others if not path.endswith(b"/")]
 
-    pathspecs = [b"."] + [b":(exclude,literal)" + path for path in excluded + embedded]
+    # ls-files may spell a folder as the index does, not as the disk does, so icase is needed. An
+    # icase exclude does not stop add from updating a tracked file, so the literal one stays.
+    magics = [b":(exclude,literal)"] + ([b":(exclude,literal,icase)"] if ignorecase else [])
+    pathspecs = [b"."] + [magic + path for magic in magics for path in excluded + embedded]
     added = shadow.git("add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul", data=_nul(pathspecs))
     warnings = [
         line

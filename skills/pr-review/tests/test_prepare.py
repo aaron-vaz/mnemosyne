@@ -15,7 +15,7 @@ from unittest import mock
 SKILL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL / "scripts"))
 
-from prreview import basedocs, prepare, prescan, report, results  # noqa: E402
+from prreview import basedocs, gitsnap, prepare, prescan, report, results  # noqa: E402
 
 PIPELINE = json.loads((SKILL / "pipeline.json").read_text())
 RULES = json.loads((SKILL / "prescan.json").read_text())
@@ -274,6 +274,149 @@ class SnapshotTest(RepoCase):
                     self.assertIn("vendor/sub", unread)
                     self.assert_nothing_read(prepared, secret.encode())
                     self.assertEqual(before, self.git_state())
+
+    def run_case_insensitive(self) -> dict:
+        """No casefold mount here: only what gitsnap asks the file system ignores case, git itself does not."""
+        def resolve(path):
+            real = Path(os.fsdecode(path))
+            if not real.is_relative_to(self.repo) or ".git" in real.parts:
+                return path
+            found = self.repo
+            for part in real.relative_to(self.repo).parts:
+                step = found / part
+                if not os.path.lexists(step) and found.is_dir():
+                    step = next((found / name for name in os.listdir(found) if name.casefold() == part.casefold()), step)
+                found = step
+            return os.fsencode(found) if isinstance(path, bytes) else str(found)
+
+        fake = mock.MagicMock(wraps=os)
+        fake.lstat = lambda path: os.lstat(resolve(path))
+        fake.stat = lambda path: os.stat(resolve(path))
+        fake.fsencode, fake.fsdecode, fake.environ = os.fsencode, os.fsdecode, os.environ
+        fake.path = mock.MagicMock(wraps=os.path)
+        fake.path.join = os.path.join
+        for name in ("isdir", "islink", "lexists"):
+            setattr(fake.path, name, lambda path, check=getattr(os.path, name): check(resolve(path)))
+        with mock.patch.object(gitsnap, "os", fake):
+            return self.run_prepare()
+
+    def test_case_insensitive_work_tree_reads_nothing_that_replaced_a_flagged_path(self) -> None:
+        secret = "local-password"
+        inner = self.tmp / "inner"
+        self.git("init", "-q", str(inner), cwd=self.tmp)
+        self.put("x.py", "x\n", root=inner)
+        self.git("add", "-A", cwd=inner)
+        self.git("commit", "-qm", "inner", cwd=inner)
+        # flagged path, what the disk has instead under another spelling
+        cases = {
+            "file-to-dir": ("Conf", "conf/secret"),
+            "link-to-dir": ("Conf", "conf/secret"),
+            "parent-to-file": ("Conf/p", "conf"),
+            "parent-to-link": ("Conf/p", "conf"),
+            "submodule-to-file": ("Conf", "conf"),
+            "submodule-to-link": ("Conf", "conf"),
+            "non-ascii-dir": ("\xc9.env", "\xe9.env/secret"),
+            "non-ascii-rename": ("\xc9.env", "\xe9.env"),
+            "non-ascii-parent": ("\xc9/p", "\xe9"),
+            "kelvin-dir": ("kube", "\N{KELVIN SIGN}ube/secret"),
+        }
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            for kind, (flagged, local) in cases.items():
+                with self.subTest(flag=flag, kind=kind):
+                    # Given
+                    shutil.rmtree(self.repo, True)
+                    added_later = kind.startswith(("link", "submodule"))
+                    self.init({"a.py": "one\n"} if added_later else {"a.py": "one\n", flagged: "base\n"})
+                    if added_later:
+                        self.git("checkout", "-q", "main")
+                        if kind.startswith("link"):
+                            (self.repo / flagged).symlink_to("shared")
+                        else:
+                            self.git("submodule", "add", "-q", str(inner), flagged)
+                        self.commit("add")
+                        self.git("checkout", "-qB", "feature")
+                    self.git("config", "core.ignorecase", "true")
+                    self.git("update-index", flag, flagged)
+                    top = self.repo / flagged.split("/")[0]
+                    if top.is_dir() and not top.is_symlink():
+                        shutil.rmtree(top)
+                    else:
+                        top.unlink()
+                    if kind.endswith("link") and not kind.startswith("link"):
+                        (self.repo / local).symlink_to(f"../{secret}")
+                    else:
+                        self.put(local, secret)
+                    self.put("a.py", "two\n")
+                    before = self.git_state()
+
+                    # When
+                    prepared = self.run_case_insensitive()
+
+                    # Then
+                    self.assertEqual({"a.py"}, self.paths(prepared))
+                    self.assertEqual([], prepared["untracked"])
+                    self.assertTrue(prepared["not_read"])
+                    self.assert_nothing_read(prepared, secret.encode())
+                    self.assertEqual(before, self.git_state())
+
+    def test_case_insensitive_work_tree_keeps_the_index_of_a_tracked_case_variant(self) -> None:
+        # Given
+        self.init({"a.py": "one\n"})
+        oid = self.git("rev-parse", "HEAD:a.py").strip()
+        self.git("update-index", "--add", "--cacheinfo", f"100644,{oid},conf/p")
+        self.git("commit", "-qm", "variant")
+        self.git("update-index", "--add", "--cacheinfo", f"100644,{oid},Conf")
+        tree = self.git("write-tree").strip()
+        self.git("update-ref", "HEAD", self.git("commit-tree", tree, "-p", "HEAD", "-m", "both").strip())
+        self.git("branch", "-f", "main")
+        # any true value of the setting counts
+        self.git("config", "core.ignorecase", "yes")
+        self.git("update-index", "--skip-worktree", "Conf")
+        self.put("conf/p", "local-password")
+        self.put("a.py", "two\n")
+
+        # When
+        prepared = self.run_case_insensitive()
+
+        # Then
+        self.assertEqual({"a.py"}, self.paths(prepared))
+        self.assertIn("conf", {row["path"] for row in prepared["not_read"]})
+        self.assert_nothing_read(prepared, b"local-password")
+
+    def test_case_insensitive_work_tree_with_a_respelled_parent_folder(self) -> None:
+        # Given
+        self.init({"a.py": "one\n", "Dir/conf": "base\n", "Dir/t": "t\n"})
+        self.git("config", "core.ignorecase", "true")
+        self.git("update-index", "--skip-worktree", "Dir/conf")
+        (self.repo / "Dir" / "conf").unlink()
+        (self.repo / "Dir").rename(self.repo / "dir")
+        self.put("dir/conf/secret", "local-password")
+
+        # When
+        prepared = self.run_case_insensitive()
+
+        # Then
+        self.assert_nothing_read(prepared, b"local-password")
+
+    def test_only_what_stands_at_a_flagged_path_is_left_out(self) -> None:
+        for ignorecase, flagged, local in (
+            ("true", "Conf/p", "Conf/new"),
+            ("true", "Conf", "confx"),
+            ("false", "Conf", "conf/new"),
+        ):
+            with self.subTest(ignorecase=ignorecase, flagged=flagged):
+                # Given
+                shutil.rmtree(self.repo, True)
+                self.init({"a.py": "one\n", flagged: "base\n"})
+                self.git("config", "core.ignorecase", ignorecase)
+                self.git("update-index", "--skip-worktree", flagged)
+                self.put(local, "new\n")
+
+                # When
+                prepared = self.run_prepare()
+
+                # Then
+                self.assertEqual({local}, self.paths(prepared))
 
     def test_blame_reads_no_mailmap_from_the_work_tree(self) -> None:
         for flag in ("--assume-unchanged", "--skip-worktree"):
