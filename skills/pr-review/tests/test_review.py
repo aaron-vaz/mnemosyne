@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import contextlib
+import faulthandler
 import io
 import json
 import os
+import select
 import shutil
 import signal
 import subprocess
@@ -25,7 +27,7 @@ sys.path.insert(0, str(TESTS))
 
 import review  # noqa: E402
 from fake_upstream import FakeUpstream  # noqa: E402
-from prreview import record  # noqa: E402
+from prreview import confinedrun, record  # noqa: E402
 from prreview.evalkit import linux_sandbox  # noqa: E402
 from test_runner import TOKEN, FakeHarness, scratch_dir  # noqa: E402
 
@@ -99,6 +101,8 @@ class ReviewTest(unittest.TestCase):
         config.write_text(json.dumps({
             "claude_bin": str(self.binary), "token_file": str(self.token_file), "state_dir": str(self.state),
             "runs_root": str(self.runs), "timeout_s": 60,
+            # the barrier and signal tests need all passes at once
+            "max_parallel": len(PASSES),
         }))
         self.upstream = FakeUpstream(TOKEN).__enter__()
         self.addCleanup(self.upstream.__exit__)
@@ -113,8 +117,12 @@ class ReviewTest(unittest.TestCase):
         self.binary.write_text(source + "\n" + reviewer)
         self.binary.chmod(0o755)
 
-    def make_repo(self) -> Path:
-        repo = self.base / "repo"
+    def configure(self, **settings) -> None:
+        config = self.home / ".config" / "pr-review" / "config.json"
+        config.write_text(json.dumps({**json.loads(config.read_text()), **settings}))
+
+    def make_repo(self, name: str = "repo") -> Path:
+        repo = self.base / name
         repo.mkdir()
         git(repo, "init", "-q", "-b", "main")
         (repo / "app.py").write_text("def total(items):\n    return sum(items)\n")
@@ -440,11 +448,14 @@ class ReviewTest(unittest.TestCase):
         unknown = run_with({"main": row, "other": {"lenses": ["absent"]}})
         bad_name = run_with({"main": row, "../other": row})
         no_main = run_with({"other": row})
+        config["max_parallel"] = 0
+        no_slot = run_with({"main": row})
+        config["max_parallel"] = 3
         requests = self.requested_passes()
         added = run_with({"main": {"lenses": ["main"]}, "extra": row})
 
         # Then
-        self.assertEqual([2, 2, 2], [unknown[0], bad_name[0], no_main[0]])
+        self.assertEqual([2, 2, 2, 2], [unknown[0], bad_name[0], no_main[0], no_slot[0]])
         self.assertEqual(0, requests)
         self.assertEqual(0, added[0], added[2])
         self.assertEqual(["main", "extra"], [p["name"] for p in self.result(added[1])[0]["passes"]])
@@ -465,14 +476,18 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(2, done.returncode, done.stderr)
         self.assertIn("is a script", done.stderr)
 
-    def start_driver(self) -> tuple[subprocess.Popen, set[int]]:
+    def spawn_driver(self, repo: Path) -> subprocess.Popen:
         process = subprocess.Popen(
             ["/usr/bin/python3", "-B", str(TESTS / "review_driver.py"), str(self.binary), self.upstream.url,
-             str(self.home), "--repo", str(self.repo), "--base", "main"],
+             str(self.home), "--repo", str(repo), "--base", "main"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
         )
         self.addCleanup(process.communicate)
         self.addCleanup(process.kill)
+        return process
+
+    def start_driver(self) -> tuple[subprocess.Popen, set[int]]:
+        process = self.spawn_driver(self.repo)
         deadline = time.monotonic() + 60
         while len(list(self.runs.glob("*/passes/*/work/beat"))) < len(PASSES):
             self.assertIsNone(process.poll(), "the run ended early")
@@ -506,6 +521,132 @@ class ReviewTest(unittest.TestCase):
                 end = self.assert_one_end("interrupted")
                 self.assertIn(number.name, end["reason"])
                 self.assertFalse(end["cost_complete"])
+
+    def cache_canary(self) -> None:
+        code, _, err = self.review("canary")
+        self.assertEqual(0, code, err)
+        self.upstream.records.clear()
+        self.upstream.peak = 0
+
+    def fail_instead_of_hanging(self) -> None:
+        # a slot that is never freed would block the run forever
+        faulthandler.dump_traceback_later(90, exit=True)
+        self.addCleanup(faulthandler.cancel_dump_traceback_later)
+
+    def test_one_run_has_no_more_passes_at_once_than_max_parallel(self):
+        # Given
+        self.fail_instead_of_hanging()
+        self.cache_canary()
+        self.configure(max_parallel=2)
+        self.upstream.hold_s = 1.0
+
+        # When
+        code, _, err = self.review()
+
+        # Then
+        self.assertEqual(0, code, err)
+        self.assertEqual((len(PASSES), 2), (self.requested_passes(), self.upstream.peak))
+        self.assertEqual(1, err.count("waiting for a free pass slot"), err)
+
+    def test_runs_of_two_repositories_share_the_cap(self):
+        # Given
+        self.cache_canary()
+        self.configure(max_parallel=2)
+        self.upstream.hold_s = 1.0
+        repos = [self.repo, self.make_repo("second")]
+
+        # When
+        processes = [self.spawn_driver(repo) for repo in repos]
+        errors = [process.communicate(timeout=90)[1] for process in processes]
+
+        # Then
+        self.assertEqual([0, 0], [process.returncode for process in processes], errors)
+        self.assertEqual((2 * len(PASSES), 2), (self.requested_passes(), self.upstream.peak))
+
+    def test_a_failed_pass_frees_its_slot(self):
+        # Given
+        self.fail_instead_of_hanging()
+        self.cache_canary()
+        self.configure(max_parallel=1)
+        self.install({"tests": {"mode": "exit"}})
+        run_pass = confinedrun.run_pass
+
+        def broken_for_main(adapter, pin, spec, *args):
+            if spec.name == "main":
+                raise RuntimeError("boom")
+            return run_pass(adapter, pin, spec, *args)
+
+        # When
+        with mock.patch.object(confinedrun, "run_pass", broken_for_main):
+            code, out, err = self.review()
+
+        # Then
+        self.assertEqual(3, code, err)
+        statuses = {entry["name"]: entry["status"] for entry in self.result(out)[0]["passes"]}
+        self.assertEqual({name: "failed" if name in ("main", "tests") else "ok" for name in PASSES}, statuses)
+
+    def test_a_wait_for_a_slot_is_reported_once_and_does_not_count_against_the_timeout(self):
+        # Given
+        self.fail_instead_of_hanging()
+        self.cache_canary()
+        self.configure(max_parallel=1, timeout_s=4)
+        slot = record.Slots(self.state, 1, lambda: None).hold()
+        slot.__enter__()
+        started_while_held = []
+
+        def release() -> None:
+            started_while_held.append(self.requested_passes())
+            slot.__exit__(None, None, None)
+
+        timer = threading.Timer(6, release)
+        timer.start()
+        self.addCleanup(timer.join)
+
+        # When
+        code, _, err = self.review()
+
+        # Then
+        self.assertEqual(0, code, err)
+        self.assertEqual([0], started_while_held)
+        self.assertEqual(1, err.count("waiting for a free pass slot"), err)
+
+    def test_a_signal_ends_a_run_that_waits_for_a_slot(self):
+        # the canary waits in the main thread, the passes in their own
+        for name, cached in (("passes", True), ("canary", False)):
+            with self.subTest(name):
+                # Given
+                shutil.rmtree(self.state, ignore_errors=True)
+                if cached:
+                    self.cache_canary()
+                self.upstream.records.clear()
+                self.configure(max_parallel=1)
+                with record.Slots(self.state, 1, lambda: None).hold():
+                    process = self.spawn_driver(self.repo)
+                    self.assertTrue(select.select([process.stderr], [], [], 60)[0], "no waiting message")
+                    self.assertIn(b"waiting for a free pass slot", process.stderr.readline())
+
+                    # When
+                    process.send_signal(signal.SIGTERM)
+                    process.wait(timeout=20)
+
+                # Then
+                self.assertEqual(128 + signal.SIGTERM, process.returncode)
+                self.assertEqual(0, self.requested_passes())
+                self.assert_one_end("interrupted")
+
+    def test_a_max_parallel_that_is_not_a_positive_integer_is_refused(self):
+        for value in (0, -1, 1.5, True, "3"):
+            with self.subTest(value=value):
+                # Given
+                self.configure(max_parallel=value)
+
+                # When
+                code, _, err = self.review()
+
+                # Then
+                self.assertEqual(2, code, err)
+                self.assertIn('"max_parallel" must be a positive integer', err)
+        self.assertEqual(0, self.requested_passes())
 
     def test_the_next_run_closes_a_run_that_was_killed(self):
         # Given

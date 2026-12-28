@@ -970,13 +970,13 @@ kb/mnemosyne outcome --stats [--days 30] [--project NAME]                 # accu
 The `pr-review` skill ([SKILL.md](../skills/pr-review/SKILL.md)) reviews the local diff of a repo in separate sandboxed `claude -p` processes. It writes nothing to GitHub. It costs money: up to six passes at the per-pass budget (default 1.00 USD each), plus a canary for each new CLI version.
 
 1. Set up once per machine: Linux with bubblewrap (`/usr/bin/bwrap`) and unprivileged user namespaces, as for the [eval runner](../kb/evals/README.md). On any other system the script refuses to run.
-2. The token file is `~/.config/agent-evals/claude-token` with mode 600, the same file as [Run the evals](#run-the-evals). Use another file with `PR_REVIEW_TOKEN_FILE`, or `token_file` in `~/.config/pr-review/config.json`. The config file also accepts `claude_bin`, `model`, `budget_usd`, `timeout_s`, `runs_root` (not under `/tmp`) and `state_dir`.
+2. The token file is `~/.config/agent-evals/claude-token` with mode 600, the same file as [Run the evals](#run-the-evals). Use another file with `PR_REVIEW_TOKEN_FILE`, or `token_file` in `~/.config/pr-review/config.json`. The config file also accepts `claude_bin`, `model`, `budget_usd`, `timeout_s`, `runs_root` (not under `/tmp`), `state_dir` and `max_parallel` (positive integer, default 3 from `pipeline.json`: how many passes run at once on the machine, over all runs, so that they do not exhaust memory).
 3. The script runs the native `claude` binary, `/usr/lib/claude-code/claude` when it exists, else `claude` on `PATH`. It refuses a wrapper script: name the binary with `PR_REVIEW_CLAUDE_BIN`, or `claude_bin` in the same config file.
 4. Run it: `/usr/bin/python3 -B skills/pr-review/scripts/review.py --repo <path>`. Options: `--base <ref>` (default: merge-base with the default branch of `origin`), `--model <m>` (default `sonnet`), `--out <dir>` (inside the repo only where git ignores it). `--model` beats a pass row in `pipeline.json`, which beats the config file, which beats the pipeline default.
 5. The canary checks, with two short paid runs, that the CLI loads no planted instruction file and cannot read outside the exported tree. A review runs it when no cached pass exists for this CLI binary, its flags and its environment settings. Run it alone with `review.py canary`.
 6. Read `report.md` in the printed run folder (`findings.json` has the same result as data). A changed file outside the drop rules that no pass read, a binary one included, makes the verdict `not_ready`. Exit codes: 0 complete, 3 incomplete or failed, 2 refused, 128 + signal number when interrupted.
 
-Where things are: run folders in `~/.cache/pr-review/runs` (mode 700; the newest 10 with a report stay, or `limits.keep_runs` in `pipeline.json`, plus the current run until the next one starts; a run that ends without a report leaves no folder, and after a SIGKILL or a signal during `review.py canary` the next run removes it), the canary cache and the event log `events.jsonl` (one end event with a reason per started run) in `~/.local/state/pr-review`.
+Where things are: run folders in `~/.cache/pr-review/runs` (mode 700; the newest 10 with a report stay, or `limits.keep_runs` in `pipeline.json`, plus the current run until the next one starts; a run that ends without a report leaves no folder, and after a SIGKILL or a signal during `review.py canary` the next run removes it), the canary cache, the event log `events.jsonl` (one end event with a reason per started run) and the pass slot locks `locks/slot-*.lock` (freed when their process ends) in `~/.local/state/pr-review`.
 
 Add a lens or a pass:
 
@@ -988,6 +988,7 @@ Troubleshooting:
 
 | Symptom | Action |
 |---------|--------|
+| Waiting for a free pass slot | Normal: other passes or runs hold all slots. Wait, or raise `max_parallel` |
 | Refused: no sandbox | Check step 1 |
 | Refused: the binary is a script | Set `PR_REVIEW_CLAUDE_BIN` to the native binary |
 | Refused: the token file | It must exist with mode 600. To replace the token, see [Rotate the reviewer token](#rotate-the-reviewer-token) |

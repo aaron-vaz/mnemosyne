@@ -104,14 +104,22 @@ def _clean_up(run_dir: Path | None) -> None:
         shutil.rmtree(run_dir / name, ignore_errors=True)
 
 
-def _canary(check, adapter, pin, settings, config, token, run_dir: Path, model: str, upstream, force: bool) -> dict:
+def _slots(plan, settings, hidden: list[str]) -> record.Slots:
+    limit = settings.max_parallel or plan.config["max_parallel"]
+    message = f"waiting for a free pass slot (max_parallel {limit}, shared by all runs)"
+    return record.Slots(settings.state_dir, limit, lambda: _say(message, hidden))
+
+
+def _canary(check, adapter, pin, settings, config, token, run_dir: Path, model: str, upstream, force: bool,
+            slots: record.Slots) -> dict:
     folder = run_dir / "canary"
     folder.mkdir(mode=0o700)
-    return check(adapter, pin, settings, config, token, folder, model=model, upstream=upstream, force=force)
+    return check(adapter, pin, settings, config, token, folder, model=model, upstream=upstream, force=force,
+                 slot=slots.hold)
 
 
 def _run_passes(adapter, pin, plan, prepared: dict, run_dir: Path, settings, model, token: str, upstream,
-                costs: dict) -> tuple[list, dict, dict, list, list[str]]:
+                costs: dict, slots: record.Slots) -> tuple[list, dict, dict, list, list[str]]:
     """Returns (pass specs, raw results by name, markers, refused proxy requests, secrets to redact)."""
     ro_dirs = [Path(prepared[key]) for key in ("tree_dir", "inputs_dir", "base_docs_dir")]
     specs, markers = [], {}
@@ -133,7 +141,10 @@ def _run_passes(adapter, pin, plan, prepared: dict, run_dir: Path, settings, mod
         def work(spec: PassSpec) -> None:
             started_at = time.monotonic()
             try:
-                result = confinedrun.run_pass(adapter, pin, spec, ro_dirs, run_dir, pool.for_model(spec.model))
+                with slots.hold():
+                    # the wait is not part of the pass: its timeout and duration start here
+                    started_at = time.monotonic()
+                    result = confinedrun.run_pass(adapter, pin, spec, ro_dirs, run_dir, pool.for_model(spec.model))
             # one broken pass must not discard the others, which are paid for
             except Exception as error:
                 result = {"status": "failed", "reason": f"{type(error).__name__}: {error}", "text": "",
@@ -170,17 +181,19 @@ def _pass_result(spec: PassSpec, raw: dict | None, marker: str, line_text) -> di
 
 def _review(plan, args, settings, token: str, adapter, pin, check, upstream, real, out: Path | None,
             run_dir: Path, rec: record.Record, hidden: list[str]) -> int:
+    slots = _slots(plan, settings, hidden)
     prepared = prepare.prepare(real.top, args.base, run_dir, plan.config, plan.prescan_rules)
 
     main_model = pipeline.options(plan.config, "main", settings, args.model).model
     rec.costs["canary"] = None
-    canary = _canary(check, adapter, pin, settings, plan.config, token, run_dir, main_model, upstream, False)
+    canary = _canary(check, adapter, pin, settings, plan.config, token, run_dir, main_model, upstream, False, slots)
     rec.costs["canary"] = 0.0 if canary["cached"] else canary["cost_usd"]
     if not canary["ok"]:
         raise Refused("the canary failed: " + "; ".join(canary["reasons"]))
 
     specs, raw, markers, refused, used = _run_passes(
-        adapter, pin, plan, prepared, run_dir, settings, args.model, token, upstream, rec.costs
+        adapter, pin, plan, prepared, run_dir, settings, args.model, token, upstream, rec.costs,
+        slots,
     )
     hidden.extend(used)
     line_text = prepare.line_lookup(prepared)
@@ -212,7 +225,8 @@ def _canary_only(plan, args, settings, token: str, adapter, pin, check, upstream
     model = pipeline.options(plan.config, "main", settings, args.model).model
     run_dir, lock = record.make_run_dir(settings.runs_root, record.new_run_id(), plan.keep_runs)
     try:
-        result = _canary(check, adapter, pin, settings, plan.config, token, run_dir, model, upstream, True)
+        result = _canary(check, adapter, pin, settings, plan.config, token, run_dir, model, upstream, True,
+                         _slots(plan, settings, hidden))
     finally:
         _clean_up(run_dir)
         os.close(lock)

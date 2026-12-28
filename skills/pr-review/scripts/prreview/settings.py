@@ -12,7 +12,7 @@ from pathlib import Path
 from .harness import Refused
 
 _CONFIG = ".config/pr-review/config.json"
-_KEYS = ("claude_bin", "token_file", "state_dir", "runs_root", "model", "budget_usd", "timeout_s")
+_KEYS = ("claude_bin", "token_file", "state_dir", "runs_root", "model", "budget_usd", "timeout_s", "max_parallel")
 _DEFAULT_BINARY = Path("/usr/lib/claude-code/claude")
 _TOKEN_SETTING = 'PR_REVIEW_TOKEN_FILE (or "token_file" in ~/.config/pr-review/config.json)'
 _MAX_TOKEN_BYTES = 4096
@@ -27,6 +27,7 @@ class Settings:
     model: str | None = None
     budget_usd: float | None = None
     timeout_s: float | None = None
+    max_parallel: int | None = None
 
 
 def _read_config(path: Path) -> dict:
@@ -58,6 +59,14 @@ def _positive(value, key: str):
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
         raise Refused(f'"{key}" must be a positive number')
+    return value
+
+
+def _positive_int(value, key: str):
+    if value is None:
+        return None
+    if type(value) is not int or value < 1:
+        raise Refused(f'"{key}" must be a positive integer')
     return value
 
 
@@ -96,6 +105,7 @@ def load(env, home: Path) -> Settings:
         model=model,
         budget_usd=_positive(config.get("budget_usd"), "budget_usd"),
         timeout_s=_positive(config.get("timeout_s"), "timeout_s"),
+        max_parallel=_positive_int(config.get("max_parallel"), "max_parallel"),
     )
 
 

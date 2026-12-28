@@ -121,6 +121,7 @@
   "default_model": "sonnet",
   "budget_usd": 1,
   "timeout_s": 1800,
+  "max_parallel": 3,
   "passes": {
     "main": {
       "lenses": [

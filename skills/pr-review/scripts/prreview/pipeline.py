@@ -91,6 +91,8 @@ def _check(config) -> None:
         raise Refused("pipeline: max_findings must be a whole number")
     if type(config.get("min_confidence")) not in (int, float):
         raise Refused("pipeline: min_confidence must be a number")
+    if type(config.get("max_parallel")) is not int or config["max_parallel"] < 1:
+        raise Refused("pipeline: max_parallel must be a positive integer")
     limits = config.get("limits", {})
     if not isinstance(limits, dict) or not all(type(value) is int and value > 0 for value in limits.values()):
         raise Refused("pipeline: limits must be positive whole numbers")

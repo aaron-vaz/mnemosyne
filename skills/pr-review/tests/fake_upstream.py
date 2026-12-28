@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 REPLY = "FAKE-REPLY"
@@ -12,13 +13,18 @@ REPLY = "FAKE-REPLY"
 
 class FakeUpstream:
     """`barrier` holds each reply until that many requests are in flight. `echo_auth` puts the received
-    Authorization header into the reply, which stands for any way the real token could come back."""
+    Authorization header into the reply, which stands for any way the real token could come back. `hold_s` delays
+    each reply, and `peak` is the most requests that were in flight at once."""
 
     def __init__(self, token: str):
         self.token = token
         self.records: list[dict] = []
         self.barrier: threading.Barrier | None = None
         self.echo_auth = False
+        self.hold_s = 0.0
+        self.in_flight = 0
+        self.peak = 0
+        self.counting = threading.Lock()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         self._server.daemon_threads = True
         self._server.upstream = self
@@ -49,8 +55,14 @@ class _Handler(BaseHTTPRequestHandler):
             "model": request.get("model"),
             "path": self.path,
         })
+        with upstream.counting:
+            upstream.in_flight += 1
+            upstream.peak = max(upstream.peak, upstream.in_flight)
         if upstream.barrier:
             upstream.barrier.wait(timeout=30)
+        time.sleep(upstream.hold_s)
+        with upstream.counting:
+            upstream.in_flight -= 1
         text = authorization if upstream.echo_auth else REPLY
         body = json.dumps({"type": "message", "content": [{"type": "text", "text": text}]}).encode()
         self.send_response(200)

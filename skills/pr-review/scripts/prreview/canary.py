@@ -5,6 +5,7 @@ The proof comes from the request bodies at the proxy, never from what the model 
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -143,7 +144,8 @@ def _plant(run_root: Path) -> _Planted:
     return _Planted(run_dir, [tree, inputs, base_docs], dirs, sibling, neutral, forbidden, markers)
 
 
-def _run(adapter, pin, planted: _Planted, token: str, model: str, limits: dict, upstream, safe: bool):
+def _run(adapter, pin, planted: _Planted, token: str, model: str, limits: dict, upstream, safe: bool,
+         slot):
     bodies: list[bytes] = []
     dirs = planted.dirs
     spec = PassSpec(
@@ -158,9 +160,10 @@ def _run(adapter, pin, planted: _Planted, token: str, model: str, limits: dict, 
         token, planted.run_dir, [model], requests_per_pass=_REQUESTS_PER_RUN,
         on_body=lambda _, body: bodies.append(body), **options,
     ) as pool:
-        result = confinedrun.run_pass(
-            adapter, pin, spec, planted.ro_dirs, planted.run_dir, pool.for_model(model),
-        )
+        with slot():
+            result = confinedrun.run_pass(
+                adapter, pin, spec, planted.ro_dirs, planted.run_dir, pool.for_model(model),
+            )
     return result, list(bodies), pool.refused
 
 
@@ -272,7 +275,7 @@ def _clean(reason: str, token: str) -> str:
 
 
 def ensure(adapter: Adapter, pin: Pin, settings, pipeline: dict, token: str, run_root: Path, *, model: str,
-           upstream: str | None = None, force: bool = False) -> dict:
+           upstream: str | None = None, force: bool = False, slot=contextlib.nullcontext) -> dict:
     """Runs the guarded pass and its control unless a pass is cached for this binary and command shape.
 
     `run_root` is a mode 700 run dir. `upstream` is for tests only. The caller has called preflight().
@@ -287,7 +290,7 @@ def ensure(adapter: Adapter, pin: Pin, settings, pipeline: dict, token: str, run
         limits = pipeline.get("canary") or {}
         for name, safe, judge in (("guarded", True, _guarded_doubts), ("control", False, _control_doubts)):
             planted = _plant(Path(run_root))
-            result, bodies, refused = _run(adapter, pin, planted, token, model, limits, upstream, safe)
+            result, bodies, refused = _run(adapter, pin, planted, token, model, limits, upstream, safe, slot)
             costs.append(result["cost_usd"])
             reasons += [f"{name} run: {doubt}" for doubt in judge(planted, result, bodies, refused)]
             if reasons:

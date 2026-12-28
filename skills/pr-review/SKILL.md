@@ -30,7 +30,8 @@ Never read, print or copy the token file.
 ```
 
 - `--base` defaults to the merge-base with the default branch of `origin`. The review covers committed, staged, unstaged and untracked (not ignored) changes. Local edits to paths flagged skip-worktree or assume-unchanged are not read, nor is anything that replaced such a path (file, directory or symlink); the report lists them under "Not read" and the review keeps the index version. With `core.ignorecase=false` on a case-insensitive disk, a replacement under another case of the flagged path is not detected and is read.
-- A pass can run for 30 minutes. When your shell tool has a shorter timeout, start the script in the background and wait for it to end. Do not start it a second time: one lock per repo refuses the second run.
+- At most `max_parallel` passes (default 3, a key of the same config file) run at once on the machine, over all runs. The others wait, and the script says so once on stderr. This is normal: do not restart it.
+- A pass can run for 30 minutes, and a review can take several such rounds plus the wait. When your shell tool has a shorter timeout, start the script in the background and wait for it to end. Do not start it a second time: one lock per repo refuses the second run.
 
 ## Read the result
 

@@ -12,6 +12,7 @@ import secrets
 import shutil
 import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from .harness import Refused
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 RUN_ID = re.compile(r"r-\d{8}T\d{6}-[0-9a-f]{8}")
 _RUN_LOCK = ".lock"
+_SLOT_POLL_S = 0.2
 OUTPUTS = ("findings.json", "report.md")
 
 
@@ -57,6 +59,61 @@ def lock_repo(state_dir: Path, key: str) -> int:
         os.close(descriptor)
         raise Refused("another pr-review run of this repository is active: wait for it to end") from None
     return descriptor
+
+
+def _try_lock(descriptor: int) -> bool:
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+class Slots:
+    """At most `limit` passes run at once over all runs that share the state folder.
+
+    The kernel frees a slot when its process dies. `on_wait` is called once, at the first wait.
+    """
+
+    def __init__(self, state_dir: Path, limit: int, on_wait):
+        self._state_dir = state_dir
+        self._limit = limit
+        self._on_wait = on_wait
+        self._reporting = threading.Lock()
+        self._reported = False
+
+    @contextlib.contextmanager
+    def hold(self):
+        descriptor = self._acquire()
+        try:
+            yield
+        finally:
+            os.close(descriptor)
+
+    def _waiting(self) -> None:
+        with self._reporting:
+            if not self._reported:
+                self._reported = True
+                self._on_wait()
+
+    def _acquire(self) -> int:
+        folder = _private_dir(_private_dir(self._state_dir) / "locks")
+        # only the holder of the queue lock polls, so a newcomer does not overtake those that wait
+        queue = _open_lock(folder / "slots.queue")
+        try:
+            if not _try_lock(queue):
+                self._waiting()
+                fcntl.flock(queue, fcntl.LOCK_EX)
+            while True:
+                for number in range(self._limit):
+                    descriptor = _open_lock(folder / f"slot-{number}.lock")
+                    if _try_lock(descriptor):
+                        return descriptor
+                    os.close(descriptor)
+                self._waiting()
+                time.sleep(_SLOT_POLL_S)
+        finally:
+            os.close(queue)
 
 
 def _append(path: Path, event: dict) -> None:
