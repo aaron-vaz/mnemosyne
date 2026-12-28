@@ -96,7 +96,7 @@ def _write_all(folder: Path, outputs: dict[str, str]) -> None:
 def _clean_up(run_dir: Path | None) -> None:
     if run_dir is None:
         return
-    # a folder without a result would count as a kept run and push a paid report out
+    # a folder without a result has nothing to keep: do not leave it to the next run
     if not record.has_report(run_dir):
         shutil.rmtree(run_dir, ignore_errors=True)
         return
