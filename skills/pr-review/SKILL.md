@@ -29,7 +29,7 @@ Never read, print or copy the token file.
 /usr/bin/python3 -B <skill dir>/scripts/review.py canary    # only the sandbox and isolation check
 ```
 
-- `--base` defaults to the merge-base with the default branch of `origin`. The review covers committed, staged, unstaged and untracked (not ignored) changes. Local edits to paths flagged skip-worktree or assume-unchanged are not read, nor is anything that replaced such a path (file, directory or symlink); the report lists them under "Not read" and the review keeps the index version.
+- `--base` defaults to the merge-base with the default branch of `origin`. The review covers committed, staged, unstaged and untracked (not ignored) changes. Local edits to paths flagged skip-worktree or assume-unchanged are not read, nor is anything that replaced such a path (file, directory or symlink); the report lists them under "Not read" and the review keeps the index version. With `core.ignorecase=false` on a case-insensitive disk, a replacement under another case of the flagged path is not detected and is read.
 - A pass can run for 30 minutes. When your shell tool has a shorter timeout, start the script in the background and wait for it to end. Do not start it a second time: one lock per repo refuses the second run.
 
 ## Read the result

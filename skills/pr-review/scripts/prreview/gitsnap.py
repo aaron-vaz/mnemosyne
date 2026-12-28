@@ -244,6 +244,7 @@ class Snapshot:
     warnings: list[str]
     unread_folders: list[str]
     local_edits: list[bytes]
+    aliases: list[bytes]
 
 
 def _nul(paths: list[bytes]) -> bytes:
@@ -329,6 +330,8 @@ def _respelled(root: bytes, paths: list[bytes], occupied: set[bytes]) -> list[by
         for prefix in prefixes
         if prefix not in occupied
         and (_fold(prefix) in folded or _identity(os.path.join(root, prefix)) in identities)
+        # lstat follows a linked parent, and git refuses a pathspec beyond a symbolic link
+        and _occupant(root, prefix) == prefix
     ]
 
 
@@ -435,19 +438,14 @@ def snapshot(real: RealRepo, shadow: Shadow, head_sha: str) -> Snapshot:
     if ignorecase:
         tracked = split_z(shadow.out("ls-files", "-z"))
         respelled = _respelled(root, others + tracked, set(occupied.values()))
-        local_edits += [path for path in respelled if path not in local_edits]
+    aliases = [path for path in respelled if path not in local_edits]
 
     excluded = list(dict.fromkeys([path for _, path in present] + list(occupied.values()) + respelled))
     excluded_set = set(excluded)
     others = [path for path in others if not _at_or_below(path, excluded_set)]
     embedded = [path.rstrip(b"/") for path in others if path.endswith(b"/")]
     untracked = [path for path in others if not path.endswith(b"/")]
-
-    # A second barrier: git can list a name under the index's spelling of its folder, while add
-    # matches the name on disk. An icase exclude alone does not stop add from updating a tracked file.
     pathspecs = [b"."] + [b":(exclude,literal)" + path for path in excluded + embedded]
-    if ignorecase:
-        pathspecs += [b":(exclude,literal,icase)" + path for path in [*occupied.values(), *respelled]]
     added = shadow.git("add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul", data=_nul(pathspecs))
     warnings = [
         line
@@ -470,6 +468,7 @@ def snapshot(real: RealRepo, shadow: Shadow, head_sha: str) -> Snapshot:
         warnings=warnings,
         unread_folders=[_folder_of(line) for line in warnings],
         local_edits=local_edits,
+        aliases=aliases,
     )
 
 

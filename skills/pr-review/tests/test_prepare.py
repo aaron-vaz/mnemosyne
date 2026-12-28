@@ -399,6 +399,54 @@ class SnapshotTest(RepoCase):
         # Then
         self.assert_nothing_read(prepared, b"local-password")
 
+    def test_case_insensitive_setting_with_a_folder_linked_to_the_flagged_folder(self) -> None:
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            with self.subTest(flag=flag):
+                # Given
+                shutil.rmtree(self.repo, True)
+                self.init({"config/local.env": "base\n", "app/config/local.env": "base\n"})
+                self.git("config", "core.ignorecase", "true")
+                self.git("update-index", flag, "config/local.env")
+                self.put("config/local.env", "local-password\n")
+                shutil.rmtree(self.repo / "app" / "config")
+                (self.repo / "app" / "config").symlink_to("../config")
+
+                # When
+                prepared = self.run_prepare()
+
+                # Then
+                self.assertIn("app/config", self.paths(prepared))
+                self.assert_nothing_read(prepared, b"local-password")
+
+    def test_case_insensitive_setting_reads_no_hard_link_of_a_flagged_file(self) -> None:
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            for edited in (True, False):
+                with self.subTest(flag=flag, edited=edited):
+                    # Given
+                    shutil.rmtree(self.repo, True)
+                    self.init({"a.py": "one\n", "local.env": "local-password\n"})
+                    self.git("config", "core.ignorecase", "true")
+                    self.git("update-index", flag, "local.env")
+                    if edited:
+                        self.put("local.env", "edited-password\n")
+                    os.link(self.repo / "local.env", self.repo / "copy.txt")
+                    self.put("a.py", "two\n")
+
+                    # When
+                    prepared = self.run_prepare()
+
+                    # Then
+                    self.assertEqual({"a.py"}, self.paths(prepared))
+                    self.assertEqual([], prepared["untracked"])
+                    unread = {row["path"]: row["reason"] for row in prepared["not_read"]}
+                    self.assertEqual(
+                        "not read: same file, or same name ignoring case, as a path flagged "
+                        "skip-worktree or assume-unchanged",
+                        unread["copy.txt"],
+                    )
+                    if edited:
+                        self.assert_nothing_read(prepared, b"edited-password")
+
     def test_only_what_stands_at_a_flagged_path_is_left_out(self) -> None:
         for ignorecase, flagged, local in (
             ("true", "Conf/p", "Conf/new"),

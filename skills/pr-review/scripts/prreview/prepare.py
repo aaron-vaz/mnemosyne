@@ -202,6 +202,9 @@ def _export(
         not_read.append({"path": _printable(path), "reason": "embedded git repository"})
     for path in snap.local_edits:
         not_read.append({"path": _printable(path), "reason": "local edits not read (skip-worktree or assume-unchanged)"})
+    for path in snap.aliases:
+        reason = "not read: same file, or same name ignoring case, as a path flagged skip-worktree or assume-unchanged"
+        not_read.append({"path": _printable(path), "reason": reason})
     with gitsnap.Blobs(shadow) as blobs:
         for raw, (mode, oid) in gitsnap.list_tree(shadow, snap.head_tree).items():
             problem = path_problem(raw)
