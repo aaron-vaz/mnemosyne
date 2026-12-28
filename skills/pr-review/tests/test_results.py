@@ -135,6 +135,22 @@ class MergeTest(unittest.TestCase):
         self.assertEqual([(13, "blocking", ["main", "tests"]), (17, "should_fix", ["docs"])],
                          [(f["line"], f["severity"], f["found_by"]) for f in first["findings"]])
 
+    def test_identifier_words_match_plain_words_when_merging(self):
+        # Given
+        passes = [pass_result("main", [finding(title="Loyalty discount returns 15 instead of 0.15, so loyal "
+                                                     "customers get a negative amount due")]),
+                  pass_result("architecture", [
+                      finding(title="discount_rate now returns 15 instead of a fraction, breaking amount_due "
+                                    "for loyal customers"),
+                      finding(title="No test catches the loyal discount rate changing from 0.15 to 15")])]
+        # When
+        review = merge(passes)
+        # Then
+        self.assertEqual([["architecture"], ["architecture", "main"]],
+                         sorted(f["found_by"] for f in review["findings"]))
+        self.assertIn("No test catches the loyal discount rate changing from 0.15 to 15",
+                      [f["title"] for f in review["findings"] if f["found_by"] == ["architecture"]])
+
     def test_different_side_path_or_title_is_not_a_duplicate(self):
         # Given
         passes = [pass_result("main", [finding(), finding(side="old"), finding(path="b.py"),

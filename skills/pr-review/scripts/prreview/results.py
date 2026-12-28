@@ -181,7 +181,7 @@ def parse_output(text: str, marker: str, pass_name: str, line_text) -> dict:
 
 
 def _words(title: str) -> set:
-    return set(re.findall(r"\w+", title.lower()))
+    return set(re.findall(r"[^\W_]+", title.lower()))
 
 
 def _overlap(first: str, second: str) -> float:
