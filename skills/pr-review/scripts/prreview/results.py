@@ -181,11 +181,22 @@ def parse_output(text: str, marker: str, pass_name: str, line_text) -> dict:
 
 
 def _words(title: str) -> set:
-    return set(re.findall(r"[^\W_]+", title.lower()))
+    return set(re.findall(r"\w+", title.lower()))
+
+
+def _expanded(words: set, other: set) -> set:
+    """An identifier becomes its parts only where the other title spells it as plain words. Otherwise the parts
+    of one shared name would outweigh the words that tell two defects apart."""
+    out = set()
+    for word in words:
+        parts = set(word.split("_")) - {""}
+        out |= parts if parts and parts <= other else {word}
+    return out
 
 
 def _overlap(first: str, second: str) -> float:
-    a, b = _words(first), _words(second)
+    first_words, second_words = _words(first), _words(second)
+    a, b = _expanded(first_words, second_words), _expanded(second_words, first_words)
     if not a or not b:
         return 1.0 if first.strip() == second.strip() else 0.0
     return len(a & b) / len(a | b)
@@ -205,7 +216,9 @@ def _strength(finding: dict) -> tuple:
 def _dedupe(candidates: list) -> list:
     kept = []
     for candidate in sorted(candidates, key=_strength):
-        match = next((other for other in kept if _same(other, candidate)), None)
+        # one pass that reports two titles means two defects, however alike they are
+        match = next((other for other in kept if _same(other, candidate)
+                      and (candidate["pass"] not in other["found_by"] or candidate["title"] == other["title"])), None)
         if match:
             match["found_by"] = sorted(set(match["found_by"]) | {candidate["pass"]})
             continue
@@ -356,8 +369,8 @@ def merge(pass_results: list, prepared: dict, pipeline: dict, line_text, proxy_r
     # a pass without a result may have held a blocking finding
     elif unfinished:
         verdict = "not_ready"
-    # checked before should_fix, so that a finding can never improve the verdict of a partial run
-    elif verdict == "ready" and (coverage["missing"] or coverage["missing_tests"]):
+    # whatever the model says: neither its verdict nor a finding can improve the verdict of a partial run
+    elif coverage["missing"] or coverage["missing_tests"]:
         verdict = "not_ready"
     elif verdict == "ready" and "should_fix" in severities:
         verdict = "with_fixes"

@@ -1227,6 +1227,44 @@ class SubmoduleHeadTest(RepoCase):
         self.assertTrue((self.tmp / "fsmonitor").exists())
 
 
+class DamagedObjectTest(RepoCase):
+    def test_a_blob_that_ends_early_is_refused(self) -> None:
+        # Given
+        self.init({"a.py": "one\n", "kept.bin": os.urandom(300_000)})
+        oid = self.git("rev-parse", "HEAD:kept.bin").strip()
+        loose = self.repo / ".git" / "objects" / oid[:2] / oid[2:]
+        loose.chmod(0o600)
+        loose.write_bytes(loose.read_bytes()[:150_000])
+        shadow = gitsnap.make_shadow(gitsnap.open_repo(self.repo), self.tmp / "shadow")
+
+        for limit in (None, 1000):
+            with self.subTest(limit=limit):
+                # When
+                with gitsnap.Blobs(shadow) as blobs, self.assertRaises(prepare.Refused) as refused:
+                    blobs.read(oid, limit)
+
+                # Then
+                self.assertIn(oid, refused.exception.reason)
+
+
+class DropRuleTest(RepoCase):
+    def test_a_rename_is_dropped_only_when_both_names_match(self) -> None:
+        # Given
+        text = "".join(f"line {number}\n" for number in range(50))
+        self.init({"src/auth.py": text, "vendor/lib.py": text.replace("line", "other")})
+        self.git("mv", "src/auth.py", "vendor/auth.py")
+        self.git("mv", "vendor/lib.py", "vendor/lib2.py")
+        self.put("vendor/auth.py", text.replace("line 7\n", "changed\n"))
+
+        # When
+        prepared = self.run_prepare()
+
+        # Then
+        moved = self.entry(prepared, "vendor/auth.py")
+        self.assertEqual(("src/auth.py", None, True), (moved["old_path"], moved["dropped"], moved["reviewable"]))
+        self.assertEqual(["vendor/lib2.py"], [row["path"] for row in prepared["dropped"]])
+
+
 class PureTest(unittest.TestCase):
     def test_link_resolution_and_globs(self) -> None:
         # Given

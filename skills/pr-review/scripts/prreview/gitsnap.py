@@ -516,9 +516,16 @@ class Blobs:
         remaining = int(header[2]) + 1
         if limit is not None and remaining - 1 > limit:
             while remaining:
-                remaining -= len(self.process.stdout.read(min(remaining, 1 << 20)))
+                remaining -= len(self._take(oid, min(remaining, 1 << 20)))
             return None
-        return self.process.stdout.read(remaining)[:-1]
+        return self._take(oid, remaining)[:-1]
+
+    def _take(self, oid: str, size: int) -> bytes:
+        """git writes the size before it unpacks the object, so a damaged one ends early."""
+        data = self.process.stdout.read(size)
+        if len(data) != size:
+            raise Refused(f"object {oid} cannot be read in full: the repository is damaged")
+        return data
 
 
 def list_tree(shadow: Shadow, tree: str) -> dict[bytes, tuple[str, str]]:

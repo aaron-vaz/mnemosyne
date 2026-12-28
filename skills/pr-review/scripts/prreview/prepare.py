@@ -331,8 +331,15 @@ def split_diff(patch: bytes, limit: int) -> list[bytes]:
     return parts
 
 
-def _drop_rule(path: str, pipeline: dict) -> dict | None:
-    return next((rule for rule in pipeline.get("drop_rules", []) if prescan.glob_match(path, rule["glob"])), None)
+def _drop_rule(row: dict, pipeline: dict) -> dict | None:
+    """Both names of a rename must match, else a move into such a folder would hide a reviewed file."""
+    found = None
+    for name in (row["old"], row["new"]):
+        path = name.decode("utf-8", "replace")
+        found = next((rule for rule in pipeline.get("drop_rules", []) if prescan.glob_match(path, rule["glob"])), None)
+        if not found:
+            return None
+    return found
 
 
 def _file_pathspecs(row: dict, rows: list[dict]) -> list[bytes]:
@@ -350,7 +357,7 @@ def _changes(
 ) -> tuple[list[dict], list[dict], list[tuple[str, int, str]], list[str]]:
     """Also returns the changed files whose name cannot be listed as changed, for display."""
     rows = _raw_changes(shadow, base, head)
-    kept = sum(1 for row in rows if not _drop_rule(row["new"].decode("utf-8", "replace"), pipeline))
+    kept = sum(1 for row in rows if not _drop_rule(row, pipeline))
     if kept > limits["max_changed_files"]:
         raise Refused(f"{kept} changed files is over the limit of {limits['max_changed_files']}")
     counts = _numstat(shadow, base, head)
@@ -375,7 +382,7 @@ def _changes(
             path, old_path = row["new"].decode(), row["old"].decode()
             added, deleted = counts.get(row["new"], (b"0", b"0"))
             binary = added == b"-"
-            rule = _drop_rule(path, pipeline)
+            rule = _drop_rule(row, pipeline)
             entry = {
                 "path": path,
                 "old_path": old_path if row["status"] == "R" else None,

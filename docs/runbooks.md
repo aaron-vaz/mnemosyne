@@ -974,7 +974,7 @@ The `pr-review` skill ([SKILL.md](../skills/pr-review/SKILL.md)) reviews the loc
 3. The script runs the native `claude` binary, `/usr/lib/claude-code/claude` when it exists, else `claude` on `PATH`. It refuses a wrapper script: name the binary with `PR_REVIEW_CLAUDE_BIN`, or `claude_bin` in the same config file.
 4. Run it: `/usr/bin/python3 -B skills/pr-review/scripts/review.py --repo <path>`. Options: `--base <ref>` (default: merge-base with the default branch of `origin`), `--model <m>` (default `sonnet`), `--out <dir>` (inside the repo only where git ignores it). `--model` beats a pass row in `pipeline.json`, which beats the config file, which beats the pipeline default.
 5. The canary checks, with two short paid runs, that the CLI loads no planted instruction file and cannot read outside the exported tree. A review runs it when no cached pass exists for this CLI version and flag set. Run it alone with `review.py canary`.
-6. Read `report.md` in the printed run folder (`findings.json` has the same result as data). Exit codes: 0 complete, 3 incomplete or failed, 2 refused, 128 + signal number when interrupted.
+6. Read `report.md` in the printed run folder (`findings.json` has the same result as data). A changed file outside the drop rules that no pass read, a binary one included, makes the verdict `not_ready`. Exit codes: 0 complete, 3 incomplete or failed, 2 refused, 128 + signal number when interrupted.
 
 Where things are: run folders in `~/.cache/pr-review/runs` (mode 700; the newest 10 stay, or `limits.keep_runs` in `pipeline.json`), the canary cache and the event log `events.jsonl` (one end event with a reason per started run) in `~/.local/state/pr-review`.
 

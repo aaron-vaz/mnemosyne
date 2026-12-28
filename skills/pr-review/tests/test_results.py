@@ -151,6 +151,29 @@ class MergeTest(unittest.TestCase):
         self.assertIn("No test catches the loyal discount rate changing from 0.15 to 15",
                       [f["title"] for f in review["findings"] if f["found_by"] == ["architecture"]])
 
+    def test_a_shared_identifier_does_not_merge_two_defects(self):
+        cases = [("save_user_id drops errors", "save_user_id races with delete"),
+                 ("load_user_config drops errors", "save_user_config races here")]
+        for first, second in cases:
+            with self.subTest(second):
+                # Given
+                passes = [pass_result("main", [finding(title=first)]), pass_result("tests", [finding(title=second)])]
+                # When
+                review = merge(passes)
+                # Then
+                self.assertEqual({first, second}, {f["title"] for f in review["findings"]})
+
+    def test_one_pass_merges_only_equal_titles(self):
+        # Given
+        passes = [pass_result("main", [finding(title="timeout_s is not validated"),
+                                       finding(line=11, title="budget_s is not validated"),
+                                       finding(line=12, title="budget_s is not validated")])]
+        # When
+        review = merge(passes)
+        # Then
+        self.assertEqual([(10, "timeout_s is not validated"), (11, "budget_s is not validated")],
+                         sorted((f["line"], f["title"]) for f in review["findings"]))
+
     def test_different_side_path_or_title_is_not_a_duplicate(self):
         # Given
         passes = [pass_result("main", [finding(), finding(side="old"), finding(path="b.py"),
@@ -266,6 +289,17 @@ class MergeTest(unittest.TestCase):
                           "missing_tests": []}, review["coverage"])
         self.assertEqual("not_ready", review["verdict"])
         self.assertNotIn(60, [cap["cap"] for cap in review["confidence_caps"]])
+
+    def test_no_model_verdict_improves_a_partly_read_change(self):
+        prep = prepared(entry("a.py"), entry("b.py"))
+        for verdict in results.VERDICTS:
+            with self.subTest(verdict):
+                # Given
+                passes = [pass_result("main", [finding()], verdict=verdict)]
+                # When
+                review = merge(passes, prep)
+                # Then
+                self.assertEqual(("not_ready", 49), (review["verdict"], review["confidence"]))
 
     def test_read_tests_only_change_is_ready(self):
         # Given
