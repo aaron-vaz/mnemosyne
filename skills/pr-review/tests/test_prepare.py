@@ -39,6 +39,8 @@ class RepoCase(unittest.TestCase):
         (self.home / ".gitconfig").write_text(
             "[user]\n\tname = T\n\temail = t" + "@" + "invalid\n[init]\n\tdefaultBranch = main\n"
             "[protocol \"file\"]\n\tallow = always\n"
+            # its detached run holds a lock file under .git/objects for a while after the commit returns
+            "[maintenance]\n\tauto = false\n"
         )
         self.runs = 0
 

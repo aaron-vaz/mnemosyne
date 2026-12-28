@@ -38,7 +38,9 @@ SECRET = "gh" + "p_" + "A1b2C3d4" * 5
 
 def git(repo: Path, *args: str) -> str:
     env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
-    identity = ["-c", "user.name=test", "-c", "user.email=test" + "@" + "example.invalid"]
+    identity = ["-c", "user.name=test", "-c", "user.email=test" + "@" + "example.invalid",
+                # its detached run holds a lock file under .git/objects for a while after the commit returns
+                "-c", "maintenance.auto=false"]
     done = subprocess.run(["git", *identity, *args], cwd=repo, env=env, capture_output=True, text=True, check=True)
     return done.stdout
 
