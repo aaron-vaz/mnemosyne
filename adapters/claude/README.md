@@ -119,10 +119,10 @@ Main session (`cc`, Sonnet) stays open for ad-hoc questions. Anything that edits
 
 ### Session naming
 
-`startup/session-start.md` (section 2) tells the main session to name itself so parallel sessions are distinguishable: write a 2–4 word kebab-case slug of the *work* (not the repo) to `~/.claude/sessions/.rename-request`, which renames the tmux session within seconds.
+`startup/session-start.md` (section 2) tells the main session to name itself so parallel sessions are distinguishable: give it a 2–4 word kebab-case slug of the *work* (not the repo) with `tmux rename-session -t "$TMUX_PANE"` (a no-op outside tmux). The session targets its own pane because a shared request file let parallel sessions take each other's names. The prompt is shared with `cdx`, whose watcher still reads a `.rename-request` file in its state dir.
 
 - **When:** first user message that states a task, as the first tool call of that turn; the startup turn alone ("Ready") does not rename.
-- **Self-check:** a first substantive turn must not end without a rename having been written.
+- **Self-check:** a first substantive turn must not end without a rename.
 - **Re-name:** once, on a clear pivot to different work. Subagents never rename.
 - **Enforcement:** instruction only (no hook), so it depends on the model following the startup prompt.
 
