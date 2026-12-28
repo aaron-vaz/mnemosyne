@@ -84,6 +84,8 @@ class ClaudeHarness:
             "DISABLE_AUTOUPDATER": "1",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             "CLAUDE_CODE_TMPDIR": str(spec.tmp),
+            # claude otherwise offers a deferred-loading placeholder tool, which the canary refuses
+            "ENABLE_TOOL_SEARCH": "false",
         }
         return argv, env
 

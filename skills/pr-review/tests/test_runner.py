@@ -179,6 +179,7 @@ class ClaudeHarnessTest(unittest.TestCase):
             "HOME": "/r/home", "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "CLAUDE_CODE_OAUTH_TOKEN": "nonce",
             "ANTHROPIC_BASE_URL": "http://127.0.0.1:1", "DISABLE_AUTOUPDATER": "1",
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "CLAUDE_CODE_TMPDIR": "/r/tmp",
+            "ENABLE_TOOL_SEARCH": "false",
         })
 
     def test_the_control_command_drops_only_the_two_safety_flags(self):
