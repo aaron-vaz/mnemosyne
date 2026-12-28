@@ -15,9 +15,11 @@ Run one Gradle build at a time across all sessions on the machine, and at most 2
 
 ## Hook-started builds
 
-A post-edit hook that runs tests is a build too. `run-tests.sh` (PostToolUse on `Edit|Write`, async, no lock) starts `./gradlew <module>:test` for every source edit. Parallel edit subagents stacked these runs on 2026-12-28: about 160 JVMs, a global OOM kill, and the whole tmux pane lost four minutes after the dispatch. A "one build at a time" line in a brief does not stop it.
+A post-edit hook that runs tests is a build too. `run-tests.sh` used to start `./gradlew <module>:test` in the background for every source edit, without a lock. Parallel edit subagents stacked these runs on 2026-12-28: about 160 JVMs, a global OOM kill, and the whole tmux pane lost four minutes after the dispatch. A "one build at a time" line in a brief did not stop it.
 
-Before you dispatch agents that edit Gradle sources, check that the hook is bounded. After an OOM, read `journalctl -k` for the process table before you start a build again.
+The hook now runs nothing in a Gradle repo. Verify a change with `adapters/claude/scripts/gradle-verify.sh`: it runs `./gradlew build` behind a machine-wide lock and records the result, which the push gate (`gradle-push-gate.sh`) requires. A direct `./gradlew` run takes no lock, so the rule above still applies to it.
+
+After an OOM, read `journalctl -k` for the process table before you start a build again.
 
 ## Related
 

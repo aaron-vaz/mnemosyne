@@ -28,6 +28,8 @@ Tests follow Given-When-Then with `// Given`, `// When`, `// Then` labels (capit
 
 ## Running tests
 
+Before you push a change in a Gradle repo, commit it and run `${MNEMOSYNE_HOME:-$HOME/.config/mnemosyne/home}/adapters/claude/scripts/gradle-verify.sh` from the checkout, as a command of its own, in the background or with the longest timeout: the build and the wait for another run can outlast a normal call, and a killed run records nothing. A hook denies the push without it, and no hook runs Gradle tests after an edit.
+
 ```bash
 ./gradlew test                                              # All tests
 ./gradlew :module:test                                      # Specific module

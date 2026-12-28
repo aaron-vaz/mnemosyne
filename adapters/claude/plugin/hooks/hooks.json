@@ -136,6 +136,11 @@
           },
           {
             "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/../hooks/gradle-push-gate.sh",
+            "timeout": 60
+          },
+          {
+            "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}\"/../hooks/validate-test-scope.sh"
           },
           {

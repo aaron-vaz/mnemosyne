@@ -245,6 +245,14 @@
       "reason": "not part of the Codex hook set"
     },
     {
+      "id": "pre.gradle-push-gate",
+      "event": "PreToolUse",
+      "match": "gradle-push-gate.sh",
+      "claude_matcher": "Bash",
+      "status": "dropped",
+      "reason": "not part of the Codex hook set"
+    },
+    {
       "id": "pre.validate-test-scope",
       "event": "PreToolUse",
       "match": "validate-test-scope.sh",
