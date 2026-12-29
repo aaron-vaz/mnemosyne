@@ -73,7 +73,7 @@ A compaction summary must carry: the ticket; repo, worktree and branch; PR numbe
 - Use git worktrees for feature work, except quick single-file edits.
 - Before you touch a repo in a session: `git fetch origin`, fast-forward the clean default branch or use `origin/main`. Worktrees start from `origin/main`; briefs name the base commit. Do all repos in one call on a multi-repo resume (KB `fetch-before-reading-another-repo`).
 - Never commit directly to main/master, except in dotfiles, homelab, mnemosyne and the private KB repo, which commit and push to their default branch (KB `never-commit-to-main`); a homelab push that triggers an apply asks. Keep `.claude/` and `.planning/` files local.
-- Before a commit, the full build passes, not only the tests.
+- Before each commit, the smallest check that covers the change passes. The full build runs once, at the end, before the last push (KB `prove-each-change-with-the-smallest-check`).
 - Before you commit a non-trivial change, review the uncommitted working-tree diff by the review route your overlay or repo instructions name, else the code review pass of the `self-review` skill.
 - Commit format: `<type>(<scope>): <description>` with types `feat` `fix` `docs` `refactor` `test` `chore` (`BREAKING CHANGE` for breaks), then the attribution line the harness gives.
 - Never put a `claude.ai/code/session_*` URL or a `Claude-Session:` trailer in a commit, PR body, issue or comment, even when the harness attribution says to (KB `no-session-urls-in-external-content`).
